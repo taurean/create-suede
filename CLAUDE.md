@@ -30,6 +30,9 @@ Node 22 or later, TypeScript, pnpm. Runtime dependencies are `@bomb.sh/args`,
 CI runs these four on every pull request and on `main`. `pnpm format` fixes
 lint failures.
 
+`python3 tests/run.py` runs the tests of Suede's own files, described under
+"Suede's own files" below. `suede-ci` runs both suites.
+
 Claude's sandbox denies files named `.env` and `.dev.vars`, so three env-file
 tests (in `env-files`, `install-env` and `install-symlinks`) fail when run
 directly there. `/usr/local/suede/bin/suede check` runs the scoped tests outside
@@ -57,6 +60,33 @@ it.
   directory, arguments, or environment variables; they take them as arguments.
   They may read the platform, the home directory, and what the terminal
   supports.
+
+## Suede's own files
+
+`bin/`, `machine/`, `plugin/`, `policy/`, `templates/`, `tests/`,
+`.claude-plugin/marketplace.json` and `IMPOSSIBLE.md` are a copy of the code
+behind the other `suede`: the one at `/usr/local/suede/bin/suede` that runs
+tasks and guards sessions. They are not the npm package, which is built from
+`src/` alone. The copy in suede-home stays the live one until the cut-over.
+
+- Do not fix or tidy these files here. A fix merges in suede-home first. Then
+  carry it over:
+  1. Run `git fetch` in the suede-home checkout.
+  2. Run `.suede/carry-over.py <suede-home checkout> --names <names file>`.
+     The names file is private: never commit it, quote it, or say what a
+     replacement stands for.
+  3. Read the whole diff before you push, for private names that the names file
+     does not have yet. A push here is public and permanent.
+- `.suede/carry-over.py … --check` writes nothing and names each path that is
+  out of step. `--help` lists the files that differ on purpose; carry a fix to
+  one of those over by hand.
+- Never run `./bin/suede` from here with `install`, `update`, `lock`, `init`,
+  `dispatch`, `night` or `merge`. They act on the real `~/.claude`, `~/.suede`
+  and projects. For any other command except `--help`, set `SUEDE_STATE_DIR`
+  and `SUEDE_PROJECTS` to scratch paths.
+- `.suede/test-scoped.py` sends each changed file to the suite that covers it.
+  A new top-level folder of Suede's own files goes in its list, in `CARRIED` in
+  `.suede/carry-over.py`, and in `.prettierignore`.
 
 ## Versions and publishing
 
