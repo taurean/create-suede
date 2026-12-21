@@ -154,7 +154,7 @@ def git(*args: str, stdin: bytes = b"", folder: Optional[str] = None, **variable
     environment = {name: value for name, value in os.environ.items() if not name.startswith("GIT_")}
     folder = folder or git_folder()
     environment.update(GIT_DIR=folder, GIT_CONFIG_GLOBAL="/dev/null", GIT_CONFIG_SYSTEM="/dev/null",
-                       GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", GIT_LITERAL_PATHSPECS="1", **variables)
+                       GIT_CONFIG_NOSYSTEM="1", GIT_TERMINAL_PROMPT="0", **variables)
     settings = SETTINGS + ("credential.helper=", "credential.helper=!'%s' auth git-credential" % shutil.which("gh"))
     command = ["git"] + [word for setting in settings for word in ("-c", setting)] + list(args)
     try:
@@ -216,13 +216,17 @@ class Snapshot:
         self.base = commit_at(BRANCH) or EMPTY_TREE
         git("read-tree", self.base, **self.at)
 
-    def changed(self) -> List[str]:
+    def changed(self) -> Dict[str, bool]:
+        """The paths that changed, and whether each is gone."""
         listed = words(git("status", "--porcelain=v1", "-z", "--untracked-files=all", "--no-renames", **self.at))
-        return [entry[3:] for entry in listed]
+        return {entry[3:]: entry[1] == "D" for entry in listed}
 
-    def add(self, paths: List[str]) -> None:
-        git("add", "--all", "--pathspec-from-file=-", "--pathspec-file-nul",
-            stdin=b"\0".join(map(os.fsencode, paths)), **self.at)
+    def take(self, paths: Dict[str, bool]) -> None:
+        """Takes in exactly these. `git add` would take all of `@home` for an empty list, and for a file that became a
+        folder all that is in it."""
+        for option, gone in (("--force-remove", True), ("--add", False)):
+            git("update-index", option, "-z", "--stdin", **self.at,
+                stdin=b"".join(os.fsencode(path) + b"\0" for path in paths if paths[path] == gone))
 
     def entries(self) -> List[Entry]:
         listed = words(git("diff-index", "--cached", "--raw", "-z", "--no-renames", "--no-abbrev", self.base, **self.at))
@@ -245,13 +249,11 @@ class Snapshot:
 def why_held_back(path: str) -> Optional[str]:
     """What the name and the size of a file say against it."""
     full = os.path.join(lib.AT_HOME, path)
-    if path.endswith("/"):
-        return "a git repository of its own"
-    if not os.path.lexists(full):
-        return None
     if secret_in(path):
         return secret_in(path)
     state = os.lstat(full)
+    if stat.S_ISDIR(state.st_mode):  # git lists the files of any other folder
+        return "a git repository of its own"
     if state.st_size > GITHUB_REFUSES_OVER:
         return "over 100 MB, which GitHub refuses"
     if stat.S_ISREG(state.st_mode) and not os.access(full, os.R_OK):
@@ -316,7 +318,7 @@ def pending(answers: dict) -> List[str]:
     if not is_started(answers):
         return ["(new)"]
     with tempfile.TemporaryDirectory(prefix="suede-backup-") as scratch:
-        return Snapshot(scratch).changed()
+        return list(Snapshot(scratch).changed())
 
 
 def check_repository(answers: dict) -> None:
@@ -365,9 +367,10 @@ def save(answers: dict, source: str, remember: Callable[[dict], None]) -> Saved:
             remember_repository(answers, found, remember)
     with tempfile.TemporaryDirectory(prefix="suede-backup-") as scratch:
         snapshot = Snapshot(scratch)
-        reasons = {path: why_held_back(path) for path in snapshot.changed()}
+        changed = snapshot.changed()
+        reasons = {path: why_held_back(path) for path, gone in changed.items() if not gone}
         held_back = {path: why for path, why in reasons.items() if why}
-        snapshot.add([path for path in reasons if path not in held_back])
+        snapshot.take({path: gone for path, gone in changed.items() if path not in held_back})
         entries = snapshot.entries()
         secrets = with_secrets(entries, scratch, source)
         if secrets:

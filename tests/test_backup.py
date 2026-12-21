@@ -278,11 +278,54 @@ class HeldBackLaterTest(BackedUpTest):
         self.assertEqual(self.github.files()["briefs/shelf.md"], "a shelf")
         self.assertIn("briefs/lamp.md", self.github.files())
 
-    def test_with_nothing_else_changed_nothing_is_sent(self):
-        self.write("briefs/shelf.md", SECRET)
+    def assert_only_named(self, path):
         calls = self.github.calls()
-        self.assertEqual(self.back_up().where, None)
+        saved = self.back_up()
+        self.assertEqual((saved.where, list(saved.held_back)), (None, [path]))
         self.assertEqual(self.github.calls(), calls)
+
+    def test_a_file_with_a_secret_as_the_only_change_is_not_sent(self):
+        self.write("briefs/shelf.md", SECRET)
+        self.assert_only_named("briefs/shelf.md")
+
+    def test_a_file_named_like_a_secret_as_the_only_change_is_not_sent(self):
+        self.write("notes/id_ed25519", "nothing\n")
+        self.assert_only_named("notes/id_ed25519")
+
+    def test_a_file_too_large_for_github_as_the_only_change_is_not_sent(self):
+        with open(os.path.join(self.at_home, "film.mov"), "wb") as handle:
+            handle.truncate(100 * 1024 * 1024 + 1)
+        self.assert_only_named("film.mov")
+
+    def test_a_repository_inside_home_as_the_only_change_is_not_sent(self):
+        subprocess.run(["git", "init", "-q", os.path.join(self.at_home, "tool")], check=True)
+        self.write("tool/code.py", "pass\n")
+        self.assert_only_named("tool/")
+
+    def test_a_file_that_became_a_folder_takes_nothing_held_back_with_it(self):
+        os.remove(os.path.join(self.at_home, "briefs", "shelf.md"))
+        self.write("briefs/shelf.md/id_ed25519", "nothing\n")
+        self.write("briefs/shelf.md/one.md", "one\n")
+        self.assertEqual(list(self.back_up().held_back), ["briefs/shelf.md/id_ed25519"])
+        self.assertEqual(sorted(self.github.files()), ["CLAUDE.md", "briefs/shelf.md/one.md"])
+
+    def test_a_file_that_became_a_repository_is_named_and_the_others_arrive(self):
+        shelf = os.path.join(self.at_home, "briefs", "shelf.md")
+        os.remove(shelf)
+        for command in (["init", "-q"], ["-c", "user.name=Someone", "-c", "user.email=someone@localhost", "-c",
+                                         "commit.gpgsign=false", "commit", "-q", "--allow-empty", "-m", "First"]):
+            os.makedirs(shelf, exist_ok=True)
+            subprocess.run(["git", "-C", shelf] + command, check=True)
+        self.write("briefs/lamp.md", "a lamp\n")
+        self.assertEqual(self.back_up().held_back, {"briefs/shelf.md": "a git repository of its own"})
+        self.assertIn("briefs/lamp.md", self.github.files())
+
+    def test_a_folder_that_became_a_link_is_backed_up_as_the_link(self):
+        write(self.tmp, "elsewhere/shelf.md", "another shelf\n")
+        shutil.rmtree(os.path.join(self.at_home, "briefs"))
+        os.symlink(os.path.join(self.tmp, "elsewhere"), os.path.join(self.at_home, "briefs"))
+        self.back_up()
+        self.assertEqual(sorted(self.github.files()), ["CLAUDE.md", "briefs"])
 
 
 @unittest.skipUnless(shutil.which("gitleaks"), "gitleaks is not installed")
