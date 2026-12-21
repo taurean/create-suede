@@ -12,6 +12,7 @@ import tempfile
 from typing import List, Optional
 
 from . import attestation, cli, lib, night
+from .secret_files import secret_in
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 ELEVATION = {"sudo", "doas", "su"}
@@ -78,23 +79,6 @@ GH_BLOCKED = {
 }
 GH_API_WRITE_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
 
-SAFE_ENV_SUFFIXES = {"example", "sample", "template", "dist", "defaults", "schema"}
-ENV_FILE = re.compile(r"(?<![\w.-])\.env((?:\.[\w-]+)*)(?![\w-])")
-VARS_FILE = re.compile(r"(?<![\w.-])(?:\.[\w-]+)+\.vars((?:\.[\w-]+)*)(?![\w-])")
-SECRET_PATTERNS = [
-    (re.compile(r"(?<![\w.-])\.envrc\b"), ".envrc"),
-    (re.compile(r"(?<![\w-])id_(?:rsa|dsa|ecdsa|ed25519)\b"), "an SSH private key"),
-    (re.compile(r"(?<![\w.-])\.ssh\b"), "~/.ssh"),
-    (re.compile(r"(?<![\w.-])\.gnupg\b"), "~/.gnupg"),
-    (re.compile(r"\.aws/(?:credentials|sso)\b"), "AWS credentials"),
-    (re.compile(r"(?<![\w.-])\.(?:netrc|pypirc|git-credentials)\b"), "a credentials file"),
-    (re.compile(r"\.config/gh/hosts\.yml"), "the GitHub CLI token file"),
-    (re.compile(r"\.docker/config\.json"), "Docker credentials"),
-    (re.compile(r"\.kube/config\b"), "the kubeconfig"),
-    (re.compile(r"(?:~|\$HOME|\$\{HOME\}|/Users/[\w.-]+|/home/[\w.-]+)/\.npmrc\b"), "the user-level .npmrc"),
-    (re.compile(r"(?i)(?:private|secret|id_)[\w.-]*\.(?:pem|key)\b"), "a private key"),
-    (re.compile(r"\.(?:p12|pfx)\b"), "a key store"),
-]
 KEYCHAIN_SUBCOMMANDS = {"find-generic-password", "find-internet-password", "dump-keychain", "export"}
 
 ORCHESTRATOR_ONLY = {"dispatch", "merge", "automerge", "work", "drift", "night"}
@@ -135,18 +119,6 @@ RAW_FALLBACK = [
     (re.compile(r"\b(sudo|doas)\s"), "privilege elevation"),
     (re.compile(r"\b(npm|pnpm|yarn|bun|cargo)\s+publish\b"), "a package publish"),
 ]
-
-
-def secret_in(text: str) -> Optional[str]:
-    for file_pattern, kind in ((ENV_FILE, ".env"), (VARS_FILE, ".vars")):
-        for match in file_pattern.finditer(text):
-            suffix = match.group(1).rsplit(".", 1)[-1]
-            if suffix not in SAFE_ENV_SUFFIXES:
-                return "%s files hold secrets" % kind
-    for pattern, label in SECRET_PATTERNS:
-        if pattern.search(text):
-            return "%s holds credentials" % label
-    return None
 
 
 def under(path: str, root: str) -> bool:
