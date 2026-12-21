@@ -58,7 +58,15 @@
 		"plugin/scripts/hook.py"
 	],
 	"auto_merge_paths": ["README.md"],
-	"allowed_hosts": [],
+	"allowed_hosts": [
+		"tangled.org",
+		"cli.tangled.org",
+		"api.tangled.org",
+		"knot1.tangled.sh",
+		"spindle.tangled.network",
+		"tngl.sh",
+		"plc.directory"
+	],
 	"ci_trusted": false,
 	"cloud": false
 }
