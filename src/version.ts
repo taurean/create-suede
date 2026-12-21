@@ -33,12 +33,14 @@ export function installedVersion(): string {
 
 /**
  * The global-install command matching where the running binary lives:
- * Volta keeps packages under ~/.volta, pnpm under its `pnpm/global` directory.
+ * Volta keeps packages under ~/.volta, pnpm under its `pnpm/global` directory, and mise under
+ * `mise/installs`, where the node that npm installs into can lie too.
  */
 export function upgradeCommand(binaryPath: string): string {
 	const path = binaryPath.split('\\').join('/');
 	if (path.includes('/.volta/')) return `volta install ${PACKAGE_NAME}@latest`;
 	if (path.includes('/pnpm/global/')) return `pnpm add -g ${PACKAGE_NAME}@latest`;
+	if (/\/mise\/installs\/(?!node\/)/.test(path)) return `mise upgrade npm:${PACKAGE_NAME}`;
 	return `npm install -g ${PACKAGE_NAME}@latest`;
 }
 

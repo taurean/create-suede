@@ -70,31 +70,16 @@ runs the scoped tests outside it.
 ## Suede's own files
 
 `bin/`, `machine/`, `plugin/`, `policy/`, `templates/`, `tests/`,
-`.claude-plugin/marketplace.json` and `IMPOSSIBLE.md` are a copy of the code
-behind the other `suede`: the one at `/usr/local/suede/bin/suede` that runs
-tasks and guards sessions. All but `tests/` and `IMPOSSIBLE.md` ship in the npm
-package. The copy in suede-home stays the live one until the cut-over: `setup`
-and `update` refuse a machine that was locked from there.
+`.claude-plugin/marketplace.json` and `IMPOSSIBLE.md` are the code behind the
+other `suede`: the one at `/usr/local/suede/bin/suede` that runs tasks and guards
+sessions. This repository is its only home, so change it here. All but `tests/`
+and `IMPOSSIBLE.md` ship in the npm package.
 
-- Do not fix or tidy these files here, unless `CHANGED_HERE` in
-  `.suede/carry-over.py` lists them: those are changed on purpose here. A fix to
-  any other merges in suede-home first. Then carry it over:
-  1. Run `git fetch` in the suede-home checkout.
-  2. Run `.suede/carry-over.py <suede-home checkout> --names <names file>`.
-     The names file is private: never commit it, quote it, or say what a
-     replacement stands for.
-  3. Read the whole diff before you push, for private names that the names file
-     does not have yet. A push here is public and permanent.
-- `.suede/carry-over.py … --check` writes nothing and names each path that is
-  out of step. It never writes a file in `CHANGED_HERE`. When suede-home changed
-  one since the commit in `.suede/carried-from`, it says "by hand": make that fix
-  here yourself, in the same branch, because the next carry-over no longer names
-  it. A file you change here on purpose goes in that list.
+- The package and this repository are public. Never put a private project's name,
+  a home path or a quote from a brief in a file, a commit or a pull request.
+  `src/pack.test.ts` looks for some of that in the package, not for all of it.
 - `templates/at-home/` holds what `setup` puts in a person's `~/Developer/@home`.
-  `suede.md` there is suede-home's `CLAUDE.md` without what is only true of
-  suede-home, so `--check` names it "by hand" when that file changes
-  (`MADE_FROM`). npm drops files named `.gitignore`, so the starter is called
-  `gitignore`.
+  npm drops files named `.gitignore`, so the starter is called `gitignore`.
 - Whatever leaves a person's Mac goes through `send` in
   `plugin/scripts/suede/backup.py`, which asks GitHub whether the repository is
   still private and pushes to the address in that answer. Add no other push.
@@ -111,8 +96,8 @@ and `update` refuse a machine that was locked from there.
   `tests/stand-ins` first on `PATH`; `tests/stand-ins/gh --help` says how it
   stands in for GitHub. Never let a trial reach the real `gh`.
 - `.suede/test-scoped.py` sends each changed file to the suite that covers it.
-  A new top-level folder of Suede's own files goes in its list, in `CARRIED` in
-  `.suede/carry-over.py`, and in `.prettierignore`.
+  A new top-level folder of Suede's own files goes in its list and in
+  `.prettierignore`.
 
 ## Versions and publishing
 

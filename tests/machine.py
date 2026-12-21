@@ -115,18 +115,41 @@ class ScratchMachine(WithGitHub):
             return 1, "the marketplace is on fire"
         self.claude_calls.append(" ".join(words))
         cache = os.path.join(self.disk, "home", ".claude", "plugins", "cache")
-        if words[:2] == ["marketplace", "add"]:
-            installation.write_json(installation.KNOWN_MARKETPLACES,
-                                    {"suede": {"source": {"source": "directory", "path": words[2]}}})
-        elif words[0] == "uninstall":
-            shutil.rmtree(cache)
-            installation.write_json(installation.INSTALLED_PLUGINS, {"plugins": {}})
-        elif words[0] == "install":
-            source = installation.read_json(installation.KNOWN_MARKETPLACES)["suede"]["source"]["path"]
-            shutil.copytree(os.path.join(source, "plugin"), cache)
-            installation.write_json(installation.INSTALLED_PLUGINS, {"plugins": {words[1]: [{"installPath": cache}]}})
+        known = installation.read_json(installation.KNOWN_MARKETPLACES)
         installed = installation.read_json(installation.INSTALLED_PLUGINS).get("plugins") or {}
+        if words[:2] == ["marketplace", "add"]:
+            known["suede"] = {"source": {"source": "directory", "path": words[2]}}
+        elif words[:2] == ["marketplace", "remove"]:
+            if words[2] not in known:
+                return 1, "Marketplace '%s' not found" % words[2]
+            del known[words[2]]
+            self.forget_in_settings("extraKnownMarketplaces", words[2])
+            for plugin in [name for name in installed if name.endswith("@" + words[2])]:
+                self.uninstall(installed, plugin, keep_data=False)
+        elif words[0] == "uninstall":
+            self.uninstall(installed, words[1], keep_data="--keep-data" in words)
+        elif words[0] == "install":
+            path = os.path.join(cache, words[1])
+            shutil.copytree(os.path.join(known["suede"]["source"]["path"], "plugin"), path)
+            installed[words[1]] = [{"installPath": path}]
+        if words[0] != "list":
+            installation.write_json(installation.KNOWN_MARKETPLACES, known)
+            installation.write_json(installation.INSTALLED_PLUGINS, {"plugins": installed})
         return 0, "\n".join("  > %s\n    enabled" % name for name in installed)
+
+    def uninstall(self, installed, plugin, keep_data):
+        shutil.rmtree(installed.pop(plugin)[0]["installPath"])
+        self.forget_in_settings("enabledPlugins", plugin)
+        if not keep_data:
+            shutil.rmtree(self.plugin_data(plugin), ignore_errors=True)
+
+    def plugin_data(self, plugin):
+        return os.path.join(self.disk, "home", ".claude", "plugins", "data", plugin.replace("@", "-"))
+
+    def forget_in_settings(self, section, name):
+        settings = self.settings()
+        settings.get(section, {}).pop(name, None)
+        installation.write_json(installation.USER_SETTINGS, settings)
 
     def running_from(self, folder):
         return mock.patch.object(installation, "SOURCE_ROOT", folder)

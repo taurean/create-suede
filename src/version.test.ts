@@ -135,6 +135,19 @@ describe('upgradeCommand', () => {
 			'npm install -g create-suede@latest'
 		);
 	});
+
+	it('names mise for a package that mise installed, and npm for one in the node that mise installed', () => {
+		const installs = '/Users/a/.local/share/mise/installs';
+		const inPackage = 'node_modules/create-suede/dist/suede.mjs';
+		expect(
+			upgradeCommand(
+				`${installs}/npm-create-suede/0.14.0/node_modules/.mise/create-suede@0.14.0/${inPackage}`
+			)
+		).toBe('mise upgrade npm:create-suede');
+		expect(upgradeCommand(`${installs}/node/24.1.0/lib/${inPackage}`)).toBe(
+			'npm install -g create-suede@latest'
+		);
+	});
 });
 
 describe('runVersion', () => {
