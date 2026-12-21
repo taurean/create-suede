@@ -4,7 +4,7 @@
 	"commands": {
 		"lint_file": "case {file} in *.py) python3 -m py_compile {file} ;; *) node_modules/.bin/prettier --check {file} ;; esac",
 		"lint_all": "pnpm lint && pnpm check && python3 -m compileall -q plugin/scripts tests",
-		"test_scoped": "node_modules/.bin/vitest related --run --passWithNoTests {files}",
+		"test_scoped": "python3 .suede/test-scoped.py {files}",
 		"test_all": "pnpm test && python3 tests/run.py",
 		"list_tests": "python3 tests/run.py --list {tree}",
 		"build": "pnpm build"
