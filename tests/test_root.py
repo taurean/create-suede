@@ -45,6 +45,14 @@ class ScratchRootTest(unittest.TestCase):
         self.assertIn("an empty name", refusal(lib.enter_root, ["--root"]))
         self.assertIn("an empty name", refusal(lib.enter_root, ["--root", "", "update"]))
 
+    def test_a_github_token_does_not_reach_a_scratch_disk(self):
+        tokens = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+        program = "import os, sys; from suede import lib; lib.enter_root(sys.argv[1:]); print(sorted(os.environ))"
+        for root, kept in (["--root", self.disk], []), ([], list(tokens)):
+            said = subprocess.run([sys.executable, "-c", program] + root, stdout=subprocess.PIPE, universal_newlines=True,
+                                  env=dict(os.environ, PYTHONPATH=lib.SCRIPTS, **dict.fromkeys(tokens, "made-up"))).stdout
+            self.assertEqual([name for name in tokens if "'%s'" % name in said], kept)
+
     def test_a_folder_that_holds_someones_files_is_refused_and_untouched(self):
         project = os.path.join(self.tmp, "project")
         os.mkdir(project)

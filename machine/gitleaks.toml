@@ -1,0 +1,5 @@
+# What the backup of `@home` looks for before it leaves the Mac: every rule that gitleaks comes with.
+title = "Suede's backup of @home"
+
+[extend]
+useDefault = true

@@ -23,15 +23,17 @@ OUTPUT_TAIL_CHARS = 4000
 TIMED_OUT = 124
 ROOT_MARKER = ".suede-root"
 OTHER_HOMES = ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+GITHUB_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 REMOTE_REPOSITORY = re.compile(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).*?([^/:]+?)(?:\.git)?/?")
 
 
 def set_root(root: str) -> None:
     """Makes `root` stand in for the disk: "" for the machine itself. The other modules read these paths when they are
     imported."""
-    global ROOT, HOME, STATE_DIR
+    global ROOT, HOME, STATE_DIR, AT_HOME
     ROOT = root
     HOME = root + "/home" if root else os.path.expanduser("~")
+    AT_HOME = os.path.join(HOME, "Developer", "@home")
     STATE_DIR = os.environ.get("SUEDE_STATE_DIR") or os.path.join(HOME, ".suede")
 
 
@@ -65,9 +67,53 @@ def enter_root(args: List[str]) -> List[str]:
         args = args[2:]
     if ROOT:
         os.environ["HOME"] = HOME
-        for name in OTHER_HOMES:
+        for name in OTHER_HOMES + GITHUB_TOKENS:
             os.environ.pop(name, None)
     return args
+
+
+def shown(path: str) -> str:
+    """`path` as a person would type it."""
+    return "~" + path[len(HOME):] if not ROOT and path.startswith(HOME + os.sep) else path
+
+
+def read_if_there(path: str) -> Optional[str]:
+    """The text of a person's file, exactly as it is, or None when there is no such file. One that cannot be read is
+    not an empty one, so it stops the command."""
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        sys.exit("suede: cannot read %s (%s). Fix that, then run this again." % (path, error.strerror))
+
+
+def read_json(path: str) -> dict:
+    text = read_if_there(path)
+    if text is None:
+        return {}
+    try:
+        return json.loads(text)
+    except ValueError as error:
+        sys.exit("suede: %s is not valid JSON (%s). Fix it, then run this again." % (path, error))
+
+
+def replace_file(path: str, text: str) -> None:
+    """Writes a person's file by a rename, so that a run stopped here leaves the old text or the new. A link stays a
+    link, and the file keeps its mode."""
+    path = os.path.realpath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    staged = path + ".suede-new"
+    with open(staged, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        handle.write(text)
+    if os.path.exists(path):
+        os.chmod(staged, stat.S_IMODE(os.stat(path).st_mode))
+    os.replace(staged, path)
+
+
+def json_text(data: dict) -> str:
+    return json.dumps(data, indent=2) + "\n"
 
 
 def read_event() -> dict:
