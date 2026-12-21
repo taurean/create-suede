@@ -22,7 +22,8 @@ OUTPUT_TAIL_LINES = 40
 OUTPUT_TAIL_CHARS = 4000
 TIMED_OUT = 124
 ROOT_MARKER = ".suede-root"
-OTHER_HOMES = ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+# `src/scratch-root.ts` takes the same names out of the npm package's own environment.
+OTHER_HOMES = ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "ZDOTDIR")
 GITHUB_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 REMOTE_REPOSITORY = re.compile(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).*?([^/:]+?)(?:\.git)?/?")
 
@@ -70,6 +71,11 @@ def enter_root(args: List[str]) -> List[str]:
         for name in OTHER_HOMES + GITHUB_TOKENS:
             os.environ.pop(name, None)
     return args
+
+
+def in_claude_session() -> bool:
+    """Whether Claude runs this. With `--root`, a session counts as a person who tries Suede out."""
+    return not ROOT and bool(os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDECODE"))
 
 
 def shown(path: str) -> str:

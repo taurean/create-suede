@@ -4,6 +4,8 @@
 `repository_name`  what the backup's repository was asked to be called
 `repository`       the id of the repository and of its owner, once there is one
 `sign_commits`     whether Claude's commits are signed as the person's own are
+`terminal`         whether `suede` may change the folder of the person's terminal, once they were asked
+`startup_file`     the shell startup file that has the line for it
 `finished`         whether everything but the backup is in place
 """
 import os

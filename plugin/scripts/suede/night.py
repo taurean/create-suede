@@ -19,8 +19,10 @@ MAX_FAILS = 2
 VERDICTS = ("review_verdict", "test_verdict")
 MERGES_WAIT = "the night session merges only with `suede automerge`; leave the PR open and the report lists it"
 OWNERS = "it is the owner's, and the night session runs without them"
+STRANGERS = "it shows issue titles that others may have written; `suede issues` hides those"
 REFUSED_COMMANDS = {"merge": MERGES_WAIT, "install": OWNERS, "setup": OWNERS, "update": OWNERS, "lock": OWNERS,
-                    "init": OWNERS, "work": OWNERS, "drift --checked": OWNERS, "night start": OWNERS, "night keep": OWNERS}
+                    "init": OWNERS, "work": OWNERS, "drift --checked": OWNERS, "night start": OWNERS, "night keep": OWNERS,
+                    "list": STRANGERS, "ls": STRANGERS, "prune": OWNERS}
 RETRY_SECONDS = 15 * 60
 SILENT_SECONDS = 3600
 BACKGROUND_SECONDS = 2 * 3600  # the longest that `suede wait` runs

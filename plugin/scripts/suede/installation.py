@@ -337,7 +337,7 @@ def install_changes(package: Package, sign_commits: bool) -> List[str]:
 
 
 def refuse_in_a_claude_session(command: str) -> None:
-    if not lib.ROOT and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDECODE")):
+    if lib.in_claude_session():
         fail("`suede %s` replaces the guard on Claude, so Claude cannot run it. Nothing was changed. Ask the person to "
              "run `suede %s` in their own terminal." % (command, "update" if command == "lock" else command))
 

@@ -12,9 +12,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Dict, List, Optional, TextIO, Tuple
+from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
-from . import attestation, backup, checks, clock, gate, home, installation, ledger, lib, lsp, night, session, sim, turn, verify
+from . import attestation, backup, checks, clock, gate, home, installation, ledger, lib, lsp, night, overview, session, sim, \
+    terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -189,6 +190,25 @@ def refuse_in_worker(command: str) -> None:
     if lib.in_task_worktree(os.getcwd()):
         fail("`suede %s` is the orchestrator's: run it from the repository's main checkout, not from the task "
              "worktree %s" % (command, os.getcwd()))
+
+
+def person_only(command: str) -> None:
+    """Every command of the locked copy leaves Claude's sandbox without a prompt, so each one that Claude may not run
+    says so itself."""
+    if lib.in_claude_session():
+        fail("`suede %s` is for the person only. Nothing was changed. Ask them to run it in their own terminal."
+             % command)
+
+
+# On this exit code the npm package's `suede` asks what the last line says, and on a yes gives the flag.
+NEEDS_A_YES = 3
+
+
+def needs_a_yes(why: str, flag: str) -> NoReturn:
+    if lib.in_claude_session():
+        fail("%s Nothing was changed. Ask the person: only they can say yes." % why)
+    print("suede: nothing was changed. `%s` says yes to this:\n%s" % (flag, why), file=sys.stderr)
+    sys.exit(NEEDS_A_YES)
 
 
 def claude_session() -> Optional[str]:
@@ -2123,10 +2143,13 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command")
     commands.required = True
 
-    def add(name: str, handler, summary: str):
-        sub = commands.add_parser(name, help=summary)
+    def add(name: str, handler, summary: str, *aliases: str):
+        sub = commands.add_parser(name, help=summary, aliases=aliases)
         sub.set_defaults(handler=handler)
         return sub
+
+    for module in (overview, terminal):
+        module.register(add)
 
     dispatch = add("dispatch", cmd_dispatch, "start a worker session in its own worktree")
     add_repo_choice(dispatch, required=True)
