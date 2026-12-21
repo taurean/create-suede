@@ -15,7 +15,7 @@ import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
 from . import attestation, backup, checks, clock, finish, gate, home, installation, ledger, lib, lsp, night, overview, \
-    projects, session, sim, terminal, turn, verify
+    projects, release, session, sim, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -2224,7 +2224,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.set_defaults(handler=handler)
         return sub
 
-    for module in (finish, overview, projects, terminal):
+    for module in (finish, overview, projects, release, terminal):
         module.register(add)
 
     dispatch = add("dispatch", cmd_dispatch, "start a worker session in its own worktree")
