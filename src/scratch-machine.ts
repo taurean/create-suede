@@ -14,6 +14,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import type { LIMITS } from './git-access.ts';
 import { installedVersion } from './version.ts';
 
@@ -167,22 +168,17 @@ export class ScratchMachine {
 		};
 	}
 
-	/** Runs `suede` while this process goes on, such as with a server that `suede` talks to. */
-	async alongside(folder: string, ...args: string[]): Promise<Pick<Ran, 'code' | 'said'>> {
-		return new Promise((resolve) => {
-			const child = execFile(
-				process.execPath,
-				[SUEDE, '--root', this.root, ...args],
-				{ cwd: folder, env: this.environment },
-				(_error, stdout, stderr) => resolve({ code: child.exitCode, said: stdout + stderr })
-			);
-		});
-	}
-
 	/** Runs each of `commands` at the same time, as from as many terminals. */
 	async atOnce(folder: string, ...commands: string[][]): Promise<string[]> {
-		const runs = await Promise.all(commands.map((args) => this.alongside(folder, ...args)));
-		return runs.map(({ said }) => said);
+		const runs = commands.map(async (args) => {
+			const { stdout, stderr } = await promisify(execFile)(
+				process.execPath,
+				[SUEDE, '--root', this.root, ...args],
+				{ cwd: folder, env: this.environment }
+			);
+			return stdout + stderr;
+		});
+		return Promise.all(runs);
 	}
 
 	/** Runs `suede` where nobody can answer a question. */
