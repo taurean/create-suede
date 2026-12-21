@@ -252,8 +252,8 @@ class Killed(BaseException):
     """Stands in for `kill -9`: no handler in the code sees it."""
 
 
-class StoppedUpdateTest(ScratchMachine):
-    """An update that is killed at one of its steps, on a machine with a company's rules."""
+class StoppableMachine(ScratchMachine):
+    """Runs `setup` or `update` and kills it at one of its steps, on a machine with a company's rules."""
 
     # The call at which each step begins, counted from the start of the lock step.
     COPYING = (shutil, "copyfile", 5)
@@ -263,14 +263,7 @@ class StoppedUpdateTest(ScratchMachine):
     PUTTING_THE_SETTINGS_IN_PLACE = (os, "replace", 1)
     REMOVING_THE_OLD_COPY = (shutil, "rmtree", 1)
 
-    def setUp(self):
-        super().setUp()
-        installation.write_json(installation.MANAGED_SETTINGS, COMPANY)
-        self.set_up()
-        self.newer = self.new_package("0.15.0", {"plugin/scripts/hook.py": GUARD % "second",
-                                                 **rules(hooks={"PreToolUse": [OTHER_HOOK]})})
-
-    def kill(self, step, package):
+    def kill(self, step, run, *args):
         module, name, call = step
         real, calls = getattr(module, name), []
 
@@ -281,7 +274,7 @@ class StoppedUpdateTest(ScratchMachine):
             return real(*args, **kwargs)
 
         with mock.patch.object(module, name, killing), self.assertRaises(Killed):
-            self.update(package)
+            run(*args)
 
     def assert_guarded(self):
         """The managed settings start one guard, and it refuses a push: the old one, the new one, or, when there is no
@@ -293,6 +286,15 @@ class StoppedUpdateTest(ScratchMachine):
                               stderr=subprocess.PIPE, universal_newlines=True)
         self.assertEqual(proc.returncode, 2, proc.stderr)
 
+
+class StoppedUpdateTest(StoppableMachine):
+    def setUp(self):
+        super().setUp()
+        installation.write_json(installation.MANAGED_SETTINGS, COMPANY)
+        self.set_up()
+        self.newer = self.new_package("0.15.0", {"plugin/scripts/hook.py": GUARD % "second",
+                                                 **rules(hooks={"PreToolUse": [OTHER_HOOK]})})
+
     def assert_finished(self, version, hook):
         self.assertEqual(self.doctor(), [])
         self.assertEqual(read(self.lock, "SOURCE"), "create-suede %s\n" % version)
@@ -301,7 +303,7 @@ class StoppedUpdateTest(ScratchMachine):
         self.assertIn("nothing to do", self.update())
 
     def assert_the_next_update_finishes(self, step):
-        self.kill(step, self.newer)
+        self.kill(step, self.update, self.newer)
         self.assert_guarded()
         self.update()
         self.assert_finished("0.15.0", OTHER_HOOK)
@@ -326,8 +328,8 @@ class StoppedUpdateTest(ScratchMachine):
 
     def test_a_still_newer_version_finishes_it_too(self):
         third = self.new_package("0.16.0", {"plugin/scripts/hook.py": GUARD % "third"})
-        self.kill(self.WRITING_THE_SETTINGS, self.newer)
-        self.kill(self.BETWEEN_THE_RENAMES, third)
+        self.kill(self.WRITING_THE_SETTINGS, self.update, self.newer)
+        self.kill(self.BETWEEN_THE_RENAMES, self.update, third)
         self.assert_guarded()
         self.update()
         self.assert_finished("0.16.0", HOOK)
@@ -335,7 +337,7 @@ class StoppedUpdateTest(ScratchMachine):
     def test_a_first_install_is_finished_by_the_next_update(self):
         shutil.rmtree(self.lock)
         installation.write_json(installation.MANAGED_SETTINGS, COMPANY)
-        self.kill(self.WRITING_THE_SETTINGS, self.newer)
+        self.kill(self.WRITING_THE_SETTINGS, self.update, self.newer)
         self.update()
         self.assert_finished("0.15.0", OTHER_HOOK)
 
