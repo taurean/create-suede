@@ -148,4 +148,5 @@ A block from the Suede guard, a deny rule, or the sandbox is a decision that was
 ## Suede itself
 
 - Never edit `suede.md`: every update replaces it. The user's own instructions go in `CLAUDE.md` beside it, and how they like to be written to in `preferences.md`.
-- When something of Suede's is out of date, or `suede doctor` fails, ask the user to run `suede update` in their own terminal. Claude cannot run it.
+- When something of Suede's is out of date, ask the user to run `suede update` in their own terminal.
+- When `suede doctor` prints `FAIL`, follow that line: it ends with what clears it. Do this for each one. Only the user can run `suede setup`, `suede update`, `suede install` and `gh auth login`. Ask them to do it in their own terminal. A `note` is the user's own choice. Leave it.

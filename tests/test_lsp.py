@@ -144,7 +144,7 @@ class DoctorLinesTest(PluginHome):
 class DoctorExitTest(PluginHome):
     def setUp(self):
         self.make_home()
-        for name, value in (("doctor_checks", lambda: [("all fine", True)]),
+        for name, value in (("doctor_checks", lambda: [installation.Check("ok", "all fine")]),
                             ("LOCK_ROOT", installation.SOURCE_ROOT)):
             patcher = mock.patch.object(installation, name, value)
             patcher.start()

@@ -441,11 +441,11 @@ class DoctorTest(ScratchMachine):
     def test_the_github_sign_in_is_checked_except_on_a_scratch_disk_which_has_none(self):
         self.assertIn("skip gh authenticated", self.doctor_says()[0])
         with mock.patch.object(lib, "ROOT", ""), self.running_from(self.lock):
-            self.assertIn("gh authenticated", dict(installation.doctor_checks()))
+            self.assertIn("gh authenticated", [check.label for check in installation.doctor_checks()])
 
     def assert_fails(self, *labels):
         said, code = self.doctor_says()
-        self.assertEqual((re.findall(r"^FAIL (.*)$", said, re.M), code), (list(labels), 1))
+        self.assertEqual((re.findall(r"^FAIL (.*?): ", said, re.M), code), (list(labels), 1))
 
     def test_a_plugin_left_from_an_older_version_fails(self):
         write(self.lock, "plugin/skills/retro/SKILL.md", "newer\n")
@@ -480,7 +480,31 @@ class DoctorTest(ScratchMachine):
 
     def test_auto_mode_that_is_not_the_default_fails(self):
         installation.write_json(installation.USER_SETTINGS, {"permissions": {"defaultMode": "plan"}})
+        os.remove(installation.settings_record())
         self.assert_fails("auto mode is the default")
+
+    def test_a_default_mode_that_the_person_chose_is_a_note(self):
+        for permissions in ({"defaultMode": "plan"}, {}):
+            installation.write_json(installation.USER_SETTINGS, {"permissions": permissions})
+            said, code = self.doctor_says()
+            self.assertEqual((code, re.findall(r"^note (.*?):", said, re.M)), (0, ["auto mode is not the default"]),
+                             said)
+
+    def test_each_failure_says_what_clears_it(self):
+        os.remove(installation.MANAGED_SETTINGS)
+        self.run_program(["claude", "plugin", "uninstall"])
+        self.missing.add("gitleaks")
+        update = "run `suede --root %s update`" % self.disk
+        self.assertEqual(re.findall(r"^FAIL (.*?): (.*)$", self.doctor_says()[0], re.M), [
+            ("safety floor locked (managed settings present)", update),
+            ("one guard hook in the managed settings", update),
+            ("managed settings hold the locked copy's rules", update),
+            ("suede@suede installed", update),
+            ("installed plugin matches the locked copy", update),
+            ("gitleaks installed (secret scanning)", "run `brew install gitleaks`")])
+        self.missing.remove("gitleaks")
+        self.update()
+        self.assertEqual(self.doctor(), [])
 
 
 if __name__ == "__main__":

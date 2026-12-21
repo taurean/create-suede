@@ -8,7 +8,7 @@ import shutil
 import subprocess
 import sys
 import time
-from typing import Dict, List, NamedTuple, NoReturn, Optional, Tuple
+from typing import Dict, List, NamedTuple, NoReturn, Optional
 
 from . import answers, backup, home, lib, lsp
 from .lib import read_json
@@ -34,6 +34,7 @@ GUARD_HOOK = lib.LOCKED_COPY + "/scripts/hook.py"
 ESCAPE = "\x1b"
 COMMITS_UNSIGNED = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0")
 EXECUTABLE = ("bin/suede", "plugin/scripts/hook.py")
+INSTALL_CLAUDE = "`curl -fsSL https://claude.ai/install.sh | bash`"
 
 SOURCE_ROOT = lib.SOURCE_ROOT
 
@@ -484,7 +485,7 @@ def refuse_what_setup_cannot_use() -> None:
         fail("Suede guards Claude Code on macOS only, and this is not a Mac. Nothing was changed.")
     if not shutil.which("claude"):
         fail("Claude Code is not installed: there is no `claude` on your PATH. Nothing was changed. Install it with "
-             "`curl -fsSL https://claude.ai/install.sh | bash`, then run `suede setup` again.")
+             "%s, then run `suede setup` again." % INSTALL_CLAUDE)
 
 
 def choices(saved: dict, args) -> dict:
@@ -679,20 +680,60 @@ def cmd_install(_args) -> None:
     print("\u2713 Installed the plugin and settings", flush=True)
 
 
-def doctor_checks() -> List[Tuple[str, bool]]:
-    managed, user = read_json(MANAGED_SETTINGS), read_json(USER_SETTINGS)
-    listed = lib.run(["claude", "plugin", "list"])[1].split()
+class Check(NamedTuple):
+    state: str  # "ok", "note", or "FAIL", which alone fails `suede doctor`
+    label: str
+    advice: str = ""
+
+
+def checked(label: str, passes: bool, clears_it: str) -> Check:
+    return Check("ok", label) if passes else Check("FAIL", label, clears_it)
+
+
+def default_mode_check(repair: str) -> Check:
+    """Suede leaves a mode that the person chose after it had set auto mode, so only one that it never set can fail."""
+    if read_json(USER_SETTINGS).get("permissions", {}).get("defaultMode") == "auto":
+        return Check("ok", "auto mode is the default")
+    if "defaultMode" in (read_json(settings_record()).get("shipped") or {}).get("permissions", {}):
+        return Check("note", "auto mode is not the default", "`defaultMode` was changed in %s, and Suede leaves it so"
+                     % lib.shown(USER_SETTINGS))
+    return Check("FAIL", "auto mode is the default", repair)
+
+
+def plugin_check(changes: List[str], repair: str) -> Check:
+    listed = lib.read(["claude", "plugin", "list"])[1].split().count(PLUGIN)
+    if not shutil.which("claude"):
+        repair = "install Claude Code with %s, or put `claude` on your PATH" % INSTALL_CLAUDE
+    elif listed > 1:
+        repair = ("`claude plugin list` has it %d times: run `claude plugin uninstall %s --scope <scope>` for each "
+                  "scope but `user`" % (listed, PLUGIN))
+    elif not changes:
+        repair = "run `%s install`, which installs it again" % suede_command()
+    return checked("%s installed" % PLUGIN, listed == 1, repair)
+
+
+def suede_command() -> str:
+    return "suede --root %s" % lib.ROOT if lib.ROOT else "suede"
+
+
+def doctor_checks() -> List[Check]:
+    managed, plugin_differs = read_json(MANAGED_SETTINGS), plugin_changes(file_digests(LOCK_ROOT))
+    repair = "run `%s %s`" % (suede_command(), "update" if answers.read() else "setup")
     checks_run = [
-        ("safety floor locked (managed settings present)", bool((managed.get("sandbox") or {}).get("enabled"))),
-        ("one guard hook in the managed settings", sum(map(starts_guard, before_tools(managed))) == 1),
-        ("managed settings hold the locked copy's rules", rules_are_current(suede_rules(LOCK_ROOT))),
-        ("auto mode is the default", user.get("permissions", {}).get("defaultMode") == "auto"),
-        ("%s installed" % PLUGIN, listed.count(PLUGIN) == 1),
-        ("installed plugin matches the locked copy", not plugin_changes(file_digests(LOCK_ROOT))),
-        ("gitleaks installed (secret scanning)", shutil.which("gitleaks") is not None),
+        checked("safety floor locked (managed settings present)", bool((managed.get("sandbox") or {}).get("enabled")),
+                repair),
+        checked("one guard hook in the managed settings", sum(map(starts_guard, before_tools(managed))) == 1, repair),
+        checked("managed settings hold the locked copy's rules", rules_are_current(suede_rules(LOCK_ROOT)), repair),
+        default_mode_check(repair),
+        plugin_check(plugin_differs, repair),
+        checked("installed plugin matches the locked copy", not plugin_differs, repair),
+        checked("gitleaks installed (secret scanning)", shutil.which("gitleaks") is not None,
+                "run `brew install gitleaks`"),
     ]
     if not lib.ROOT:
-        checks_run.append(("gh authenticated", lib.run(["gh", "auth", "status"])[0] == 0))
+        checks_run.append(checked("gh authenticated", lib.run(["gh", "auth", "status"])[0] == 0,
+                                  "run `gh auth login`" if shutil.which("gh") else
+                                  "run `brew install gh`, then `gh auth login`"))
     return checks_run
 
 
@@ -700,11 +741,11 @@ def cmd_doctor(_args) -> None:
     refuse_outside_the_locked_copy("doctor")
     print("locked from %s" % locked_from())
     checks_run = doctor_checks()
-    for label, ok in checks_run:
-        print("%s %s" % ("ok  " if ok else "FAIL", label))
+    for check in checks_run:
+        print("%-4s %s%s" % (check.state, check.label, ": " + check.advice if check.advice else ""))
     if lib.ROOT:
         print("skip gh authenticated: %s has no sign-in of its own" % lib.ROOT)
     for line in lsp.doctor_lines(INSTALLED_PLUGINS, USER_SETTINGS):
         print(line)
-    if not all(ok for _label, ok in checks_run):
+    if any(check.state == "FAIL" for check in checks_run):
         sys.exit(1)

@@ -195,7 +195,7 @@ class ScratchMachine(WithGitHub):
     def doctor(self):
         """The checks of `suede doctor` that fail."""
         with self.running_from(self.lock):
-            return [label for label, ok in installation.doctor_checks() if not ok]
+            return [check.label for check in installation.doctor_checks() if check.state == "FAIL"]
 
     def managed(self):
         return installation.read_json(installation.MANAGED_SETTINGS)
