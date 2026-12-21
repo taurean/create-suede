@@ -87,6 +87,11 @@ and `IMPOSSIBLE.md` ship in the npm package.
   nor `suede setup` or `suede update` without `--root`. They act on the real
   `~/.claude`, `~/.suede` and projects. For any other command except `--help`,
   set `SUEDE_STATE_DIR` and `SUEDE_PROJECTS` to scratch paths.
+- Only `plugin/scripts/suede/host.py` and `src/remote.ts` know GitHub: `gh`, its
+  answers, its links and the form of its ids. Only `git_access.py` beside the
+  first and `src/git-access.ts` run a git command that talks to a remote. A
+  change to one of a pair belongs in the other too. `backup.py` has its own of
+  both.
 - To see a command work, put `tests/stand-ins` first on `PATH` and use `--root`.
   `tests/stand-ins/terminal --help` runs one in a simulated terminal and prints
   each screen; `tests/stand-ins/gh` stands in for GitHub.
