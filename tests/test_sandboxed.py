@@ -1,11 +1,13 @@
 import os
+import shutil
 import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 
-SUEDE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "bin", "suede")
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SUEDE = os.path.join(ROOT, "bin", "suede")
 
 
 class SandboxedRunTest(unittest.TestCase):
@@ -36,9 +38,9 @@ class SandboxedRunTest(unittest.TestCase):
                       "--allow-empty", "-m", "first"]):
             subprocess.run(["git"] + args, check=True)
 
-    def suede(self, *args, state=None):
+    def suede(self, *args, state=None, program=SUEDE):
         env = dict(os.environ, SUEDE_STATE_DIR=state or self.state, PATH=self.path)
-        return subprocess.run([sys.executable, SUEDE] + list(args), cwd=self.repo, env=env, stdout=subprocess.PIPE,
+        return subprocess.run([sys.executable, program] + list(args), cwd=self.repo, env=env, stdout=subprocess.PIPE,
                               stderr=subprocess.PIPE, universal_newlines=True)
 
     def read_only(self, *folders):
@@ -76,6 +78,10 @@ class SandboxedRunTest(unittest.TestCase):
         self.assertTrue(os.path.isdir(fresh))
 
     def test_doctor_on_a_fresh_machine_runs_its_checks(self):
-        run = self.suede("doctor", state=os.path.join(self.tmp, "fresh-home", ".suede"))
+        locked_copy = os.path.join(self.tmp, "usr", "local", "suede")
+        shutil.copytree(os.path.join(ROOT, "plugin", "scripts"), os.path.join(locked_copy, "scripts"))
+        shutil.copytree(os.path.join(ROOT, "bin"), os.path.join(locked_copy, "bin"))
+        run = self.suede("doctor", state=os.path.join(self.tmp, "fresh-home", ".suede"),
+                         program=os.path.join(locked_copy, "bin", "suede"))
         self.assertNotIn("sandbox", run.stderr)
         self.assertIn("plugin", run.stdout)

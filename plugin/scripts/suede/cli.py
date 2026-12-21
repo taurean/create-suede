@@ -14,7 +14,8 @@ import tempfile
 import time
 from typing import Dict, List, Optional, TextIO, Tuple
 
-from . import attestation, checks, clock, gate, ledger, lib, lsp, night, session, sim, turn, verify
+from . import attestation, checks, clock, gate, installation, ledger, lib, lsp, night, session, sim, turn, verify
+from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
           "review": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "fable"},
@@ -28,23 +29,9 @@ STATUS_EXCERPT_CHARS = 100
 DRIFT_REVIEW_EVERY = 10
 GOAL_WARNING_MINUTES = 30
 FINISHED = ("merged", "closed", "reviewed", "tested", "continued")
-LOCK_ROOT = "/usr/local/suede"
-LOCK_SOURCE = LOCK_ROOT + "/SOURCE"
 PROJECTS_FILE = "projects.json"
-MANAGED_SETTINGS = "/Library/Application Support/ClaudeCode/managed-settings.json"
-USER_SETTINGS = os.path.join(lib.HOME, ".claude", "settings.json")
-USER_MEMORY = os.path.join(lib.HOME, ".claude", "CLAUDE.md")
-KNOWN_MARKETPLACES = os.path.join(lib.HOME, ".claude", "plugins", "known_marketplaces.json")
-INSTALLED_PLUGINS = os.path.join(lib.HOME, ".claude", "plugins", "installed_plugins.json")
 OFFICIAL_MARKETPLACE = os.path.join(lib.HOME, ".claude", "plugins", "marketplaces", lsp.OFFICIAL, ".claude-plugin",
                                     "marketplace.json")
-PLUGIN_PARTS = ("scripts", "hooks", "agents", "skills")
-MEMORY_BEGIN, MEMORY_END = "<!-- suede:begin -->", "<!-- suede:end -->"
-LOCKED_DIRS = ["machine", "templates", "policy"]
-COPIED_DIRS = ["plugin"] + LOCKED_DIRS
-INIT_TEMPLATES = ("suede.json", "ci.yml", "suede-gate.yml", "pull_request_template.md", "pre-commit", "pre-push",
-                  "cloud-settings.json")
-SUEDE_HOME_MAIN = "main"
 HOSTNAME = re.compile(r"(\*\.)?([a-z0-9]([a-z0-9-]*[a-z0-9])?\.)+[a-z0-9]([a-z0-9-]*[a-z0-9])?", re.IGNORECASE)
 DIGITS_AND_DOTS = re.compile(r"(\*\.)?[0-9.]+")
 NUMBERED_LINE = re.compile(r"\s*\d+[.)]\s")
@@ -79,14 +66,7 @@ CLOSES_LINE = ("This task is GitHub issue #%d. End `## What` in the PR descripti
 FIX_ROUND_LINE = ("Your PR failed its latest review or hands-on test. Fix what the verdict below found, commit, and "
                   "run `suede pr` to update the PR. The verdict, word for word:")
 
-SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-SOURCE_ROOT = os.path.dirname(SCRIPTS)
-if os.path.basename(SOURCE_ROOT) == "plugin":
-    SOURCE_ROOT = os.path.dirname(SOURCE_ROOT)
-
-
-def fail(message: str) -> None:
-    sys.exit("suede: " + message)
+SOURCE_ROOT = lib.SOURCE_ROOT
 
 
 def must(cmd: List[str], cwd: Optional[str] = None) -> str:
@@ -114,23 +94,18 @@ def mark_gate(root: str, sha: str, state: str, description: str) -> None:
           "-f", "context=" + GATE_CONTEXT, "-f", "description=" + description], cwd=root)
 
 
-def read_text(path: str) -> str:
-    with open(path) as handle:
-        return handle.read()
-
-
 def projects_file() -> str:
     """projects.json at the root of the suede-home checkout: the per-machine map from project name to main checkout."""
     if os.environ.get("SUEDE_PROJECTS"):
         return os.environ["SUEDE_PROJECTS"]
     checkout = home_checkout() or fail("cannot find the project registry: %s names no suede-home checkout; pass "
-                                       "--repo <path>" % LOCK_SOURCE)
+                                       "--repo <path>" % installation.LOCK_ROOT)
     return os.path.join(checkout, PROJECTS_FILE)
 
 
 def home_checkout() -> Optional[str]:
     """The suede-home checkout: the one this code runs from, or the one the locked copy was made from."""
-    return recorded_checkout() if SOURCE_ROOT == LOCK_ROOT else SOURCE_ROOT
+    return installation.recorded_checkout() if SOURCE_ROOT == installation.LOCK_ROOT else SOURCE_ROOT
 
 
 def names_project(repo: str, name: str) -> bool:
@@ -319,7 +294,7 @@ def cmd_dispatch(args) -> None:
     model = MODELS[args.role][args.tier]
     if args.role in ("build", "review") and not args.cloud:
         for line in lsp.dispatch_warnings(lib.git(["ls-files", "-z"], repo)[1].split("\0"), OFFICIAL_MARKETPLACE,
-                                          INSTALLED_PLUGINS, USER_SETTINGS):
+                                          installation.INSTALLED_PLUGINS, installation.USER_SETTINGS):
             print(line)
     if args.cloud:
         command = ["claude", "--cloud", prompt]
@@ -1598,13 +1573,7 @@ def merge(args, automatic: bool) -> None:
     if automatic and tier == gate.STANDARD:
         print("revert: " + revert_command(root, pr))
         print(drift_line(root, project, pr["baseRefName"]))
-    checkout = lib.main_checkout(root)
-    locked_from = recorded_checkout()
-    if locked_from and os.path.realpath(checkout) == os.path.realpath(locked_from):
-        for line in pull_and_report(checkout):
-            print(line)
-    else:
-        print(pull_project(checkout, pr["baseRefName"]))
+    print(pull_project(lib.main_checkout(root), pr["baseRefName"]))
 
 
 def night_merge_blockers(root: str, contract: Optional[dict], pr: dict, tonight: dict) -> List[str]:
@@ -1990,65 +1959,6 @@ def write_night_report(tonight: dict) -> None:
     print("\n".join(short + ["Revert commands and scorecards: " + path]))
 
 
-def recorded_checkout() -> Optional[str]:
-    """The suede-home checkout the lock was made from, which `lock` writes first in LOCK_SOURCE, before " at "."""
-    if not os.path.isfile(LOCK_SOURCE):
-        return None
-    return read_text(LOCK_SOURCE).split(" at ", 1)[0].strip()
-
-
-def not_on_clean_main(checkout: str) -> Optional[str]:
-    """Why the checkout cannot be pulled or installed from, or None.
-
-    The plugin marketplace copies plugin/ whole and the lock copies machine/, templates/ and policy/ whole, so
-    any untracked or ignored file there, __pycache__ included, would reach every session. Untracked files
-    elsewhere, such as notes at the root or the ignored briefs/, do not count."""
-    branch = lib.current_branch(checkout)
-    if branch != SUEDE_HOME_MAIN:
-        return "%s is on %s, not %s" % (checkout, branch or "a detached HEAD", SUEDE_HOME_MAIN)
-    changed = must(["git", "diff", "--name-only", "HEAD"], cwd=checkout)
-    if changed:
-        return "%s has uncommitted changes to %s" % (checkout, ", ".join(changed.splitlines()))
-    status = must(["git", "status", "--porcelain", "--untracked-files=all", "--ignored", "--"] + COPIED_DIRS,
-                  cwd=checkout)
-    untracked = [line[3:] for line in status.splitlines() if line[:2] in ("??", "!!")]
-    if untracked:
-        return "%s has files git does not track in %s or %s/: %s. Delete them, then run again." % (
-            checkout, ", ".join(name + "/" for name in COPIED_DIRS[:-1]), COPIED_DIRS[-1], ", ".join(untracked))
-    return None
-
-
-def remove_bytecode(checkout: str) -> List[str]:
-    """Deletes the __pycache__ folders under COPIED_DIRS, which running Python from the checkout writes, and
-    returns them."""
-    removed = []
-    for name in COPIED_DIRS:
-        for folder, dirs, _files in os.walk(os.path.join(checkout, name)):
-            if "__pycache__" in dirs:
-                dirs.remove("__pycache__")
-                shutil.rmtree(os.path.join(folder, "__pycache__"))
-                removed.append(os.path.relpath(os.path.join(folder, "__pycache__"), checkout))
-    return removed
-
-
-def pull_main(checkout: str) -> Optional[str]:
-    """Fast-forwards the checkout to origin's main. Returns why it did not, or None."""
-    problem = not_on_clean_main(checkout)
-    if problem:
-        return problem
-    for args in (["fetch", "origin", SUEDE_HOME_MAIN], ["merge", "--ff-only", "origin/" + SUEDE_HOME_MAIN]):
-        code, output = lib.git(args, checkout, timeout=120)
-        if code != 0:
-            return "`git %s` failed:\n%s" % (" ".join(args), lib.tail(output))
-    return None
-
-
-def pull_and_report(checkout: str) -> List[str]:
-    deleted = ["deleted " + folder for folder in remove_bytecode(checkout)]
-    problem = pull_main(checkout)
-    return deleted + (["not pulled: " + problem] if problem else report_lines(stale(checkout)))
-
-
 def cmd_merge(args) -> None:
     merge(args, automatic=False)
 
@@ -2106,284 +2016,6 @@ def reverted_on_main() -> dict:
     return reverted
 
 
-def deep_merge(base, extra):
-    if isinstance(base, dict) and isinstance(extra, dict):
-        merged = dict(base)
-        for key, value in extra.items():
-            merged[key] = deep_merge(base[key], value) if key in base else value
-        return merged
-    if isinstance(base, list) and isinstance(extra, list):
-        return base + [item for item in extra if item not in base]
-    return extra
-
-
-def write_json(path: str, data: dict) -> None:
-    os.makedirs(os.path.dirname(path), exist_ok=True)
-    with open(path, "w") as handle:
-        json.dump(data, handle, indent=2)
-        handle.write("\n")
-
-
-def read_json(path: str) -> dict:
-    try:
-        with open(path) as handle:
-            return json.load(handle)
-    except OSError:
-        return {}
-
-
-def install_source() -> str:
-    """The checkout to install from. The locked copy installs from the checkout it was locked from, whose
-    directory is also the plugin marketplace, so only reviewed code on origin's main reaches ~/.claude."""
-    if SOURCE_ROOT != LOCK_ROOT:
-        return SOURCE_ROOT
-    checkout = recorded_checkout()
-    problem = not_on_clean_main(checkout)
-    if not problem:
-        head, origin = must(["git", "rev-parse", "HEAD", "origin/" + SUEDE_HOME_MAIN], cwd=checkout).split()
-        if head != origin:
-            problem = "%s is at %s, not at origin/%s (%s)" % (checkout, head[:8], SUEDE_HOME_MAIN, origin[:8])
-    if problem:
-        fail("install refused: " + problem)
-    return checkout
-
-
-def cmd_install(_args) -> None:
-    source = install_source()
-    current = read_json(USER_SETTINGS)
-    merged = deep_merge(current, read_json(os.path.join(source, "machine", "settings.user.json")))
-    if merged != current:
-        if current:
-            shutil.copy(USER_SETTINGS, "%s.before-suede-%d" % (USER_SETTINGS, int(time.time())))
-        write_json(USER_SETTINGS, merged)
-    block = memory_block(source)
-    memory = read_text(USER_MEMORY) if os.path.isfile(USER_MEMORY) else ""
-    if MEMORY_BEGIN in memory and MEMORY_END in memory:
-        memory = memory[:memory.index(MEMORY_BEGIN)] + block + memory[memory.index(MEMORY_END) + len(MEMORY_END):]
-    else:
-        memory = (memory.rstrip() + "\n\n" if memory.strip() else "") + block + "\n"
-    with open(USER_MEMORY, "w") as handle:
-        handle.write(memory)
-    if "suede-home" in read_json(KNOWN_MARKETPLACES):
-        lib.run(["claude", "plugin", "marketplace", "update", "suede-home"])
-    else:
-        must(["claude", "plugin", "marketplace", "add", source])
-    lib.run(["claude", "plugin", "uninstall", "suede@suede-home", "--scope", "user", "--keep-data"])
-    must(["claude", "plugin", "install", "suede@suede-home", "--scope", "user"])
-    os.makedirs(os.path.join(lib.STATE_DIR, "ledger"), exist_ok=True)
-    print("user settings, user memory, and the suede plugin are installed from %s" % source)
-
-
-def cmd_update(args) -> None:
-    if os.geteuid() == 0:
-        fail("run update as yourself, without sudo; it asks for sudo only to lock")
-    if SOURCE_ROOT == LOCK_ROOT:
-        fail("update runs from the suede-home checkout: ./bin/suede update")
-    suede = os.path.join(SOURCE_ROOT, "bin", "suede")
-    if not args.pulled:
-        for folder in remove_bytecode(SOURCE_ROOT):
-            print("deleted " + folder, flush=True)
-        problem = pull_main(SOURCE_ROOT)
-        if problem:
-            fail("not pulled: " + problem)
-        os.execv(suede, [suede, "update", "--pulled"])
-    changes = stale(SOURCE_ROOT)
-    for line in report_lines(changes):
-        print(line, flush=True)
-    if changes["install"]:
-        cmd_install(args)
-    if changes["lock"]:
-        sys.stdout.flush()
-        if subprocess.call(["sudo", suede, "lock"]) != 0:
-            fail("`sudo %s lock` failed; the install above stands, the lock is unchanged" % suede)
-
-
-def cmd_lock(_args) -> None:
-    if os.geteuid() != 0:
-        fail("lock writes root-owned files; run it with sudo")
-    if SOURCE_ROOT == LOCK_ROOT:
-        fail("run lock from the suede-home checkout, not from the locked copy")
-    staging = LOCK_ROOT + ".new"
-    shutil.rmtree(staging, ignore_errors=True)
-    shutil.copytree(os.path.join(SOURCE_ROOT, "plugin", "scripts"), os.path.join(staging, "scripts"),
-                    ignore=shutil.ignore_patterns("__pycache__"))
-    for name in LOCKED_DIRS:
-        shutil.copytree(os.path.join(SOURCE_ROOT, name), os.path.join(staging, name))
-    os.makedirs(os.path.join(staging, "bin"))
-    shutil.copy(os.path.join(SOURCE_ROOT, "bin", "suede"), os.path.join(staging, "bin", "suede"))
-    for folder, _dirs, files in os.walk(staging):
-        os.chown(folder, 0, 0)
-        os.chmod(folder, 0o755)
-        for name in files:
-            path = os.path.join(folder, name)
-            os.chown(path, 0, 0)
-            os.chmod(path, 0o755 if name in ("suede", "hook.py") else 0o644)
-    shutil.rmtree(LOCK_ROOT, ignore_errors=True)
-    os.rename(staging, LOCK_ROOT)
-    managed = read_json(os.path.join(SOURCE_ROOT, "machine", "managed-settings.json"))
-    existing = read_json(MANAGED_SETTINGS)
-    if existing and LOCK_ROOT not in json.dumps(existing):
-        shutil.copy(MANAGED_SETTINGS, "%s.before-suede-%d" % (MANAGED_SETTINGS, int(time.time())))
-        managed = deep_merge(existing, managed)
-    write_json(MANAGED_SETTINGS, managed)
-    os.chown(MANAGED_SETTINGS, 0, 0)
-    os.chmod(MANAGED_SETTINGS, 0o644)
-    code, head = lib.git(["log", "-1", "--format=%h %s"], SOURCE_ROOT)
-    source = "%s at %s" % (SOURCE_ROOT, head if code == 0 else "an unknown commit")
-    with open(LOCK_SOURCE, "w") as handle:
-        handle.write(source + "\n")
-    os.chmod(LOCK_SOURCE, 0o644)
-    print("locked %s and %s\nsource: %s" % (LOCK_ROOT, MANAGED_SETTINGS, source))
-
-
-def file_digests(root: str) -> dict:
-    digests = {}
-    for folder, dirs, files in os.walk(root):
-        dirs[:] = [d for d in dirs if d != "__pycache__"]
-        for name in files:
-            path = os.path.join(folder, name)
-            with open(path, "rb") as handle:
-                digests[os.path.relpath(path, root)] = hashlib.sha1(handle.read()).hexdigest()
-    return digests
-
-
-def differing_files(source: str, installed: str, prefix: str) -> List[str]:
-    """The files added, changed or removed between the two folders, under `prefix`; just `prefix` when
-    nothing is installed."""
-    if not os.path.isdir(installed):
-        return [prefix]
-    ours, theirs = file_digests(source), file_digests(installed)
-    return [prefix + "/" + path for path in set(ours) | set(theirs) if ours.get(path) != theirs.get(path)]
-
-
-def same_file(source: str, installed: str) -> bool:
-    if not os.path.isfile(installed):
-        return False
-    with open(source, "rb") as ours, open(installed, "rb") as theirs:
-        return ours.read() == theirs.read()
-
-
-def memory_block(checkout: str) -> str:
-    return "%s\n%s\n%s" % (MEMORY_BEGIN, read_text(os.path.join(checkout, "machine", "user-claude.md")).strip(),
-                           MEMORY_END)
-
-
-def install_changes(checkout: str) -> List[str]:
-    """What `install` would change: the cached plugin copy, the user settings, and the user memory."""
-    installed = installed_plugin_path()
-    paths = ["plugin"] if not installed else [
-        path for part in PLUGIN_PARTS
-        for path in differing_files(os.path.join(checkout, "plugin", part), os.path.join(installed, part),
-                                    "plugin/" + part)]
-    user = read_json(USER_SETTINGS)
-    if deep_merge(user, read_json(os.path.join(checkout, "machine", "settings.user.json"))) != user:
-        paths.append("machine/settings.user.json")
-    if memory_block(checkout) not in (read_text(USER_MEMORY) if os.path.isfile(USER_MEMORY) else ""):
-        paths.append("machine/user-claude.md")
-    return sorted(paths)
-
-
-def lock_changes(checkout: str) -> List[str]:
-    """What `lock` would change, counting only what the locked copy uses: its scripts, its `bin/suede`, the
-    managed settings, and the templates `suede init` copies."""
-    paths = differing_files(os.path.join(checkout, "plugin", "scripts"), os.path.join(LOCK_ROOT, "scripts"),
-                            "plugin/scripts")
-    for path in ["bin/suede"] + ["templates/" + name for name in INIT_TEMPLATES]:
-        if not same_file(os.path.join(checkout, path), os.path.join(LOCK_ROOT, path)):
-            paths.append(path)
-    if not contains(read_json(MANAGED_SETTINGS), read_json(os.path.join(checkout, "machine", "managed-settings.json"))):
-        paths.append("machine/managed-settings.json")
-    return sorted(paths)
-
-
-def stale(checkout: str) -> dict:
-    return {"install": install_changes(checkout), "lock": lock_changes(checkout)}
-
-
-def report_lines(changes: dict) -> List[str]:
-    if not any(changes.values()):
-        return ["nothing to run"]
-    return ["%s: %s" % (step, "needed (%s)" % ", ".join(paths) if paths else "current")
-            for step, paths in changes.items()]
-
-
-def tree_digest(root: str) -> str:
-    digest = hashlib.sha1()
-    for folder, dirs, files in os.walk(root):
-        dirs[:] = sorted(d for d in dirs if d != "__pycache__")
-        for name in sorted(files):
-            digest.update(name.encode())
-            with open(os.path.join(folder, name), "rb") as handle:
-                digest.update(handle.read())
-    return digest.hexdigest()
-
-
-def doctor_checks(source_root: str) -> List[Tuple[str, bool]]:
-    managed = read_json(MANAGED_SETTINGS)
-    user = read_json(USER_SETTINGS)
-    checks_run = [
-        ("safety floor locked (managed settings present)", bool((managed.get("sandbox") or {}).get("enabled"))),
-        ("guard hook installed in managed settings", "PreToolUse" in managed.get("hooks", {})),
-        ("auto mode is the default", user.get("permissions", {}).get("defaultMode") == "auto"),
-        ("suede plugin installed", "suede@suede-home" in lib.run(["claude", "plugin", "list"])[1]),
-        ("gitleaks installed (secret scanning)", shutil.which("gitleaks") is not None),
-        ("gh authenticated", lib.run(["gh", "auth", "status"])[0] == 0),
-    ]
-    if source_root != LOCK_ROOT:
-        source_scripts = os.path.join(source_root, "plugin", "scripts")
-        checks_run.append((
-            "locked scripts match this checkout",
-            os.path.isdir(LOCK_ROOT) and os.path.isdir(source_scripts)
-            and tree_digest(os.path.join(LOCK_ROOT, "scripts")) == tree_digest(source_scripts)))
-        checks_run.append(("installed plugin matches this checkout",
-                           plugin_is_current(os.path.join(source_root, "plugin"))))
-        checks_run.append(("managed settings match this checkout",
-                           contains(managed, read_json(os.path.join(source_root, "machine", "managed-settings.json")))))
-    return checks_run
-
-
-def contains(installed, source) -> bool:
-    """`lock` deep-merges an earlier admin file into the managed settings, so extra keys and list items are fine."""
-    if isinstance(source, dict):
-        return isinstance(installed, dict) and all(
-            key in installed and contains(installed[key], value) for key, value in source.items())
-    if isinstance(source, list):
-        return isinstance(installed, list) and all(item in installed for item in source)
-    return installed == source
-
-
-def installed_plugin_path() -> Optional[str]:
-    """Sessions run the plugin from Claude Code's cached copy, which only `suede install` refreshes."""
-    entries = (read_json(INSTALLED_PLUGINS).get("plugins") or {}).get("suede@suede-home") or []
-    return entries[0].get("installPath") if entries else None
-
-
-def plugin_is_current(source_plugin: str) -> bool:
-    installed = installed_plugin_path()
-    if not installed:
-        return False
-    return all(os.path.isdir(os.path.join(installed, part))
-               and tree_digest(os.path.join(installed, part)) == tree_digest(os.path.join(source_plugin, part))
-               for part in PLUGIN_PARTS if os.path.isdir(os.path.join(source_plugin, part)))
-
-
-def cmd_doctor(_args) -> None:
-    if os.path.isfile(LOCK_SOURCE):
-        print("locked from %s" % read_text(LOCK_SOURCE).strip())
-    if SOURCE_ROOT == LOCK_ROOT:
-        print("to check the lock is current, run ./bin/suede doctor in the suede-home checkout")
-    checks_run = doctor_checks(SOURCE_ROOT)
-    for label, ok in checks_run:
-        print("%s %s" % ("ok  " if ok else "FAIL", label))
-    for line in lsp.doctor_lines(INSTALLED_PLUGINS, USER_SETTINGS):
-        print(line)
-    if SOURCE_ROOT != LOCK_ROOT:
-        for line in report_lines(stale(SOURCE_ROOT)):
-            print(line)
-    if not all(ok for _label, ok in checks_run):
-        sys.exit(1)
-
-
 def install_file(source: str, target: str, mode: int = 0o644, overwrite: bool = True) -> None:
     if os.path.exists(target) and not overwrite:
         print("kept existing %s" % target)
@@ -2399,7 +2031,7 @@ def cmd_init(args) -> None:
     if not root:
         fail("%s is not a git repository" % args.path)
     templates = os.path.join(SOURCE_ROOT, "templates")
-    scripts = SCRIPTS
+    scripts = lib.SCRIPTS
     install_file(os.path.join(templates, "suede.json"), os.path.join(root, "suede.json"), overwrite=False)
     install_file(os.path.join(templates, "ci.yml"), os.path.join(root, ".github", "workflows", "suede-ci.yml"))
     install_file(os.path.join(templates, "suede-gate.yml"),
@@ -2420,8 +2052,9 @@ def cmd_init(args) -> None:
         shutil.rmtree(target, ignore_errors=True)
         shutil.copytree(scripts, target, ignore=shutil.ignore_patterns("__pycache__"))
         settings_path = os.path.join(root, ".claude", "settings.json")
-        write_json(settings_path, deep_merge(read_json(settings_path),
-                                             read_json(os.path.join(templates, "cloud-settings.json"))))
+        installation.write_json(settings_path, installation.deep_merge(
+            installation.read_json(settings_path),
+            installation.read_json(os.path.join(templates, "cloud-settings.json"))))
         print("wrote %s and %s for cloud sessions" % (target, settings_path))
     register_project(lib.main_checkout(root))
     print("next: fill in suede.json, then commit these files on a task branch")
@@ -2613,11 +2246,12 @@ def build_parser() -> argparse.ArgumentParser:
     add_repo_choice(drift, required=True)
     drift.add_argument("--checked", action="store_true", help="record that the drift review of those commits is done")
     add("ledger", cmd_ledger, "summarize prompts, denials, tokens, and estimates").add_argument("--days", type=int, default=14)
-    add("install", cmd_install, "install user settings, user memory, and the plugin")
-    add("lock", cmd_lock, "install the root-owned safety floor (run with sudo)")
-    update = add("update", cmd_update, "pull suede-home, then install and lock what is stale (run from the checkout)")
-    update.add_argument("--pulled", action="store_true", help=argparse.SUPPRESS)
-    add("doctor", cmd_doctor, "check the installation")
+    add("install", installation.cmd_install, "install user settings, user memory, and the plugin from the locked copy")
+    lock = add("lock", installation.cmd_lock, "replace the root-owned copy; a step of `update`, not for use by hand")
+    lock.add_argument("--digest", help="of the package, as `update` showed it")
+    update = add("update", installation.cmd_update, "bring this machine to the npm package's version of Suede")
+    update.add_argument("--allow-older", action="store_true", help="also when that version is older")
+    add("doctor", installation.cmd_doctor, "check the installation")
     init = add("init", cmd_init, "add the Suede contract, CI, and git hooks to a project")
     init.add_argument("path", nargs="?", default=".")
     init.add_argument("--cloud", action="store_true", help="also vendor hooks for cloud sessions")
@@ -2640,8 +2274,11 @@ def main(argv: Optional[List[str]] = None) -> None:
     args = parser.parse_args(argv)
     if args.command == "work" and bool(args.repo) == bool(args.project):
         parser.error("work takes <repo> <task> or --project <name> <task>")
+    at_night = night.is_night_session(claude_session())
+    if args.command in ("update", "lock") and not at_night:
+        installation.refuse_in_a_claude_session(args.command)
     refuse_when_sandboxed()
-    if not night.is_night_session(claude_session()):
+    if not at_night:
         args.handler(args)
         return
     refuse_at_night(args)

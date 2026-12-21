@@ -352,6 +352,30 @@ class GuardTest(unittest.TestCase):
         self.assertIsNone(guard.check_file_tool("Read", os.path.join(home, ".claude", "settings.json")))
         self.assertIsNone(guard.check_file_tool("Edit", os.path.join(self.repo, "src", "app.ts")))
 
+    def test_the_installed_npm_package_cannot_be_edited(self):
+        folder = os.path.join(os.path.dirname(self.repo), "npm", "lib", "node_modules", "create-suede")
+        os.makedirs(folder)
+        os.symlink(folder, os.path.join(self.repo, "innocent"))
+        self.addCleanup(os.unlink, os.path.join(self.repo, "innocent"))
+        for path in (os.path.join(folder, "plugin", "scripts", "hook.py"), os.path.join(folder, "new.py"), folder,
+                     os.path.join(folder.replace("create-suede", "Create-Suede"), "bin", "suede"),
+                     os.path.join(self.repo, "innocent", "bin", "suede"),
+                     os.path.join(self.repo, "node_modules", "create-suede", "dist", "suede-files.json")):
+            for tool in ("Edit", "Write", "NotebookEdit"):
+                self.assertIn("installed npm package", guard.check_file_tool(tool, path) or "", path)
+            self.assertIsNone(guard.check_file_tool("Read", path))
+        self.assertIsNone(guard.check_file_tool("Edit", os.path.join(self.repo, "node_modules", "create-suede-app", "x")))
+        self.assertIsNone(guard.check_file_tool("Edit", os.path.join(self.repo, "create-suede", "src", "pack.ts")))
+
+    def test_a_package_linked_to_a_checkout_cannot_be_edited_through_the_link(self):
+        checkout = os.path.join(os.path.dirname(self.repo), "checkout")
+        link = os.path.join(os.path.dirname(self.repo), "linked", "node_modules", "create-suede")
+        os.makedirs(checkout)
+        os.makedirs(os.path.dirname(link))
+        os.symlink(checkout, link)
+        self.assertIn("installed npm package", guard.check_file_tool("Edit", os.path.join(link, "bin", "suede")) or "")
+        self.assertIsNone(guard.check_file_tool("Edit", os.path.join(checkout, "bin", "suede")))
+
 
 def transcript(start):
     """Where Claude Code keeps the transcript of a session started in `start`: a folder named after that directory

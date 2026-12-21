@@ -132,7 +132,6 @@ class MergeInProjectTest(ProjectCheckout):
                 mock.patch.object(cli.gate, "merge_blockers", return_value=[]), \
                 mock.patch.object(cli.gate, "hands_on_blockers", return_value=[]), \
                 mock.patch.object(cli, "must", return_value=""), \
-                mock.patch.object(cli, "LOCK_SOURCE", os.path.join(self.tmp, "no-lock", "SOURCE")), \
                 mock.patch.object(cli.lib, "log_event"), \
                 mock.patch.object(cli.os, "getcwd", return_value=self.checkout), \
                 mock.patch.object(cli.lib, "run",

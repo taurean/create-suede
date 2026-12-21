@@ -6,7 +6,7 @@ import types
 import unittest
 from unittest import mock
 
-from suede import cli, lib
+from suede import cli, installation, lib
 from tests.test_increments import ScratchRepo, git, output_of
 
 
@@ -65,8 +65,7 @@ class LocationTest(unittest.TestCase):
             with open(os.path.join(lock, "SOURCE"), "w") as handle:
                 handle.write("%s at abc123 Some commit\n" % checkout)
             with mock.patch.dict(os.environ), mock.patch.object(cli, "SOURCE_ROOT", lock), \
-                    mock.patch.object(cli, "LOCK_ROOT", lock), \
-                    mock.patch.object(cli, "LOCK_SOURCE", os.path.join(lock, "SOURCE")):
+                    mock.patch.object(installation, "LOCK_ROOT", lock):
                 os.environ.pop("SUEDE_PROJECTS", None)
                 self.assertEqual(cli.projects_file(), os.path.join(checkout, "projects.json"))
 

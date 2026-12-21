@@ -10,14 +10,31 @@ import sys
 import time
 from typing import List, Optional, Tuple
 
-HOME = os.path.expanduser("~")
-STATE_DIR = os.environ.get("SUEDE_STATE_DIR") or os.path.join(HOME, ".suede")
+LOCKED_COPY = "/usr/local/suede"
+SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SOURCE_ROOT = os.path.dirname(SCRIPTS)
+if os.path.basename(SOURCE_ROOT) == "plugin":
+    SOURCE_ROOT = os.path.dirname(SOURCE_ROOT)
+IS_LOCKED_COPY = SOURCE_ROOT.endswith(LOCKED_COPY)
 CONTRACT_FILE = "suede.json"
 DEFAULT_PROTECTED = ["main", "master"]
 OUTPUT_TAIL_LINES = 40
 OUTPUT_TAIL_CHARS = 4000
 TIMED_OUT = 124
 REMOTE_REPOSITORY = re.compile(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).*?([^/:]+?)(?:\.git)?/?")
+
+
+def set_root(root: str) -> None:
+    """Makes `root` stand in for the disk: "" for the machine itself. The other modules read these paths when they are
+    imported."""
+    global ROOT, HOME, STATE_DIR
+    ROOT = root
+    HOME = root + "/home" if root else os.path.expanduser("~")
+    STATE_DIR = os.environ.get("SUEDE_STATE_DIR") or os.path.join(HOME, ".suede")
+
+
+# A locked copy knows its root from where it lies, so nothing in the environment can point the guard elsewhere.
+set_root(SOURCE_ROOT[:-len(LOCKED_COPY)] if IS_LOCKED_COPY else "")
 
 
 def read_event() -> dict:

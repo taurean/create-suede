@@ -112,13 +112,15 @@ RECORDING_PREFIXES = (lib.WORKTREE_PREFIXES["review"], lib.WORKTREE_PREFIXES["te
 REPO_OPTIONS = {"--repo", "--rep", "--re"}
 
 PROTECTED_WRITE_PATHS = [
-    "/usr/local/suede",
-    "/Library/Application Support/ClaudeCode",
+    lib.ROOT + lib.LOCKED_COPY,
+    lib.ROOT + "/Library/Application Support/ClaudeCode",
     os.path.join(lib.HOME, ".claude", "settings.json"),
     os.path.join(lib.HOME, ".claude", "settings.local.json"),
     os.path.join(lib.HOME, ".claude", "plugins"),
     os.path.join(lib.HOME, ".suede"),
 ]
+# `suede update` copies the root-owned guard from here.
+PACKAGE_FOLDER = "/node_modules/create-suede/"
 TEMP_ROOTS = [tempfile.gettempdir(), "/tmp", "/var/folders"]
 # Every sandboxed session's $TMPDIR. Claude Code keeps a session's own files, its scratchpad among them, in
 # `<transcript folder>/<session id>/` under it.
@@ -564,7 +566,10 @@ def check_file_tool(tool: str, path: str) -> Optional[str]:
     resolved = os.path.realpath(os.path.expanduser(path))
     for protected in PROTECTED_WRITE_PATHS:
         if under(resolved, protected):
-            return "`%s` is part of the Suede safety floor; changes go through a reviewed PR and `suede lock`" % path
+            return "`%s` is part of the Suede safety floor; changes go through a reviewed PR and `suede update`" % path
+    # macOS opens a file by its name in any case, and a link may lead into the package or out of it.
+    if any(PACKAGE_FOLDER in place.lower() + "/" for place in (resolved, os.path.abspath(os.path.expanduser(path)))):
+        return "`%s` is in the installed npm package that `suede update` takes the guard from" % path
     if "/.git/" in resolved + "/" and "/.git/worktrees/" not in resolved:
         return "editing inside .git is not allowed"
     return None

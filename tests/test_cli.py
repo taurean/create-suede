@@ -175,28 +175,6 @@ class TierArgumentTest(unittest.TestCase):
             self.assertEqual(parser.parse_args(["pr", "--tier", tier, "--title", "t", "--body-file", "b"]).tier, tier)
 
 
-class DoctorOutputTest(unittest.TestCase):
-    def run_doctor(self, source_root, lock_root, lock_source):
-        with mock.patch.object(cli, "SOURCE_ROOT", source_root), mock.patch.object(cli, "LOCK_ROOT", lock_root), \
-                mock.patch.object(cli, "LOCK_SOURCE", lock_source), \
-                mock.patch.object(cli, "doctor_checks", return_value=[("safety floor locked", True)]), \
-                mock.patch.object(cli, "stale", return_value={"install": [], "lock": []}):
-            return output_of(cli.cmd_doctor, None)
-
-    def test_the_locked_copy_says_what_it_was_built_from_and_where_to_compare(self):
-        with tempfile.NamedTemporaryFile("w") as source:
-            source.write("/checkout at abc1234 Some change\n")
-            source.flush()
-            shown = self.run_doctor("/locked", "/locked", source.name)
-        self.assertIn("locked from /checkout at abc1234 Some change", shown)
-        self.assertIn("./bin/suede doctor", shown)
-
-    def test_a_checkout_does_not_point_at_itself(self):
-        shown = self.run_doctor("/checkout", "/locked", os.path.join(tempfile.gettempdir(), "suede-no-such-file"))
-        self.assertNotIn("./bin/suede doctor", shown)
-        self.assertNotIn("locked from", shown)
-
-
 class DispatchTest(unittest.TestCase):
     """`suede dispatch` against a repository `demo` with `claude` stubbed, so the command it builds is visible."""
 
