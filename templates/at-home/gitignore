@@ -1,0 +1,4 @@
+projects.json
+.claude/worktrees/
+.claude/settings.local.json
+.DS_Store

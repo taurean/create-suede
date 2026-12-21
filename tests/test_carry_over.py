@@ -63,6 +63,7 @@ def build(base):
     write(project, "machine/user-claude.md", "State the position.\n")
     write(project, "plugin/scripts/suede/guard.py", "# the guard of the package\n")
     write(project, "plugin/scripts/suede/installation.py", "# only here\n")
+    write(project, "templates/at-home/suede.md", "neutral orchestrator rules\n")
     write(project, CARRIED_FROM, head(home) + "\n")
     shutil.copy(os.path.join(ROOT, SCRIPT), os.path.join(project, SCRIPT))
     carry_over(base)
@@ -108,7 +109,8 @@ class CarryOverTest(unittest.TestCase):
     def test_the_copy_holds_suedes_own_files_with_names_replaced_in_order(self):
         self.assertEqual(self.files_here(), [
             CARRIED_FROM, SCRIPT, "IMPOSSIBLE.md", "machine/user-claude.md", "plugin/scripts/cli.py",
-            "plugin/scripts/suede/guard.py", "plugin/scripts/suede/installation.py", "policy/tiers.md", "templates/pre-push"])
+            "plugin/scripts/suede/guard.py", "plugin/scripts/suede/installation.py", "policy/tiers.md", "templates/at-home/suede.md",
+            "templates/pre-push"])
         self.assertEqual(self.here("plugin/scripts/cli.py"), "# used by field-notes\n")
         self.assertEqual(self.here("policy/tiers.md"), "Ask the meadow master.\n")
         self.assertTrue(os.access(os.path.join(self.project, "templates", "pre-push"), os.X_OK))
@@ -124,6 +126,14 @@ class CarryOverTest(unittest.TestCase):
         self.assertEqual(self.here("policy/tiers.md"), "Ask the meadow master.\n")
         self.assertEqual(carry_over(self.base).returncode, 0)
         self.assertEqual(self.here("policy/tiers.md"), "Ask the meadow master twice.\n")
+        self.assert_check()
+
+    def test_the_instructions_are_named_when_the_file_they_were_made_from_changes(self):
+        write(self.home, "CLAUDE.md", "better orchestrator rules\n")
+        merge(self.home)
+        self.assert_check("by hand  templates/at-home/suede.md")
+        carry_over(self.base)
+        self.assertEqual(self.here("templates/at-home/suede.md"), "neutral orchestrator rules\n")
         self.assert_check()
 
     def test_a_file_added_or_deleted_in_suede_home_is_named_until_it_is_carried_over(self):
