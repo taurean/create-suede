@@ -1,0 +1,677 @@
+"""Hard safety floor: blocks actions that delete for good, expose a secret, or send something outside.
+
+Everything git can revert is deliberately not handled here.
+"""
+import argparse
+import contextlib
+import io
+import os
+import re
+import shlex
+import tempfile
+from typing import List, Optional
+
+from . import attestation, cli, lib, night
+
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+ELEVATION = {"sudo", "doas", "su"}
+KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "time"}
+WRAPPERS = {"timeout", "nice", "nohup", "stdbuf", "command", "builtin", "exec", "noglob",
+            "xargs", "env", "caffeinate", "ionice", "setsid", "watch", "flock"}
+RUNNERS_ONE = {"npx", "bunx", "pnpx", "uvx"}
+RUNNERS_TWO = {("pnpm", "dlx"), ("pnpm", "exec"), ("npm", "exec"), ("npm", "x"), ("yarn", "dlx"),
+               ("yarn", "exec"), ("uv", "run"), ("poetry", "run"), ("bundle", "exec"),
+               ("mise", "exec"), ("mise", "x"), ("pipx", "run")}
+OPERATORS = {";", "&&", "||", "|", "|&", "&", "(", ")", "}"}
+
+RELEASE = {
+    "npm": {"publish", "unpublish", "deprecate", "owner", "access", "token", "adduser", "login"},
+    "pnpm": {"publish"}, "yarn": {"publish"}, "bun": {"publish"},
+    "cargo": {"publish", "yank", "login"}, "gem": {"push", "yank"}, "twine": {"upload"},
+    "docker": {"push", "login"}, "podman": {"push", "login"},
+    "vercel": {"deploy", "promote", "rollback", "remove", "rm"}, "netlify": {"deploy"},
+    "fly": {"deploy", "destroy"}, "flyctl": {"deploy", "destroy"}, "railway": {"up", "deploy"},
+    "wrangler": {"deploy", "publish", "delete"}, "firebase": {"deploy"},
+    "terraform": {"apply", "destroy", "import"}, "tofu": {"apply", "destroy", "import"},
+    "pulumi": {"up", "destroy"}, "helm": {"install", "upgrade", "uninstall", "rollback", "delete"},
+    "kubectl": {"apply", "delete", "replace", "patch", "scale", "drain", "cordon", "rollout",
+                "create", "edit", "set"},
+}
+REMOTE_TRANSFER = {"scp", "sftp", "ftp", "nc", "ncat", "telnet", "ssh", "mail", "sendmail", "mutt", "msmtp"}
+DISK = {"shred", "srm", "mkfs", "newfs", "dropdb"}
+DB_CLIENTS = {"psql", "mysql", "mariadb", "mongosh", "mongo", "redis-cli"}
+DB_DESTROY = re.compile(r"(?i)\b(drop\s+(database|schema)|flushall|flushdb|dropDatabase)\b")
+LOCAL_HOSTS = {"localhost", "127.0.0.1", "0.0.0.0", "::1", "[::1]"}
+CURL_SEND_FLAGS = {"-T", "--upload-file", "-F", "--form", "-d", "--data", "--data-binary",
+                   "--data-raw", "--data-urlencode", "--json", "--post-file", "--post-data",
+                   "--body-file", "--body-data"}
+CURL_VALUE_FLAGS = CURL_SEND_FLAGS | {"-o", "--output", "-H", "--header", "-X", "--request", "-u", "--user",
+                                      "-A", "--user-agent", "-e", "--referer", "-b", "--cookie", "-c",
+                                      "--cookie-jar", "-w", "--write-out", "-m", "--max-time", "--retry",
+                                      "--connect-timeout", "-x", "--proxy", "--cacert", "--cert", "--key"}
+URL_HOST = re.compile(r"^(?:[a-z][a-z0-9+.-]*://)?(?:[^@/\s]+@)?(\[[^\]]+\]|localhost|[\w-]+(?:\.[\w-]+)+)(?::\d+)?(?:[/?#].*)?$")
+
+GH_BLOCKED = {
+    ("pr", "merge"): "merges go through `suede merge` / `suede automerge`, which check CI and review first",
+    ("repo", "delete"): "repository deletion is permanent",
+    ("repo", "archive"): "repository changes are the user's to make",
+    ("repo", "rename"): "repository changes are the user's to make",
+    ("repo", "edit"): "repository settings (including visibility) are the user's to change",
+    ("repo", "transfer"): "repository changes are the user's to make",
+    ("release", "create"): "publishing a release sends work outside",
+    ("release", "upload"): "publishing a release sends work outside",
+    ("release", "edit"): "publishing a release sends work outside",
+    ("release", "delete"): "release deletion is permanent",
+    ("gist", "create"): "gists publish content outside the repository",
+    ("gist", "edit"): "gists publish content outside the repository",
+    ("gist", "delete"): "gist deletion is permanent",
+    ("auth", "token"): "this prints a credential",
+    ("auth", "login"): "credentials are the user's to manage",
+    ("auth", "logout"): "credentials are the user's to manage",
+    ("auth", "refresh"): "credentials are the user's to manage",
+    ("auth", "setup-git"): "credentials are the user's to manage",
+    ("auth", "switch"): "credentials are the user's to manage",
+    ("ssh-key", "add"): "credentials are the user's to manage",
+    ("ssh-key", "delete"): "credentials are the user's to manage",
+    ("gpg-key", "add"): "credentials are the user's to manage",
+    ("gpg-key", "delete"): "credentials are the user's to manage",
+}
+GH_API_WRITE_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
+
+SAFE_ENV_SUFFIXES = {"example", "sample", "template", "dist", "defaults", "schema"}
+ENV_FILE = re.compile(r"(?<![\w.-])\.env((?:\.[\w-]+)*)(?![\w-])")
+VARS_FILE = re.compile(r"(?<![\w.-])(?:\.[\w-]+)+\.vars((?:\.[\w-]+)*)(?![\w-])")
+SECRET_PATTERNS = [
+    (re.compile(r"(?<![\w.-])\.envrc\b"), ".envrc"),
+    (re.compile(r"(?<![\w-])id_(?:rsa|dsa|ecdsa|ed25519)\b"), "an SSH private key"),
+    (re.compile(r"(?<![\w.-])\.ssh\b"), "~/.ssh"),
+    (re.compile(r"(?<![\w.-])\.gnupg\b"), "~/.gnupg"),
+    (re.compile(r"\.aws/(?:credentials|sso)\b"), "AWS credentials"),
+    (re.compile(r"(?<![\w.-])\.(?:netrc|pypirc|git-credentials)\b"), "a credentials file"),
+    (re.compile(r"\.config/gh/hosts\.yml"), "the GitHub CLI token file"),
+    (re.compile(r"\.docker/config\.json"), "Docker credentials"),
+    (re.compile(r"\.kube/config\b"), "the kubeconfig"),
+    (re.compile(r"(?:~|\$HOME|\$\{HOME\}|/Users/[\w.-]+|/home/[\w.-]+)/\.npmrc\b"), "the user-level .npmrc"),
+    (re.compile(r"(?i)(?:private|secret|id_)[\w.-]*\.(?:pem|key)\b"), "a private key"),
+    (re.compile(r"\.(?:p12|pfx)\b"), "a key store"),
+]
+KEYCHAIN_SUBCOMMANDS = {"find-generic-password", "find-internet-password", "dump-keychain", "export"}
+
+ORCHESTRATOR_ONLY = {"dispatch", "merge", "automerge", "work", "drift", "night"}
+CLAUDE_PROGRAMS = {"claude", "claude-code"}
+# Claude Code documents both as running without a session or a model. It does not say what a session flag such as `--bg`
+# does after them, so only their own flags pass.
+CLAUDE_PLUGIN_CHECKS = (["plugin", "validate"], ["plugin", "test"])
+CLAUDE_PLUGIN_CHECK_FLAGS = {"--strict", "--json", "--help"}
+SUEDE_PROGRAMS = {"suede", "suede.cli"}
+# Claude Code keeps a session's transcript in a folder named after the directory the session started in, with every
+# character but letters and digits turned into `-`; leaving the worktree mid-session does not move it.
+STARTED_IN_WORKTREE = "--claude-worktrees-"
+RECORDING_PREFIXES = (lib.WORKTREE_PREFIXES["review"], lib.WORKTREE_PREFIXES["test"])
+# Every abbreviation argparse accepts for `suede verdict --repo`; `--r` is ambiguous with `--raise`.
+REPO_OPTIONS = {"--repo", "--rep", "--re"}
+
+PROTECTED_WRITE_PATHS = [
+    "/usr/local/suede",
+    "/Library/Application Support/ClaudeCode",
+    os.path.join(lib.HOME, ".claude", "settings.json"),
+    os.path.join(lib.HOME, ".claude", "settings.local.json"),
+    os.path.join(lib.HOME, ".claude", "plugins"),
+    os.path.join(lib.HOME, ".suede"),
+]
+TEMP_ROOTS = [tempfile.gettempdir(), "/tmp", "/var/folders"]
+# Every sandboxed session's $TMPDIR. Claude Code keeps a session's own files, its scratchpad among them, in
+# `<transcript folder>/<session id>/` under it.
+CLAUDE_TEMP = os.path.realpath("/tmp/claude-%d" % os.getuid())
+HEREDOC = re.compile(r"<<-?\s*(['\"]?)(\w+)\1[^\n]*\n.*?\n[ \t]*\2[ \t]*(?=\n|$)", re.S)
+SUBSHELL = re.compile(r"\$\((.*)\)", re.S)
+BACKTICK = re.compile(r"`([^`]*)`")
+RAW_FALLBACK = [
+    (re.compile(r"\bgit\b[^;&|\n]*\bpush\b[^;&|\n]*(\s-f\b|--force|--mirror|--delete|\b(main|master)\b)"),
+     "a push to a protected branch or a forced push"),
+    (re.compile(r"\bgh\s+pr\s+merge\b"), "a direct PR merge"),
+    (re.compile(r"\b(sudo|doas)\s"), "privilege elevation"),
+    (re.compile(r"\b(npm|pnpm|yarn|bun|cargo)\s+publish\b"), "a package publish"),
+]
+
+
+def secret_in(text: str) -> Optional[str]:
+    for file_pattern, kind in ((ENV_FILE, ".env"), (VARS_FILE, ".vars")):
+        for match in file_pattern.finditer(text):
+            suffix = match.group(1).rsplit(".", 1)[-1]
+            if suffix not in SAFE_ENV_SUFFIXES:
+                return "%s files hold secrets" % kind
+    for pattern, label in SECRET_PATTERNS:
+        if pattern.search(text):
+            return "%s holds credentials" % label
+    return None
+
+
+def under(path: str, root: str) -> bool:
+    root = os.path.realpath(root)
+    return path == root or path.startswith(root.rstrip(os.sep) + os.sep)
+
+
+class Scope:
+    """Where a command runs: `cwd` follows `cd`; `workspace`, `worker`, `started` and `night` stay with the session.
+
+    `started` is the transcript folder Claude Code named after the directory the session started in, and `night` says
+    whether it is a night session."""
+
+    def __init__(self, cwd: str, scratchpad: Optional[str] = None, workspace: Optional[str] = None,
+                 worker: bool = False, started: str = "", night: bool = False):
+        self.cwd = cwd
+        self.scratchpad = scratchpad
+        self.workspace = workspace or os.path.realpath(lib.repo_root(cwd) or cwd)
+        self.worker = worker
+        self.started = started
+        self.night = night
+
+    def moved(self, cwd: str) -> "Scope":
+        return Scope(cwd, self.scratchpad, self.workspace, self.worker, self.started, self.night)
+
+    def deletable_roots(self) -> List[str]:
+        return [self.workspace] + TEMP_ROOTS + ([self.scratchpad] if self.scratchpad else [])
+
+
+def check_delete_target(target: str, scope: Scope, whole: bool = True) -> Optional[str]:
+    expanded = os.path.expandvars(os.path.expanduser(target))
+    if "$" in expanded:
+        return "cannot verify delete target `%s`; use a literal path" % target
+    literal = re.split(r"[*?\[]", expanded, maxsplit=1)[0]
+    if literal != expanded:
+        literal = os.path.dirname(literal) if not literal.endswith(os.sep) else literal
+    resolved = os.path.realpath(os.path.join(scope.cwd, literal or "."))
+    workspace = scope.workspace
+    if not any(under(resolved, root) for root in scope.deletable_roots()):
+        return "`%s` is outside the working tree and temp directories" % target
+    if whole and resolved == workspace and literal == expanded:
+        return "deleting the working tree root is not allowed"
+    relative = os.path.relpath(resolved, workspace)
+    if under(resolved, workspace) and relative.split(os.sep)[0] == ".git":
+        return "deleting inside .git destroys history"
+    return None
+
+
+def non_flags(args: List[str]) -> List[str]:
+    return [arg for arg in args if not arg.startswith("-")]
+
+
+def check_rm(args: List[str], scope: Scope, whole: bool = True) -> Optional[str]:
+    for target in non_flags(args):
+        reason = check_delete_target(target, scope, whole)
+        if reason:
+            return reason
+    return None
+
+
+def check_find(args: List[str], scope: Scope) -> Optional[str]:
+    starts = []
+    for arg in args:
+        if arg.startswith("-") or arg in ("(", "!"):
+            break
+        starts.append(arg)
+    for flag in ("-exec", "-execdir", "-ok", "-okdir"):
+        if flag in args:
+            inner = args[args.index(flag) + 1:]
+            reason = check_argv(inner, scope)
+            if reason:
+                return reason
+            if inner and os.path.basename(inner[0]) == "rm":
+                return check_rm(starts or ["."], scope, whole=False)
+    if "-delete" in args:
+        return check_rm(starts or ["."], scope, whole=False)
+    return None
+
+
+def parse_git(args: List[str], cwd: str):
+    workdir, index = cwd, 0
+    while index < len(args):
+        arg = args[index]
+        if arg == "-C" and index + 1 < len(args):
+            workdir = os.path.join(workdir, os.path.expanduser(args[index + 1]))
+            index += 2
+        elif arg in ("-c", "--git-dir", "--work-tree", "--namespace", "--exec-path", "--config-env"):
+            index += 2
+        elif arg.startswith("-"):
+            index += 1
+        else:
+            return arg, args[index + 1:], workdir
+    return None, [], workdir
+
+
+def remote_has_branch(workdir: str, remote: str, branch: str) -> bool:
+    code, out = lib.git(["ls-remote", "--heads", remote, branch], workdir, timeout=15)
+    return code != 0 or bool(out)
+
+
+def check_git_push(rest: List[str], workdir: str) -> Optional[str]:
+    positional, index = [], 0
+    while index < len(rest):
+        arg = rest[index]
+        if arg in ("-o", "--push-option", "--repo", "--receive-pack", "--exec"):
+            index += 2
+            continue
+        if arg.startswith("--"):
+            if arg in ("--force", "--mirror", "--delete", "--prune", "--all", "--force-if-includes") \
+                    or arg.startswith("--force-with-lease"):
+                return "`git push %s` can destroy remote history or branches" % arg
+        elif arg.startswith("-"):
+            if "f" in arg or "d" in arg:
+                return "`git push %s` can destroy remote history or branches" % arg
+        else:
+            positional.append(arg)
+        index += 1
+    remote = positional[0] if positional else "origin"
+    protected = lib.protected_branches(lib.load_contract(lib.main_checkout(workdir)))
+    targets = []
+    for spec in positional[1:]:
+        if spec.startswith("+"):
+            return "`+refspec` is a forced push"
+        source, _, destination = spec.rpartition(":")
+        if ":" in spec and not source:
+            return "`:%s` deletes a remote branch" % destination
+        targets.append(destination)
+    if not targets:
+        code, upstream = lib.git(["rev-parse", "--abbrev-ref", "--symbolic-full-name", "@{u}"], workdir)
+        if code == 0 and "/" in upstream:
+            targets.append(upstream.split("/", 1)[1])
+        targets.append("HEAD")
+    for target in targets:
+        branch = target.replace("refs/heads/", "")
+        if branch in ("HEAD", "@"):
+            branch = lib.current_branch(workdir) or ""
+        if branch in protected and remote_has_branch(workdir, remote, branch):
+            return ("pushing to `%s` is not allowed; push a task branch and open a PR "
+                    "(`suede pr`)" % branch)
+    return None
+
+
+def check_git(args: List[str], cwd: str) -> Optional[str]:
+    sub, rest, workdir = parse_git(args, cwd)
+    if sub == "push":
+        return check_git_push(rest, workdir)
+    if sub == "commit":
+        contract = lib.load_contract(lib.main_checkout(workdir))
+        branch = lib.current_branch(workdir)
+        _, remotes = lib.git(["remote"], lib.existing_dir(workdir))
+        if branch in lib.protected_branches(contract) and remotes and lib.has_commits(workdir):
+            return "committing on `%s` is not allowed; work on a task branch or worktree" % branch
+    if sub == "clean":
+        flags = [arg for arg in rest if arg.startswith("-")]
+        forced = any(arg == "--force" or (not arg.startswith("--") and "f" in arg) for arg in flags)
+        dry = any(arg == "--dry-run" or (not arg.startswith("--") and "n" in arg) for arg in flags)
+        if forced and not dry:
+            return "`git clean -f` deletes untracked files for good; remove specific files instead"
+    return None
+
+
+def check_gh(args: List[str]) -> Optional[str]:
+    words, index = [], 0
+    while index < len(args):
+        if args[index] in ("-R", "--repo"):
+            index += 2
+            continue
+        if not args[index].startswith("-"):
+            words.append(args[index])
+        index += 1
+    pair = tuple(words[:2])
+    if pair in GH_BLOCKED:
+        return "`gh %s %s`: %s" % (pair[0], pair[1], GH_BLOCKED[pair])
+    if words[:1] == ["secret"]:
+        return "`gh secret`: repository secrets are the user's to manage"
+    if pair == ("repo", "create") and "--private" not in args:
+        return "`gh repo create` without --private would publish code"
+    if pair == ("pr", "comment") and ("--edit-last" in args or "--delete-last" in args):
+        return "a posted comment may be a recorded verdict; post a new comment instead of changing the last one"
+    if pair == ("pr", "review") and ("--approve" in args or "-a" in args):
+        return "approving a PR is the user's decision"
+    if pair == ("auth", "status") and ("--show-token" in args or "-t" in args):
+        return "this prints a credential"
+    if words[:1] == ["api"]:
+        for position, arg in enumerate(args):
+            method = None
+            if arg in ("-X", "--method") and position + 1 < len(args):
+                method = args[position + 1]
+            elif arg.startswith("--method="):
+                method = arg.split("=", 1)[1]
+            elif arg.startswith("-X") and len(arg) > 2:
+                method = arg[2:]
+            if method and method.upper() != "GET":
+                return "`gh api` with a write method bypasses the Suede gates"
+        if any(arg in GH_API_WRITE_FLAGS for arg in args) and "GET" not in [a.upper() for a in args]:
+            return "`gh api` with fields sends a write request and bypasses the Suede gates"
+    return None
+
+
+def sends_data(name: str, arg: str) -> bool:
+    if arg in CURL_SEND_FLAGS or arg.split("=", 1)[0] in CURL_SEND_FLAGS:
+        return True
+    return name == "curl" and arg.startswith("-") and not arg.startswith("--") and any(c in arg[1:] for c in "dFT")
+
+
+def check_transfer(name: str, args: List[str]) -> Optional[str]:
+    if not any(sends_data(name, arg) for arg in args):
+        return None
+    hosts, skip = [], False
+    for arg in args:
+        if skip or arg.startswith("-"):
+            skip = arg in CURL_VALUE_FLAGS and not skip
+            continue
+        match = URL_HOST.match(arg)
+        if match:
+            hosts.append(match.group(1))
+    remote = [host for host in hosts if host not in LOCAL_HOSTS and not host.endswith(".localhost")]
+    if remote or not hosts:
+        return "`%s` would send data to %s" % (name, ", ".join(remote) or "an unverifiable host")
+    return None
+
+
+def suede_subcommand(name: str, args: List[str]) -> Optional[str]:
+    if name.startswith("python"):
+        scripts = [index for index, arg in enumerate(args) if os.path.basename(arg) == "suede"]
+        if not scripts:
+            return None
+        args = args[scripts[0] + 1:]
+    elif name not in SUEDE_PROGRAMS:
+        return None
+    words = non_flags(args)
+    return words[0] if words else None
+
+
+def is_plugin_check(args: List[str]) -> bool:
+    flags = {arg for arg in args if arg.startswith("-")}
+    return args[:2] in CLAUDE_PLUGIN_CHECKS and flags <= CLAUDE_PLUGIN_CHECK_FLAGS
+
+
+def transcript_folder(path: str) -> str:
+    return re.sub(r"[^A-Za-z0-9]", "-", path)
+
+
+def option_values(args: List[str], names: set) -> List[str]:
+    values = []
+    for index, arg in enumerate(args):
+        name, equals, value = arg.partition("=")
+        if name in names:
+            values.append(value if equals else (args[index + 1] if index + 1 < len(args) else ""))
+    return values
+
+
+def check_verdict(args: List[str], scope: Scope) -> Optional[str]:
+    """`cmd_verdict` trusts the worktree it runs in, so the session must have started in that very worktree."""
+    places = [scope.cwd] + [os.path.join(scope.cwd, os.path.expanduser(repo))
+                            for repo in option_values(args, REPO_OPTIONS)]
+    for place in places:
+        root = lib.repo_root(place)
+        if not (root and lib.in_task_worktree(root) and os.path.basename(root).startswith(RECORDING_PREFIXES)
+                and transcript_folder(root) == scope.started):
+            return ("only the session `suede dispatch` started for a review or hands-on test records a verdict, "
+                    "from its own worktree; this session did not start in %s" % (root or place))
+    return None
+
+
+def check_sim(scope: Scope) -> Optional[str]:
+    """`suede sim` reaches the Simulator from outside the sandbox; only the hands-on test needs that."""
+    root = lib.repo_root(scope.cwd)
+    if not (root and lib.in_task_worktree(root)
+            and os.path.basename(root).startswith(lib.WORKTREE_PREFIXES["test"])
+            and transcript_folder(root) == scope.started):
+        return ("`suede sim` is only the hands-on tester's: only the session `suede dispatch --role test` started in "
+                "a tester- worktree drives a Simulator, from that worktree; this session did not start in %s"
+                % (root or scope.cwd))
+    return None
+
+
+def strip_prefix(argv: List[str]) -> List[str]:
+    while argv:
+        head = argv[0]
+        name = os.path.basename(head)
+        if head in KEYWORDS or re.match(r"^[A-Za-z_]\w*=", head):
+            argv = argv[1:]
+        elif name in WRAPPERS:
+            argv = argv[1:]
+            while argv and (argv[0].startswith("-") or re.match(r"^[A-Za-z_]\w*=", argv[0])
+                            or (name in ("timeout", "xargs") and re.match(r"^(\d+(\.\d+)?[smhd]?|\{\})$", argv[0]))):
+                argv = argv[1:]
+        else:
+            break
+    return argv
+
+
+def check_argv(argv: List[str], scope: Scope) -> Optional[str]:
+    given, argv = argv, strip_prefix(list(argv))
+    if not argv:
+        return None
+    name, args = os.path.basename(argv[0]), argv[1:]
+    words = non_flags(args)
+
+    subcommand = suede_subcommand(name, args)
+    if scope.worker and subcommand in ORCHESTRATOR_ONLY:
+        return ("`suede %s` is the orchestrator's: a worker session cannot start, merge or brief other sessions"
+                % subcommand)
+    if scope.night and given != argv and any(os.path.basename(word) in SUEDE_PROGRAMS for word in given):
+        return ("the night session runs `suede` with nothing in front of it: a variable set there could hide the "
+                "session from the night's rules")
+    if (scope.worker or scope.night) and name in CLAUDE_PROGRAMS and not is_plugin_check(args):
+        return ("`%s` would start or resume a Claude session outside `suede dispatch`; only the orchestrator starts "
+                "sessions, and only with `suede dispatch`. A worker or the night session may run `claude plugin "
+                "validate` and `claude plugin test`, with no flags but %s"
+                % (name, ", ".join(sorted(CLAUDE_PLUGIN_CHECK_FLAGS))))
+    if subcommand == "verdict":
+        reason = check_verdict(args, scope)
+        if reason:
+            return reason
+    if subcommand == "sim":
+        reason = check_sim(scope)
+        if reason:
+            return reason
+    if name in ELEVATION:
+        return "`%s` is not allowed; privileged changes are the user's to run" % name
+    if name in SHELLS and "-c" in args and args.index("-c") + 1 < len(args):
+        return check_command(args[args.index("-c") + 1], scope)
+    if name == "eval":
+        return check_command(" ".join(args), scope)
+    if name in RUNNERS_ONE:
+        return check_argv(words and args[args.index(words[0]):] or [], scope)
+    if words and (name, words[0]) in RUNNERS_TWO:
+        inner = [arg for arg in args[args.index(words[0]) + 1:] if arg != "--"]
+        while inner and inner[0].startswith("-"):
+            inner = inner[1:]
+        return check_argv(inner, scope)
+    if name.startswith("python") and "-m" in args and args.index("-m") + 1 < len(args):
+        return check_argv(args[args.index("-m") + 1:], scope)
+
+    if name == "git":
+        return check_git(args, scope.cwd)
+    if name == "gh":
+        return check_gh(args)
+    if name == "rm" or name == "rmdir" or name == "unlink":
+        return check_rm(args, scope)
+    if name == "find":
+        return check_find(args, scope)
+    if name in RELEASE:
+        candidates = words[:2] if name == "yarn" else words[:1]
+        if any(word in RELEASE[name] for word in candidates) or (name == "vercel" and (not words or "--prod" in args)):
+            return "`%s %s` publishes or deploys; releases are the user's to run" % (name, " ".join(candidates))
+    if name in REMOTE_TRANSFER:
+        return "`%s` sends data to another machine" % name
+    if name == "rsync" and any(re.match(r"^[\w.@-]+:", word) for word in words):
+        return "`rsync` to a remote host sends data to another machine"
+    if name in ("curl", "wget"):
+        return check_transfer(name, args)
+    if name in DISK or name.startswith("mkfs"):
+        return "`%s` destroys data permanently" % name
+    if name == "dd" and any(arg.startswith("of=/dev/") for arg in args):
+        return "`dd` to a device destroys data permanently"
+    if name == "diskutil" and words and re.match(r"(?i)^(erase|partition|apfs|zero|secureerase|reformat)", words[0]):
+        return "`diskutil %s` destroys data permanently" % words[0]
+    if name in DB_CLIENTS and DB_DESTROY.search(" ".join(args)):
+        return "dropping a database is permanent"
+    if name == "security" and words and words[0] in KEYCHAIN_SUBCOMMANDS:
+        return "`security %s` reads the keychain" % words[0]
+    return None
+
+
+def tokenize(text: str) -> List[str]:
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=";&|()")
+    lexer.whitespace_split = True
+    lexer.commenters = ""
+    return list(lexer)
+
+
+def check_command(command: str, scope: Scope) -> Optional[str]:
+    reason = secret_in(command)
+    if reason:
+        return "%s; this command references one. Use the Edit tool for .gitignore-style changes" % reason
+    text = HEREDOC.sub("\n", command).replace("\\\n", " ").replace("\n", " ; ")
+    try:
+        tokens = tokenize(BACKTICK.sub(lambda match: " ; %s ; " % match.group(1), text))
+    except ValueError:
+        for pattern, label in RAW_FALLBACK:
+            if pattern.search(command):
+                return "unparseable command that looks like %s" % label
+        return None
+
+    argv = []
+    for token in tokens + [";"]:
+        if token not in OPERATORS:
+            argv.append(token)
+            continue
+        if argv and argv[0] == "$":
+            argv = argv[1:]
+        for word in argv:
+            inner = SUBSHELL.search(word)
+            if inner:
+                reason = check_command(inner.group(1), scope)
+                if reason:
+                    return reason
+        reason = check_argv(argv, scope)
+        if reason:
+            return reason
+        stripped = strip_prefix(list(argv))
+        if stripped[:1] == ["cd"] and len(stripped) > 1:
+            scope = scope.moved(os.path.join(scope.cwd, os.path.expanduser(stripped[1])))
+        argv = []
+    return None
+
+
+def check_file_tool(tool: str, path: str) -> Optional[str]:
+    reason = secret_in(path)
+    if reason:
+        return "%s; `%s` is off limits" % (reason, path)
+    if tool == "Read":
+        return None
+    resolved = os.path.realpath(os.path.expanduser(path))
+    for protected in PROTECTED_WRITE_PATHS:
+        if under(resolved, protected):
+            return "`%s` is part of the Suede safety floor; changes go through a reviewed PR and `suede lock`" % path
+    if "/.git/" in resolved + "/" and "/.git/worktrees/" not in resolved:
+        return "editing inside .git is not allowed"
+    return None
+
+
+def session_folder(path: str) -> Optional[str]:
+    """The `<transcript folder>/<session id>` folder under CLAUDE_TEMP that `path` is in, if any."""
+    if not under(path, CLAUDE_TEMP):
+        return None
+    parts = os.path.relpath(path, CLAUDE_TEMP).split(os.sep)
+    if len(parts) < 2 or not parts[0].startswith("-"):
+        return None
+    return os.path.join(CLAUDE_TEMP, parts[0], parts[1])
+
+
+def check_worker_write(path: str, event: dict, cwd: str, started: str) -> Optional[str]:
+    """A session that started in a task worktree, as every dispatched worker does, writes only in that worktree and in
+    its own session's folder, so no task can change the files another task's reviewer or tester records from."""
+    target = os.path.realpath(os.path.expanduser(path))
+    worktree = lib.task_worktree(target)
+    own = lib.task_worktree(cwd)
+    if worktree and not (worktree == own and transcript_folder(own) == started):
+        return ("`%s` is in %s, another task's worktree; a worker session writes only in the worktree it started in"
+                % (path, worktree))
+    folder = session_folder(target)
+    if folder and os.path.basename(folder) != event.get("session_id"):
+        return "`%s` is in another session's scratchpad (%s); a worker session writes only to its own" % (path, folder)
+    return None
+
+
+def worker_session(event: dict, cwd: str) -> bool:
+    return lib.in_task_worktree(cwd) or STARTED_IN_WORKTREE in (event.get("transcript_path") or "")
+
+
+def check(event: dict) -> Optional[str]:
+    tool = event.get("tool_name", "")
+    tool_input = event.get("tool_input") or {}
+    cwd = event.get("cwd") or os.getcwd()
+    started = os.path.basename(os.path.dirname(event.get("transcript_path") or ""))
+    if tool == "Bash":
+        scope = Scope(cwd, event.get("scratchpad_dir"), worker=worker_session(event, cwd), started=started,
+                      night=night.is_night_session(event.get("session_id")))
+        return check_command(tool_input.get("command", ""), scope)
+    if tool in ("Read", "Edit", "Write", "NotebookEdit"):
+        path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""
+        if not path:
+            return None
+        fenced = STARTED_IN_WORKTREE in started and tool != "Read"
+        return check_file_tool(tool, path) or (check_worker_write(path, event, cwd, started) if fenced else None)
+    return None
+
+
+def plain_verdict(command: str) -> Optional[argparse.Namespace]:
+    """The arguments of `command` when it is one `suede verdict` call with nothing before, after or inside it.
+
+    Only that spelling gets an attestation: the guard vouches for nothing it cannot read exactly."""
+    if "\n" in command.strip() or "`" in command or "$" in command:
+        return None
+    try:
+        argv = tokenize(command)
+    except ValueError:
+        return None
+    if not argv or os.path.basename(argv[0]) != "suede" or any(token in OPERATORS for token in argv):
+        return None
+    try:
+        with contextlib.redirect_stderr(io.StringIO()):
+            args = cli.build_parser().parse_args(argv[1:])
+    except SystemExit:
+        return None
+    return args if args.command == "verdict" else None
+
+
+def attest(event: dict) -> Optional[str]:
+    """Issues the attestation `suede verdict` needs when the session bound to the review or test task of the worktree
+    runs a plain `suede verdict` there; otherwise issues none, and refuses a plain verdict it cannot vouch for."""
+    if event.get("tool_name") != "Bash":
+        return None
+    args = plain_verdict((event.get("tool_input") or {}).get("command", ""))
+    if not args:
+        return None
+    cwd = event.get("cwd") or os.getcwd()
+    root = lib.repo_root(cwd)
+    task_id = lib.find_task(lib.project_name(root), lib.task_name(root))
+    if not task_id:
+        return "no `suede dispatch` of %s is recorded, so no session can record its verdict" % os.path.basename(root)
+    bound = lib.read_state("tasks")[task_id].get("session")
+    session = event.get("session_id")
+    if not bound or bound != session:
+        return ("only the session `suede dispatch` bound to %s records its verdict, and this session is not it (%s)"
+                % (os.path.basename(root), "no session is bound to that dispatch yet" if not bound else
+                   "a later dispatch of the task, or the first session to start there, holds it"))
+    try:
+        digest = attestation.body_digest(os.path.join(cwd, os.path.expanduser(args.body_file)))
+    except OSError as error:
+        return "cannot read the verdict body file: %s" % error
+    try:
+        attestation.issue(session, task_id, args.pr, args.result, args.raised, digest)
+    except OSError as error:
+        return "could not write the attestation `suede verdict` needs, so it would record nothing: %s" % error
+    return None
+
+
+def screen(event: dict) -> Optional[str]:
+    return check(event) or attest(event)
+
+
+def run(event: dict) -> None:
+    reason = screen(event)
+    if reason:
+        lib.block("Blocked by Suede guard: %s." % reason.rstrip("."))

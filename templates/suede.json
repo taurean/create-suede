@@ -1,0 +1,18 @@
+{
+  "project": "",
+  "protected_branches": ["main"],
+  "commands": {
+    "lint_file": "",
+    "lint_all": "",
+    "test_scoped": "",
+    "test_all": "",
+    "build": ""
+  },
+  "lint_globs": [],
+  "marker_ignore": [],
+  "high_risk_paths": [],
+  "auto_merge_paths": ["*.md", "docs/**"],
+  "allowed_hosts": [],
+  "ci_trusted": false,
+  "cloud": false
+}

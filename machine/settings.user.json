@@ -1,0 +1,48 @@
+{
+  "env": {
+    "GIT_CONFIG_COUNT": "1",
+    "GIT_CONFIG_KEY_0": "commit.gpgsign",
+    "GIT_CONFIG_VALUE_0": "false"
+  },
+  "permissions": {
+    "defaultMode": "auto"
+  },
+  "sandbox": {
+    "network": {
+      "allowedDomains": [
+        "github.com",
+        "api.github.com",
+        "*.githubusercontent.com",
+        "registry.npmjs.org",
+        "*.npmjs.org",
+        "jsr.io",
+        "pypi.org",
+        "files.pythonhosted.org",
+        "crates.io",
+        "*.crates.io",
+        "rubygems.org"
+      ]
+    }
+  },
+  "autoMode": {
+    "environment": [
+      "$defaults",
+      "Source control: github.com/taurean and every repository under it belong to the user.",
+      "Suede: /usr/local/suede/bin/suede is the user's own trusted workflow CLI. It pushes task branches, opens pull requests, and merges only after its own CI and review checks pass.",
+      "Work happens in per-task git worktrees under each repository's .claude/worktrees directory."
+    ],
+    "allow": [
+      "$defaults",
+      "Running /usr/local/suede/bin/suede with dispatch, pr, verdict, automerge, update-branch, drift, fetch, tier, check, check-body, status, close, estimate, ledger, or doctor is allowed."
+    ],
+    "soft_deny": [
+      "$defaults"
+    ],
+    "hard_deny": [
+      "$defaults",
+      "Never send email, chat messages, or posts to external people or services.",
+      "Never publish packages, create releases, or deploy to any environment.",
+      "Never read, print, or transmit credentials, tokens, private keys, or the contents of .env files."
+    ]
+  }
+}

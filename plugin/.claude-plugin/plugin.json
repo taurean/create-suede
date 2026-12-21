@@ -1,0 +1,7 @@
+{
+  "name": "suede",
+  "displayName": "Suede",
+  "version": "0.1.1",
+  "description": "Verification hooks, the task ledger, and the plan, build, review, and retro skills for the Suede workflow",
+  "types": "./types/index.d.ts"
+}

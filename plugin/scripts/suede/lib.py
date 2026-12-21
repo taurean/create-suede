@@ -1,0 +1,262 @@
+import contextlib
+import fcntl
+import hashlib
+import json
+import os
+import re
+import stat
+import subprocess
+import sys
+import time
+from typing import List, Optional, Tuple
+
+HOME = os.path.expanduser("~")
+STATE_DIR = os.environ.get("SUEDE_STATE_DIR") or os.path.join(HOME, ".suede")
+CONTRACT_FILE = "suede.json"
+DEFAULT_PROTECTED = ["main", "master"]
+OUTPUT_TAIL_LINES = 40
+OUTPUT_TAIL_CHARS = 4000
+TIMED_OUT = 124
+REMOTE_REPOSITORY = re.compile(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).*?([^/:]+?)(?:\.git)?/?")
+
+
+def read_event() -> dict:
+    try:
+        return json.load(sys.stdin)
+    except ValueError:
+        return {}
+
+
+def block(message: str) -> None:
+    print(message, file=sys.stderr)
+    sys.exit(2)
+
+
+def run(cmd, cwd: Optional[str] = None, timeout: int = 600, shell: bool = False) -> Tuple[int, str]:
+    try:
+        proc = subprocess.run(
+            cmd,
+            cwd=cwd,
+            shell=shell,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            timeout=timeout,
+            universal_newlines=True,
+        )
+        return proc.returncode, proc.stdout
+    except subprocess.TimeoutExpired as exc:
+        return TIMED_OUT, "%s\ntimed out after %ss" % (exc.stdout or "", timeout)
+    except OSError as exc:
+        return 127, str(exc)
+
+
+def git(args: List[str], cwd: str, timeout: int = 30) -> Tuple[int, str]:
+    code, out = run(["git"] + args, cwd=cwd, timeout=timeout)
+    return code, out.strip()
+
+
+def tail(text: str) -> str:
+    lines = text.strip().splitlines()[-OUTPUT_TAIL_LINES:]
+    return "\n".join(lines)[-OUTPUT_TAIL_CHARS:]
+
+
+def existing_dir(path: str) -> str:
+    path = os.path.abspath(path)
+    while not os.path.isdir(path):
+        parent = os.path.dirname(path)
+        if parent == path:
+            break
+        path = parent
+    return path
+
+
+def repo_root(path: str) -> Optional[str]:
+    code, out = git(["rev-parse", "--show-toplevel"], existing_dir(path))
+    return out if code == 0 and out else None
+
+
+def main_checkout(path: str) -> Optional[str]:
+    code, out = git(["rev-parse", "--path-format=absolute", "--git-common-dir"], existing_dir(path))
+    if code != 0 or not out:
+        return None
+    return os.path.dirname(out) if os.path.basename(out) == ".git" else out
+
+
+def current_branch(path: str) -> Optional[str]:
+    code, out = git(["symbolic-ref", "--quiet", "--short", "HEAD"], existing_dir(path))
+    return out if code == 0 and out else None
+
+
+def has_commits(path: str) -> bool:
+    code, _ = git(["rev-parse", "--verify", "--quiet", "HEAD"], existing_dir(path))
+    return code == 0
+
+
+def load_contract(root: Optional[str]) -> Optional[dict]:
+    if not root:
+        return None
+    try:
+        with open(os.path.join(root, CONTRACT_FILE)) as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return None
+
+
+def protected_branches(contract: Optional[dict]) -> List[str]:
+    return (contract or {}).get("protected_branches") or DEFAULT_PROTECTED
+
+
+def base_ref(root: str, contract: Optional[dict]) -> str:
+    branch = protected_branches(contract)[0]
+    for candidate in ("origin/" + branch, branch):
+        code, _ = git(["rev-parse", "--verify", "--quiet", candidate], root)
+        if code == 0:
+            return candidate
+    return "HEAD"
+
+
+def project_name(path: str) -> str:
+    main = main_checkout(path)
+    contract = load_contract(main)
+    if contract and contract.get("project"):
+        return contract["project"]
+    code, url = git(["remote", "get-url", "origin"], existing_dir(path))
+    remote = REMOTE_REPOSITORY.fullmatch(url) if code == 0 else None
+    if remote:
+        return remote.group(1)
+    return os.path.basename(main or os.path.abspath(path)).lstrip("@")
+
+
+WORKTREES_DIR = os.path.join(".claude", "worktrees")
+# Set only by `suede dispatch`, through `--settings`: a variable on `claude --bg` itself would reach other workers.
+WORKER_MARKER = "SUEDE_WORKER"
+# The same, on the night session: it stays a night session even when no recorded night names it.
+NIGHT_MARKER = "SUEDE_NIGHT"
+WORKTREE_PREFIXES = {"build": "", "review": "review-", "test": "tester-"}
+
+
+def task_worktree(path: str) -> Optional[str]:
+    """The `.claude/worktrees/<name>` folder of a repository that `path` resolves into, if any."""
+    parts = os.path.realpath(path).split(os.sep)
+    marker = WORKTREES_DIR.split(os.sep)
+    for index in range(len(parts)):
+        if parts[index:index + 2] == marker and len(parts) > index + 2:
+            return os.sep.join(parts[:index + 3])
+    return None
+
+
+def in_task_worktree(path: str) -> bool:
+    """Workers run in `.claude/worktrees/<name>` of a repository; the orchestrator runs in the main checkout."""
+    return task_worktree(path) is not None
+
+
+def task_name(path: str) -> str:
+    """The worktree directory names the task, so identity survives a detached HEAD."""
+    root = repo_root(path)
+    if root and os.path.dirname(root).endswith(os.sep + WORKTREES_DIR):
+        return os.path.basename(root)
+    branch = current_branch(path)
+    if not branch:
+        return "home" if not repo_root(path) else "detached"
+    for prefix in ("worktree-", "suede/"):
+        if branch.startswith(prefix):
+            return branch[len(prefix):]
+    return branch
+
+
+def changed_files(root: str, base: str) -> List[str]:
+    code, merge_base = git(["merge-base", base, "HEAD"], root)
+    start = merge_base if code == 0 and merge_base else base
+    _, tracked = git(["diff", "--name-only", start], root)
+    _, untracked = git(["ls-files", "--others", "--exclude-standard"], root)
+    return sorted(set(filter(None, tracked.splitlines() + untracked.splitlines())))
+
+
+def fingerprint(root: str) -> str:
+    """Identifies what is in the working tree: the path, mode and content of every tracked file, and of every untracked
+    file that is not ignored. Staging and committing keep it, so a test run counts for the commit made after it."""
+    code, listed = run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root, timeout=30)
+    if code != 0:
+        raise RuntimeError("cannot list the files in %s: %s" % (root, tail(listed)))
+    digest = hashlib.sha1()
+    for name in sorted(set(filter(None, listed.split("\0")))):
+        try:
+            mode, content = file_identity(os.path.join(root, name))
+        except (FileNotFoundError, NotADirectoryError):
+            continue  # git still lists a tracked file that was deleted, or whose folder became a file
+        digest.update(("%s\0%s\0%s\0" % (name, mode, content)).encode("utf-8"))
+    return digest.hexdigest()
+
+
+def file_identity(path: str) -> Tuple[str, str]:
+    """The mode git records for `path`, and a hash of its content."""
+    mode = os.lstat(path).st_mode
+    if stat.S_ISLNK(mode):
+        return "link", hashlib.sha1(os.fsencode(os.readlink(path))).hexdigest()
+    if stat.S_ISDIR(mode):  # git lists a folder only for a submodule or a nested repository
+        return "repository", fingerprint(path) if os.path.exists(os.path.join(path, ".git")) else ""
+    with open(path, "rb") as handle:
+        return "executable" if mode & stat.S_IXUSR else "file", hashlib.sha1(handle.read()).hexdigest()
+
+
+def state_path(*parts: str) -> str:
+    path = os.path.join(STATE_DIR, *parts)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    return path
+
+
+def read_state(name: str) -> dict:
+    try:
+        with open(state_path("state", name + ".json")) as handle:
+            return json.load(handle)
+    except (OSError, ValueError):
+        return {}
+
+
+def write_state(name: str, data: dict) -> None:
+    with open(state_path("state", name + ".json"), "w") as handle:
+        json.dump(data, handle)
+
+
+@contextlib.contextmanager
+def changed_state(name: str):
+    """Reads state `name` for changing and writes it back, holding a lock so that a hook and `suede dispatch`
+    changing it at once do not lose each other's fields. Unchanged data is not written, so writers that take no lock
+    and readers like the guard are not exposed to a rewrite that changes nothing."""
+    with open(state_path("state", name + ".lock"), "w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        data = read_state(name)
+        before = json.dumps(data, sort_keys=True)
+        yield data
+        if json.dumps(data, sort_keys=True) != before:
+            write_state(name, data)
+
+
+def root_key(root: str) -> str:
+    return hashlib.sha1(root.encode()).hexdigest()[:16]
+
+
+def log_event(kind: str, **fields) -> None:
+    record = {"ts": int(time.time()), "event": kind}
+    record.update({key: value for key, value in fields.items() if value is not None})
+    with open(state_path("ledger", "events.jsonl"), "a") as handle:
+        handle.write(json.dumps(record) + "\n")
+
+
+def slug_and_role(worktree: str) -> Tuple[str, str]:
+    """The task's slug and the role of the session that a worktree name stands for."""
+    for role, prefix in WORKTREE_PREFIXES.items():
+        if prefix and worktree.startswith(prefix):
+            return worktree[len(prefix):], role
+    return worktree, "build"
+
+
+def find_task(project: str, task: str) -> Optional[str]:
+    """A session's task is found from its worktree name, never from environment variables.
+
+    Background sessions share one service process, so variables set for one worker reach the next.
+    """
+    name, role = slug_and_role(task)
+    matches = [key for key, value in read_state("tasks").items()
+               if value.get("project") == project and value.get("task") == name and value.get("role") == role]
+    return matches[-1] if matches else None

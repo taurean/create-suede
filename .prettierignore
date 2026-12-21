@@ -1,2 +1,10 @@
 pnpm-lock.yaml
 dist/
+/.claude-plugin/
+/IMPOSSIBLE.md
+/bin/
+/machine/
+/plugin/
+/policy/
+/templates/
+/tests/
