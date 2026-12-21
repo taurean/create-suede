@@ -73,7 +73,7 @@ function driftNote(drift: Lookup<Drift>): string {
 	if (!drift.ok) return paint('yellow', `drift unavailable: ${drift.reason}`);
 	const { releases, days } = drift.value;
 	if (releases === 0) return paint('dim', 'the latest suede');
-	return `${paint('yellow', `${plural(releases, 'release')} and ${plural(days, 'day')} behind`)}  ${paint('dim', 'suede update brings it in')}`;
+	return paint('yellow', `${plural(releases, 'release')} and ${plural(days, 'day')} behind`);
 }
 
 export function formatVersionReport(report: VersionReport): string {

@@ -35,8 +35,6 @@
 		"src/worktree.ts",
 		"src/env-files.ts",
 		"src/release.ts",
-		"src/install.ts",
-		"src/update.ts",
 		"machine/**",
 		"plugin/scripts/suede/guard.py",
 		"plugin/scripts/suede/gate.py",

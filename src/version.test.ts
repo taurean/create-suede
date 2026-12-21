@@ -76,7 +76,7 @@ describe('formatVersionReport', () => {
 		expect(behind).toContain('2026.9.30.1');
 		expect(behind).toMatch(/\b4 releases?\b/);
 		expect(behind).toMatch(/\b26 days?\b/);
-		expect(behind).toContain('suede update');
+		expect(behind).not.toContain('suede update');
 
 		const [atLatest] = fromRow(
 			withProject('2026.10.26', { ok: true, value: measureDrift('2026.10.26', tags) })

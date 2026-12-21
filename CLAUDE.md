@@ -8,8 +8,7 @@ binaries:
 
 - `create-suede`, run as `pnpm create suede`, scaffolds a new project from
   suede's latest tag.
-- `suede` runs the commands inside a project: `new`, `install`, `task`, `done`,
-  `release`, `status`, `update`.
+- `suede` runs the commands inside a project: `new`, `task`, `done`, `release`.
 
 Other projects depend on this tool, and the README is the user-facing contract
 for every command. A change in behaviour is a change to that contract: update
@@ -33,9 +32,8 @@ lint failures.
 `python3 tests/run.py` runs the tests of Suede's own files, described under
 "Suede's own files" below. `suede-ci` runs both suites.
 
-Claude's sandbox denies files named `.env` and `.dev.vars`, so three env-file
-tests (in `env-files`, `install-env` and `install-symlinks`) fail when run
-directly there. `/usr/local/suede/bin/suede check` runs the scoped tests outside
+Claude's sandbox denies files named `.env` and `.dev.vars`, so the test in
+`env-files` fails when run directly there. `/usr/local/suede/bin/suede check` runs the scoped tests outside
 it.
 
 ## Layout
@@ -47,10 +45,6 @@ it.
 - `package.json#suede` records which suede tag this repo's own setup came from
   (`from`) and its version scheme (`versioning`). The `suede` commands read
   this same field in the projects they manage.
-- Never run `suede update` in this repository. Because `package.json#suede`
-  marks it as a suede project, `suede update` would merge suede's
-  `.claude/skills/` and `.claude/agents/` back in (`MERGE_AREAS` in
-  `src/update.ts`).
 - The working directory is read in each command's `run*` entry function and
   passed down, e.g. `findProjectRoot(process.cwd())` in `src/release.ts`.
   Command-line arguments are parsed in the two bin entry files

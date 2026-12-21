@@ -12,7 +12,7 @@ export function defaultVersion(versioning: Versioning, date = new Date()): strin
 }
 
 /** The scheme a version string uses, or undefined when it's neither chronver nor plain semver. */
-export function detectVersioning(version: string): Versioning | undefined {
+function detectVersioning(version: string): Versioning | undefined {
 	if (parseChronver(version)) return 'chronver';
 	if (SEMVER_PATTERN.test(version)) return 'semver';
 	return undefined;
