@@ -89,7 +89,7 @@ A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`
 suede --version          # or -v; create-suede --version prints the same
 ```
 
-Prints this CLI's version, the latest `create-suede` on npm, and the template's latest tag. When the installed CLI is behind npm, it names the upgrade command for how it was installed: `volta install`, `pnpm add -g`, or `npm install -g`. Inside a project made from the template it adds the tag the project came from and how far that is behind, in releases and in days. If npm or GitHub can't be reached, that line says so and the rest still prints, exiting 0.
+Prints this CLI's version, the latest `create-suede` on npm, and the template's latest tag. When the installed CLI is behind npm, it names the upgrade command for how it was installed: `volta install`, `pnpm add -g`, `mise upgrade`, or `npm install -g`. Inside a project made from the template it adds the tag the project came from and how far that is behind, in releases and in days. If npm or GitHub can't be reached, that line says so and the rest still prints, exiting 0.
 
 ## Suede on your machine
 
@@ -140,7 +140,9 @@ npm install -g create-suede@latest && suede update
 
 It changes nothing when the package is incomplete, when the new guard fails its check, or when a file changed after the list was shown. If a run is stopped half-way, Claude stays guarded or blocked, and the next `suede update` finishes it. It refuses a package older than the installed version, unless you add `--allow-older`.
 
-`setup` and `update` also refuse inside a Claude session, and on a machine whose locked copy came from a checkout and not from this package.
+`setup` and `update` also refuse inside a Claude session, and on a machine whose locked copy does not say where it came from.
+
+If your Suede was locked from a suede-home checkout, move the checkout out of `@home`, keep your own files there, and run `suede setup` once. It puts this package's guard and the plugin `suede@suede` in place, and then removes the old plugin `suede@suede-home` and its marketplace. Your files in `@home` and Suede's records in `~/.suede` stay as they are.
 
 The commands above need the locked copy to be from the same version as the package, and say to run `suede update` when it is not. Without a locked copy, `suede` says to run `suede setup` and exits 1.
 
