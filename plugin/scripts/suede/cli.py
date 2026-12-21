@@ -343,11 +343,11 @@ def cmd_dispatch(args) -> None:
     if args.final:
         record["final"] = True
     if args.fixes:
-        record["fixes"] = args.fixes
+        record.update(fixes=args.fixes, fixes_shown=host.shown(args.fixes))
     if args.fix_round:
         record["fix_round"] = True
     if args.issue:
-        record["issue"] = args.issue
+        record.update(issue=args.issue, issue_shown=host.shown(args.issue))
     if tonight:
         record["night"] = tonight["id"]
         os.environ.pop(lib.NIGHT_MARKER, None)  # or the worker's service process would hand it to other sessions
@@ -1170,8 +1170,10 @@ def cmd_pr(args) -> None:
         if without_flags:
             print("\u2713 %s the pull request" % ("Updated" if existing else "Opened"))
         host.mark_gate(root, head, False, GATE_WAITING)
-    update_task(task_id, status="pr_open", pr_url=pr.url, pr_opened=int(time.time()), tier=tier, draft=args.draft)
-    lib.log_event("pr_opened", task_id=task_id, project=project, task=task, tier=tier, url=pr.url, draft=args.draft)
+    update_task(task_id, status="pr_open", pr_url=pr.url, pr_opened=int(time.time()), tier=tier, draft=args.draft,
+                **ledger.reference(pr))
+    lib.log_event("pr_opened", task_id=task_id, project=project, task=task, tier=tier, url=pr.url, draft=args.draft,
+                  **ledger.reference(pr))
     print("%s%s\ntier: %s%s" % (pr.url, " (draft)" if args.draft else "", tier,
                                 " (raised from %s by the changed files)" % declared
                                 if declared and declared != tier else ""))
@@ -1222,7 +1224,7 @@ def cmd_verdict(args) -> None:
     elsewhere = ledger.verdict_with_text(ledger.read_events(), text_hash, pr.url)
     if elsewhere:
         fail("this text is already recorded as a verdict on PR %s (%s); write PR %s's verdict fresh, about its own diff"
-             % (host.pull_request_at(elsewhere)[1], elsewhere, pr.shown))
+             % (ledger.pr_of(elsewhere)[1], elsewhere["url"], pr.shown))
     try:
         attested = attestation.use(task_id, load_tasks()[task_id].get("session"), args.pr, args.result, args.raised,
                                    attestation.digest(body))
@@ -1239,7 +1241,8 @@ def cmd_verdict(args) -> None:
     findings = sum(1 for line in visible if NUMBERED_LINE.match(line))
     lib.log_event(role + "_verdict", result=args.result, url=pr.url, project=project, task=task, findings=findings,
                   notes=count_notes(visible), sha=pr.head, raised=None if tester else args.raised,
-                  text_hash=text_hash, attestation=attested["id"], session=attested["session"])
+                  text_hash=text_hash, attestation=attested["id"], session=attested["session"],
+                  **ledger.reference(pr))
     print("recorded %s%s for %s" % ("hands-on test " if tester else "", args.result, pr.head[:8]))
 
 
@@ -1568,7 +1571,8 @@ def merge(args, automatic: bool) -> Tuple[str, host.PullRequest]:
                       if standing and standing.merges)
     if blockers:
         if tonight:
-            lib.log_event("night_merge_refused", night=tonight["id"], url=pr.url, blockers=blockers)
+            lib.log_event("night_merge_refused", night=tonight["id"], url=pr.url, blockers=blockers,
+                          **ledger.reference(pr))
         fail("not merged: %s\n  - %s%s" % (pr.url, "\n  - ".join(blockers), carried))
     if unreviewed and not without_review:
         needs_a_yes("Pull request %s had no review." % pr.shown, "--without-review")
@@ -1582,7 +1586,8 @@ def merge(args, automatic: bool) -> Tuple[str, host.PullRequest]:
             update_task(key, status="merged", merged=int(time.time()))
     ci = ci_interval(checks_run)
     lib.log_event("merged", url=pr.url, project=project, tier=tier, automatic=automatic, base_sha=base_sha,
-                  night=tonight and tonight["id"], ci_started=ci and ci[0], ci_seconds=ci and ci[1] - ci[0])
+                  night=tonight and tonight["id"], ci_started=ci and ci[0], ci_seconds=ci and ci[1] - ci[0],
+                  **ledger.reference(pr))
     how = "automatically, " + tier if automatic else "on your say-so"
     if not automatic and args.without_test:
         how += ", without a hands-on test"
@@ -1687,7 +1692,7 @@ def standard_hold(root: str, contract: dict, project: str, base: str, events: Li
     if start is None:
         return None
     subjects = must(["git", "log", "--format=%s", "origin/" + base], cwd=root).splitlines()
-    merges = [(ledger.pr_number(event["url"]), datetime.date.fromtimestamp(event["ts"]))
+    merges = [(ledger.pr_of(event)[0], datetime.date.fromtimestamp(event["ts"]))
               for event in ledger.automatic_standard_merges(events, project)]
     return gate.standard_hold(start, datetime.date.today(), merges, host.reverted(subjects),
                               ledger.fix_tasks(events, project))
@@ -1924,8 +1929,9 @@ def cmd_night_skip(args) -> None:
     if not reason:
         fail("--reason is empty; nothing was recorded")
     project_repo(args.project)
-    lib.log_event("night_skipped", night=last["id"], project=args.project, issue=args.issue, reason=reason)
-    print("skipped %s #%d: %s" % (args.project, args.issue, reason))
+    lib.log_event("night_skipped", night=last["id"], project=args.project, issue=args.issue,
+                  issue_shown=host.shown(args.issue), reason=reason)
+    print("skipped %s %s: %s" % (args.project, host.shown(args.issue), reason))
 
 
 def cmd_night_report(_args) -> None:
@@ -1940,7 +1946,7 @@ def write_night_report(tonight: dict) -> None:
     for pick in night.picks(events, tonight["id"]):
         try:
             with explained("cannot read %s" % pick.url):
-                pr = host.pull_request(pick.repo, host.pull_request_at(pick.url)[0]) if pick.url else None
+                pr = host.pull_request(pick.repo, pick.pr) if pick.url else None
             if pr and pr.state == host.MERGED:
                 merged.append(night.Merged(pick, pr, merged_tiers.get(pick.url, pick.tier),
                                            revert_command(pick.repo, pr)))
@@ -2122,7 +2128,7 @@ def add_night_verbs(commands: argparse.ArgumentParser) -> None:
     add("stop", cmd_night_stop, "end the night: nothing more is dispatched or merged")
     skip = add("skip", cmd_night_skip, "record why the night leaves an issue alone")
     skip.add_argument("--project", required=True)
-    skip.add_argument("--issue", required=True, type=int)
+    skip.add_argument("--issue", required=True, type=host_id)
     skip.add_argument("--reason", required=True)
     add("report", cmd_night_report, "what the last night merged, left waiting and skipped; also written to a file")
     keep = add("keep", cmd_night_keep, "what `start` leaves running for the night; not for use by hand")
@@ -2133,6 +2139,13 @@ def add_repo_choice(sub: argparse.ArgumentParser, required: bool = False) -> Non
     where = sub.add_mutually_exclusive_group(required=required)
     where.add_argument("--repo")
     where.add_argument("--project", help="a registered project name, in place of --repo")
+
+
+def host_id(text: str) -> host.Id:
+    ident = host.id_in(text)
+    if ident is None:
+        raise argparse.ArgumentTypeError("%r is not the number of a PR or an issue" % text)
+    return ident
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -2159,11 +2172,11 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch.add_argument("--final", action="store_true",
                           help="review the whole diff of a task built in increments, against the goal")
     dispatch.add_argument("--force", action="store_true", help="ignore the concurrent-worker cap")
-    dispatch.add_argument("--fixes", type=int, metavar="PR",
+    dispatch.add_argument("--fixes", type=host_id, metavar="PR",
                           help="the merged PR on this project that this task repairs; the ledger counts it as a follow-up")
     dispatch.add_argument("--fix-round", action="store_true",
                           help="resume the task's builder session with the PR's failed review or hands-on test")
-    dispatch.add_argument("--issue", type=int, metavar="N",
+    dispatch.add_argument("--issue", type=host_id, metavar="N",
                           help="the GitHub issue the task is for, which its merge closes; needed in the night session")
     dispatch.add_argument("--scorecard", metavar="FILE",
                           help="why the night session may build it, as lines 1 to 5 such as `1. yes: <evidence>`: " +
@@ -2192,19 +2205,19 @@ def build_parser() -> argparse.ArgumentParser:
     wait.add_argument("--timeout", type=int, default=120, help="minutes")
 
     show = add("show", cmd_show, "print a PR's description and diff")
-    show.add_argument("--pr", type=int)
+    show.add_argument("--pr", type=host_id)
     show.add_argument("--task")
     add_repo_choice(show)
     show.add_argument("--no-diff", action="store_true")
     show.add_argument("--final", action="store_true", help="the whole diff and earlier verdicts, for a final review")
 
     results = add("results", cmd_results, "print a PR's latest review, hands-on test result and CI state")
-    results.add_argument("--pr", required=True, type=int)
+    results.add_argument("--pr", required=True, type=host_id)
     add_repo_choice(results)
     results.add_argument("--log", action="store_true", help="also print the failed-step log tail of each failing check")
 
     issues = add("issues", cmd_issues, "print a repository's GitHub issues, read-only")
-    issues.add_argument("number", nargs="?", type=int, help="print this issue in full, with its comments")
+    issues.add_argument("number", nargs="?", type=host_id, help="print this issue in full, with its comments")
     add_repo_choice(issues)
     issues.add_argument("--all", action="store_true", help="include closed issues")
     issues.add_argument("--bodies", action="store_true", help="print every issue in full, with its comments")
@@ -2220,13 +2233,13 @@ def build_parser() -> argparse.ArgumentParser:
     issue_close = add("issue-close", cmd_issue_close,
                       "close an open GitHub issue that a merged PR fixed, or that duplicates another issue")
     add_repo_choice(issue_close)
-    issue_close.add_argument("--issue", required=True, type=int, metavar="N")
+    issue_close.add_argument("--issue", required=True, type=host_id, metavar="N")
     evidence = issue_close.add_mutually_exclusive_group(required=True)
-    evidence.add_argument("--fixed-by", type=int, metavar="PR", help="a PR merged in the same repository")
-    evidence.add_argument("--duplicate-of", type=int, metavar="M", help="another issue in the same repository")
+    evidence.add_argument("--fixed-by", type=host_id, metavar="PR", help="a PR merged in the same repository")
+    evidence.add_argument("--duplicate-of", type=host_id, metavar="M", help="another issue in the same repository")
 
     tier = add("tier", cmd_tier, "lowest tier the changed files allow")
-    tier.add_argument("--pr", type=int)
+    tier.add_argument("--pr", type=host_id)
     add_repo_choice(tier)
     add("check", cmd_check, "fail if stub or hack markers were added or the scoped tests fail").add_argument("--base")
     body = add("check-body", cmd_check_body, "lint a PR description or comment")
@@ -2243,7 +2256,7 @@ def build_parser() -> argparse.ArgumentParser:
 
     verdict = add("verdict", cmd_verdict, "record a review verdict, or from a tester- worktree a hands-on test result")
     verdict.add_argument("result", choices=["pass", "fail", "blocked"])
-    verdict.add_argument("--pr", required=True, type=int)
+    verdict.add_argument("--pr", required=True, type=host_id)
     verdict.add_argument("--body-file", required=True)
     verdict.add_argument("--repo")
     verdict.add_argument("--raise", dest="raised", action="store_true",
@@ -2265,7 +2278,7 @@ def build_parser() -> argparse.ArgumentParser:
                                    ("automerge", cmd_automerge,
                                     "merge an R2 PR, or an R1 PR in a switched-on repo, with no user involvement")):
         sub = add(name, handler, summary)
-        sub.add_argument("--pr", required=True, type=int)
+        sub.add_argument("--pr", required=True, type=host_id)
         add_repo_choice(sub)
         if handler is cmd_merge:
             sub.add_argument("--without-test", action="store_true",

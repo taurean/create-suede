@@ -181,8 +181,8 @@ def cmd_close(args) -> None:
         if candidate.in_use:
             cli.fail("Nothing closed. %s stays, because %s." % (candidate.label, candidate.in_use))
     if args.json:
-        print(json.dumps({"number": closing.id, "title": closing.title, "prs": [pr.id for pr in closing.prs],
-                          "digest": closing.digest,
+        print(json.dumps({"id": closing.id, "shown": closing.shown, "title": closing.title,
+                          "prs": [{"id": pr.id, "shown": pr.shown} for pr in closing.prs], "digest": closing.digest,
                           "worktrees": [removal.as_data(each) for each in closing.worktrees]}))
         return
     refuse_to_close(closing, args)

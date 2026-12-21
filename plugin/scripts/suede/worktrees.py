@@ -5,7 +5,7 @@ from typing import Dict, List, NamedTuple, Optional
 
 from . import host, lib
 
-ISSUE_SETTING = re.compile(r"branch\.(.+)\.suede-issue (\d+)")
+ISSUE_SETTING = re.compile(r"branch\.(.+)\.suede-issue (\S+)")
 ISSUE_PREFIX = re.compile(r"\d+-(?=.)")
 
 
@@ -45,10 +45,12 @@ def is_companion(name: str) -> bool:
     return lib.slug_and_role(name)[1] != "build"
 
 
-def issues(checkout: str) -> Dict[str, int]:
+def issues(checkout: str) -> Dict[str, host.Id]:
     """The issue each branch was started for."""
     _code, output = lib.git(["config", "--get-regexp", r"^branch\..*\.suede-issue$"], checkout)
-    return {found.group(1): int(found.group(2)) for found in map(ISSUE_SETTING.fullmatch, output.splitlines()) if found}
+    kept = [found.groups() for found in map(ISSUE_SETTING.fullmatch, output.splitlines()) if found]
+    started = {branch: host.id_in(text) for branch, text in kept}
+    return {branch: issue for branch, issue in started.items() if issue is not None}
 
 
 def has_own_commits(checkout: str, branch: str) -> bool:

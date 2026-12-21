@@ -72,16 +72,23 @@ def fix_tasks(events: List[dict], project: str) -> Dict[int, str]:
             if event.get("event") == "task_dispatched" and event.get("project") == project and event.get("fixes")}
 
 
-def pr_number(url: str) -> int:
-    return host.pull_request_at(url)[0]
+def reference(pr: host.PullRequest) -> dict:
+    """What an event or a task's record keeps beside the pull request's link."""
+    return {"pr_id": pr.id, "pr_shown": pr.shown}
 
 
-def verdict_with_text(events: List[dict], text_hash: str, url: str) -> Optional[str]:
-    """The URL of another PR on which a review or hands-on test verdict with this text was recorded."""
+def pr_of(event: dict) -> Optional[Tuple[host.Id, str]]:
+    """The id and the shown form of the pull request that the event is about. One from 0.14 or before has only the
+    link."""
+    return (event["pr_id"], event["pr_shown"]) if "pr_id" in event else host.pull_request_at(event.get("url") or "")
+
+
+def verdict_with_text(events: List[dict], text_hash: str, url: str) -> Optional[dict]:
+    """The event of another PR on which a review or hands-on test verdict with this text was recorded."""
     for event in events:
         if event.get("event") in ("review_verdict", "test_verdict") and event.get("text_hash") == text_hash \
                 and event.get("url") != url:
-            return event.get("url")
+            return event
     return None
 
 
@@ -109,10 +116,10 @@ def grouped(events: List[dict]) -> Grouped:
             continue
         if kind not in ("pr_opened", "review_verdict", "test_verdict", "merged"):
             continue
-        found = host.pull_request_at(event.get("url") or "")
+        found = pr_of(event)
         if not found:
             continue
-        pr = prs.setdefault(event["url"], {"url": event["url"], "number": found[0],
+        pr = prs.setdefault(event["url"], {"url": event["url"], "id": found[0], "shown": found[1],
                                            "project": event.get("project"), "task": event.get("task"),
                                            "tier": None, "events": []})
         if kind == "pr_opened":
@@ -164,9 +171,9 @@ def stages(pr: dict) -> dict:
 def follow_ups(pr: dict, events: List[dict], reverted: Dict[str, List[int]]) -> int:
     """Tasks dispatched with `--fixes` naming this PR on its project, plus reverts of it on the project's main."""
     fixing = {event.get("task") for event in events
-              if event.get("event") == "task_dispatched" and event.get("fixes") == pr["number"]
+              if event.get("event") == "task_dispatched" and event.get("fixes") == pr["id"]
               and event.get("project") == pr["project"]}
-    return len(fixing) + reverted.get(pr["project"], []).count(pr["number"])
+    return len(fixing) + reverted.get(pr["project"], []).count(pr["id"])
 
 
 def shown_minutes(value) -> str:
@@ -196,7 +203,7 @@ def pr_block(pr: dict, shown: dict, follow: int) -> List[str]:
     findings = per_round([count for _, count, _ in shown["rounds"]])
     notes = per_round([count for _, _, count in shown["rounds"]])
     tests = ", ".join(shown["tests"]) or NEVER_RAN
-    return ["  %s · %s · %s · #%d" % (pr["project"], pr["task"], pr["tier"], pr["number"]),
+    return ["  %s · %s · %s · %s" % (pr["project"], pr["task"], pr["tier"], pr["shown"]),
             "    " + " · ".join("%s %s" % (stage, shown_minutes(shown[stage])) for stage in STAGES),
             "    " + review_line(shown["rounds"], "findings %s · notes %s" % (findings, notes), follow) + " · tests " + tests]
 

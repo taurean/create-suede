@@ -60,7 +60,7 @@ class Work(NamedTuple):
     on_it: bool = False  # a session of any role is at work on it
     building: bool = False  # a session is at work in the task's own worktree
     stopped: bool = False  # its builder ended or waits for an answer
-    issue: Optional[int] = None
+    issue: Optional[host.Id] = None
 
 
 def recorded(project: str) -> Dict[str, Work]:
@@ -120,10 +120,12 @@ def tasks_of(name: str, checkout: str, base: str, base_ref: str, said: Answers) 
 
     def add(task: str, branch: Optional[str], folder: Optional[str], merged: Optional[bool]) -> None:
         work, pr = works.get(task, Work()), open_prs.pop(branch, None)
+        issue = started_for.get(branch) or work.issue
         tasks.append({"name": task, "label": worktrees.label(task), "branch": branch, "folder": folder,
-                      "issue": started_for.get(branch) or work.issue, "state": state_of(checkout, work, pr, merged),
+                      "issue": issue, "issue_shown": issue and host.shown(issue),
+                      "state": state_of(checkout, work, pr, merged),
                       "merged": merged, "worker_running": work.building, "made_by_claude": work.built_here,
-                      "pr": pr and {"number": pr.id, "title": pr.title, "url": pr.url}})
+                      "pr": pr and {"number": pr.id, "id": pr.id, "shown": pr.shown, "title": pr.title, "url": pr.url}})
 
     for worktree in worktrees.listed(checkout):
         if not worktrees.is_companion(worktree.name):
@@ -159,7 +161,8 @@ def facts(name: str, checkout: str, has_remote: bool, said: Answers) -> dict:
                 on_github=has_remote and said.problem != NO_REMOTE, version=version,
                 versioning=versions.scheme(version, project_settings.versioning(name, checkout) or manifest.versioning),
                 problem=said.problem if has_remote else NO_REMOTE,
-                issues=said.issues and [{"number": issue.id, "title": issue.title} for issue in said.issues],
+                issues=said.issues and [{"number": issue.id, "id": issue.id, "shown": issue.shown, "title": issue.title}
+                                        for issue in said.issues],
                 tasks=tasks_of(name, checkout, base, base_ref, said))
 
 
@@ -259,7 +262,8 @@ def cmd_issue(args) -> None:
             with tempfile.NamedTemporaryFile("w", suffix=".md") as body:
                 issue = host.create_issue(root, title, body.name)
     if args.json:
-        print(json.dumps({"number": issue.id, "url": issue.url, "filed": filed}))
+        print(json.dumps({"number": issue.id, "id": issue.id, "shown": issue.shown, "url": issue.url,
+                          "filed": filed}))
     elif filed:
         print("\u2713 Filed %s issue %s: %s\n%s" % (args.project, issue.shown, title, issue.url))
     else:
