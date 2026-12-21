@@ -318,7 +318,7 @@ class DispatchTest(unittest.TestCase):
                     (cli.cmd_work, types.SimpleNamespace(repo=self.repo, task="fonts"), "work"))
         for handler, args, name in commands:
             with mock.patch.object(os, "getcwd", return_value=reviewer), mock.patch.object(os, "execvp") as started, \
-                    self.assertRaises(SystemExit) as refused:
+                    mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), self.assertRaises(SystemExit) as refused:
                 handler(args)
             self.assertIn("`suede %s` is the orchestrator's" % name, str(refused.exception))
             started.assert_not_called()

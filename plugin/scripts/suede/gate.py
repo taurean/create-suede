@@ -128,6 +128,22 @@ def passed(review: Optional[Standing]) -> bool:
 def merge_blockers(pr: dict, check_buckets: List[str], review: Optional[Standing],
                    posted_review: Optional[Standing]) -> List[str]:
     """`review` is the attested review result that stands for the head; `posted_review` the one the comments show."""
+    blockers = pr_blockers(pr, check_buckets)
+    if passed(posted_review) and not passed(review):
+        blockers.append(unattested("review", posted_review))
+    elif not passed(review):
+        blockers.append("no passing fresh-session review for the current head commit")
+    return blockers
+
+
+def may_go_unreviewed(built_by_claude: bool, raised: bool, records: List[List[Tuple[str, str]]]) -> bool:
+    """Whether a person may merge without a review and a hands-on test: only what no worker built, and only while there
+    never was one. Once there was, on whichever commit, the gate holds in full."""
+    return not built_by_claude and not raised and not any(records)
+
+
+def pr_blockers(pr: dict, check_buckets: List[str]) -> List[str]:
+    """What holds every merge, reviewed or not."""
     blockers = []
     if pr.get("state") != "OPEN":
         blockers.append("PR is %s, not open" % str(pr.get("state")).lower())
@@ -139,10 +155,6 @@ def merge_blockers(pr: dict, check_buckets: List[str], review: Optional[Standing
         pending = sum(1 for bucket in check_buckets if bucket == "pending")
         blockers.append("CI is not green (%d pending, %d not passing)"
                         % (pending, sum(1 for b in check_buckets if b not in PASSING_BUCKETS) - pending))
-    if passed(posted_review) and not passed(review):
-        blockers.append(unattested("review", posted_review))
-    elif not passed(review):
-        blockers.append("no passing fresh-session review for the current head commit")
     return blockers
 
 
