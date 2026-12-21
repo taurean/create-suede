@@ -70,6 +70,8 @@ describe('git and a remote that does not do its part', { tags: ['slow'] }, () =>
 		for (let i = 0; i < files; i++) {
 			write(join(elsewhere, `recipe-${i}.txt`), noise());
 		}
+		git(elsewhere, 'config', 'user.name', 'Someone');
+		git(elsewhere, 'config', 'user.email', 'someone@example.com');
 		git(elsewhere, 'add', '--all');
 		git(elsewhere, 'commit', '--quiet', '-m', 'Recipes');
 		git(elsewhere, 'push', '--quiet', 'origin', 'HEAD');
