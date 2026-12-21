@@ -81,19 +81,18 @@ def explained(what: str):
     try:
         yield
     except host.Failure as failure:
-        fail("%s: %s" % (what, failure.said or failure))
+        fail("%s: %s" % (what, failure))
 
 
 def task_pr(repo: str, task: str) -> Optional[host.PullRequest]:
     """The newest pull request of a task's branch, or None when it has none."""
-    return find_pr(repo, "worktree-" + task)
+    with explained("cannot read the PR of worktree-%s" % task):
+        return host.pull_request_from(repo, "worktree-" + task)
 
 
-def find_pr(root: str, wanted: Optional[host.Id] = None) -> Optional[host.PullRequest]:
-    try:
-        return host.pull_request(root, wanted)
-    except host.Failure:
-        return None
+def find_pr(root: str, ident: host.Id) -> Optional[host.PullRequest]:
+    with explained("cannot read PR %s" % host.shown(ident)):
+        return host.pull_request(root, ident)
 
 
 def projects_file() -> str:
@@ -807,7 +806,11 @@ def reconcile_with_host() -> None:
         if value.get("status") == "pr_open" and value.get("pr_url"):
             try:
                 state = host.state_of(value["pr_url"])
-            except host.Failure:
+            except host.Unasked as failure:
+                note("%s, so a PR may have been merged or closed since" % failure)
+                return
+            except host.Failure as failure:
+                note("cannot read %s: %s" % (value["pr_url"], failure))
                 continue
             if state in states:
                 update_task(key, status=states[state])
@@ -974,8 +977,8 @@ def merge_note(root: str, merge: str) -> str:
 
 def cmd_show(args) -> None:
     root = repo_here(args)
-    target = args.pr or "worktree-" + args.task
-    pr = find_pr(root, target) or fail("no PR found for %s" % target)
+    pr = (find_pr(root, args.pr) if args.pr else task_pr(root, args.task)) \
+        or fail("no PR found for %s" % (args.pr or "worktree-" + args.task))
     commits, merges = None, []
     if args.final:
         print("Scope: whole diff; final review.\n")
@@ -1127,9 +1130,10 @@ def cmd_pr(args) -> None:
              "open PRs from a task branch, not from `%s`" % (branch or "a detached HEAD"))
     project, task, base = lib.project_name(root), lib.task_name(root), lib.base_ref(root, contract)
     without_flags = not (args.title or args.body_file)
-    earlier = find_pr(root) if without_flags else None
+    with explained("nothing pushed"):
+        earlier = host.pull_request_from(root)
     # A person may have edited the title and description of an open one on the host's page.
-    keeps_words = earlier and earlier.state == host.OPEN
+    keeps_words = without_flags and earlier and earlier.state == host.OPEN
     if keeps_words and earlier.draft == args.draft and earlier.head == must(["git", "rev-parse", "HEAD"], cwd=root):
         fail("This one already has a pull request. Try suede merge.\n%s" % earlier.url)
     issue = next((record["issue"] for _, record in build_records(project, task) if record.get("issue")),
@@ -1158,7 +1162,7 @@ def cmd_pr(args) -> None:
     body = "%s\n\n<!-- suede: tier=%s task=%s -->\n" % (body.rstrip(), tier, task)
     push_branch(root)
     head = must(["git", "rev-parse", "HEAD"], cwd=root)
-    existing = None if earlier and not keeps_words else find_pr(root)
+    existing = earlier if keeps_words or not without_flags else None
     with explained("pushed %s, but its PR is not up to date" % branch):
         if existing:
             host.update_pull_request(root, existing, None if keeps_words else (title, body), args.draft)
@@ -1274,10 +1278,8 @@ def count_notes(visible: List[str]) -> int:
 
 
 def ci_checks(root: str, pr: host.PullRequest) -> List[host.Check]:
-    try:
+    with explained("cannot read the CI checks of %s" % pr.shown):
         return host.checks(root, pr)
-    except host.Failure:
-        return []
 
 
 def ci_interval(checks_run: List[host.Check]) -> Optional[clock.Interval]:
@@ -1938,7 +1940,7 @@ def write_night_report(tonight: dict) -> None:
     for pick in night.picks(events, tonight["id"]):
         try:
             with explained("cannot read %s" % pick.url):
-                pr = host.pull_request(pick.repo, pick.url) if pick.url else None
+                pr = host.pull_request(pick.repo, host.pull_request_at(pick.url)[0]) if pick.url else None
             if pr and pr.state == host.MERGED:
                 merged.append(night.Merged(pick, pr, merged_tiers.get(pick.url, pick.tier),
                                            revert_command(pick.repo, pr)))

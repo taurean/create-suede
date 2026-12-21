@@ -94,7 +94,7 @@ def is_inside(folder: str, path: str) -> bool:
 def pull_requests(checkout: str, branch: str) -> Optional[List[host.PullRequest]]:
     """Every pull request that was opened from the branch, or None when the host does not say."""
     try:
-        return host.pull_requests_from(checkout, branch, overview.HOST_SECONDS)
+        return host.every_pull_request_from(checkout, branch, overview.HOST_SECONDS)
     except host.Failure:
         return None
 

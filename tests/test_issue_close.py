@@ -152,7 +152,7 @@ class RefusedTest(IssueCloseTest):
     def test_a_gh_failure_on_the_close_reports_gh_reason_and_no_close(self):
         self.refuse("issue-close-60", "To get started with GitHub CLI, please run:  gh auth login\n")
         self.assertEqual(self.failure(fixed_by=61),
-                         "suede: issue #60 not closed: To get started with GitHub CLI, please run:  gh auth login")
+                         "suede: issue #60 not closed: GitHub was not asked: `gh` is not signed in. Run `gh auth login`")
 
 
 class ParserTest(unittest.TestCase):

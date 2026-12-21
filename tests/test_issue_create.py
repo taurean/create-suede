@@ -209,15 +209,15 @@ class GhFailureTest(IssueCreateTest):
         self.assertEqual(self.failure(duplicate_ok=True),
                          "suede: issue not created: the 'o/demo' repository has disabled issues")
 
-    def test_not_authenticated_fails_with_the_first_line_of_gh_reason(self):
+    def test_not_signed_in_says_what_to_run(self):
         self.refuse("issue-create", "To get started with GitHub CLI, please run:  gh auth login\n"
                                     "Alternatively, populate the GH_TOKEN environment variable.\n")
         self.assertEqual(self.failure(duplicate_ok=True),
-                         "suede: issue not created: To get started with GitHub CLI, please run:  gh auth login")
+                         "suede: issue not created: GitHub was not asked: `gh` is not signed in. Run `gh auth login`")
 
     def test_no_github_remote_fails(self):
         self.refuse("issue-list", "\nno git remotes found\n")
-        self.assertEqual(self.failure(), "suede: issue not created: no git remotes found")
+        self.assertEqual(self.failure(), "suede: issue not created: no GitHub remote")
 
 
 class ParserTest(IssueCreateTest):

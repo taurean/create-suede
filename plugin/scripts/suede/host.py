@@ -37,8 +37,7 @@ NOT_A_REASON = re.compile(r"^(\w+ )?warning:|^A new release of gh is available:|
 
 
 class Failure(Exception):
-    """The host did not answer, or did not do what was asked. The message says why, and `said` is what `gh` said."""
-    said: Optional[str] = None
+    """The host did not answer, or did not do what was asked. The message says why."""
 
 
 class NotFound(Failure):
@@ -165,10 +164,10 @@ def failure_of(said: str, code: int) -> Failure:
     lines = [line.strip() for line in said.splitlines() if line.strip()]
     reasons = [line for line in lines if not NOT_A_REASON.match(line)] or lines
     reason = reasons[0] if reasons else "gh exited with status %d and gave no reason" % code
-    kind, message = next(((kind, message) for kind, pattern, message in KINDS if pattern.search(said)), (Failure, "%s"))
-    failure = kind(message.replace("%s", reason))
-    failure.said = reason
-    return failure
+    for kind, pattern, message in KINDS:
+        if pattern.search(said):
+            return kind(message.replace("%s", reason.rstrip(".") if kind is NoAccess else reason))
+    return Failure(reason)
 
 
 def run_gh(args: List[str], root: Optional[str], seconds: float) -> subprocess.CompletedProcess:
@@ -252,12 +251,19 @@ def _ask(kind, known: Dict[str, Tuple[str, Callable]], fields: Iterable[str], ar
 # Pull requests
 
 
-def pull_request(root: str, wanted: Optional[Id] = None) -> Optional[PullRequest]:
-    """The pull request with an id, or else the newest one of a branch, by default of the one checked out in `root`.
-    None when there is none."""
+def pull_request(root: str, ident: Id) -> Optional[PullRequest]:
+    """The pull request with an id, or None when there is none."""
+    return _viewed(root, [str(ident)])
+
+
+def pull_request_from(root: str, branch: Optional[str] = None) -> Optional[PullRequest]:
+    """The newest one that was opened from the branch, by default from the one checked out in `root`, or None."""
+    return _viewed(root, [branch] if branch else [])
+
+
+def _viewed(root: str, which: List[str]) -> Optional[PullRequest]:
     try:
-        return _ask(PullRequest, PULL_REQUEST_FIELDS, WHOLE_PULL_REQUEST,
-                    ["pr", "view"] + ([] if wanted is None else [str(wanted)]), root)
+        return _ask(PullRequest, PULL_REQUEST_FIELDS, WHOLE_PULL_REQUEST, ["pr", "view"] + which, root)
     except (NotFound, NotOnHost):
         return None
 
@@ -284,7 +290,7 @@ def merged_pull_requests(root: str, seconds: float) -> List[PullRequest]:
                           seconds)
 
 
-def pull_requests_from(root: str, branch: str, seconds: float) -> List[PullRequest]:
+def every_pull_request_from(root: str, branch: str, seconds: float) -> List[PullRequest]:
     """Every one that was opened from the branch, with its state and commits."""
     return _pull_requests(root, ("state", "headRefName", "headRefOid", "baseRefName"),
                           ["--state", "all", "--head", branch, "--limit", "100"], seconds)
@@ -320,7 +326,7 @@ def open_pull_request(root: str, title: str, body: str, branch: str, base: str, 
     with _TextFile(body) as path:
         gh(["pr", "create", "--title", title, "--body-file", path, "--base", base, "--head", branch]
                + (["--draft"] if draft else []), root)
-    opened = pull_request(root)
+    opened = pull_request_from(root)
     if not opened:
         raise Failure("the PR was not created")
     return opened
@@ -520,6 +526,8 @@ def sign_in_advice() -> Optional[str]:
         return "run `brew install gh`, then `gh auth login`"
     try:
         gh(["auth", "status"], None)
+    except Offline as failure:
+        return "%s, so whether you are signed in is not known" % failure
     except Failure:
         return "run `gh auth login`"
     return None

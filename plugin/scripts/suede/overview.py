@@ -47,6 +47,8 @@ def asked(checkouts: Dict[str, str], deadline: float) -> Tuple[Dict[str, Answers
                 trouble = trouble or str(failure)
             except host.NotOnHost:
                 found[name]["problem"] = NO_REMOTE
+            except host.Unreadable as failure:
+                found[name]["problem"] = str(failure)
             except host.Failure as failure:
                 found[name]["problem"] = "GitHub says: %s" % failure
     return {name: Answers(**fields) for name, fields in found.items()}, trouble
