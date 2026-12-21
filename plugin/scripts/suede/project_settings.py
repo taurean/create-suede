@@ -1,27 +1,24 @@
-"""What the person chose for each project: how it is published, and how its versions work.
+"""How the versions of each project work, where the person said so with `suede config versions`.
 
-It lies in `~/.suede`, which the guard keeps Claude from writing, because `suede publish` runs a command from it as the
-person. It is never read from the project or from `@home`, where Claude can write.
+It lies in `~/.suede`, because Suede writes nothing into a project that may be someone else's.
 """
 import os
 
 from . import lib
-
-COMMAND, ON_TAG, MANUALLY = "command", "tag", "manually"
-WAYS = (COMMAND, ON_TAG, MANUALLY)
 
 
 def path() -> str:
     return os.path.join(lib.STATE_DIR, "projects.json")
 
 
-def of(name: str, checkout: str) -> dict:
-    """The choices for the project `name`. They were made for one folder, and another that takes the name has none."""
+def versioning(name: str, checkout: str) -> str:
+    """The scheme chosen for the project `name`, or an empty text. It was chosen for one folder, and another that takes
+    the name has none."""
     chosen = lib.read_json(path()).get(name) or {}
-    return chosen if chosen.get("checkout") == os.path.realpath(checkout) else {}
+    return chosen["versioning"] if chosen.get("checkout") == os.path.realpath(checkout) else ""
 
 
-def change(name: str, checkout: str, **choices) -> None:
+def set_versioning(name: str, checkout: str, scheme: str) -> None:
     everything = lib.read_json(path())
-    everything[name] = dict(of(name, checkout), checkout=os.path.realpath(checkout), **choices)
+    everything[name] = {"checkout": os.path.realpath(checkout), "versioning": scheme}
     lib.replace_file(path(), lib.json_text(everything))

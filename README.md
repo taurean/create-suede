@@ -1,6 +1,6 @@
 # create-suede
 
-Suede runs your day on your projects from one command: see what needs you, start work or hand it to Claude, finish it, clean up, and release it.
+Suede runs your day on your projects from one command: see what needs you, start work or hand it to Claude, finish it, and clean up.
 
 ```bash
 npm install -g create-suede@latest
@@ -20,8 +20,7 @@ suede start pantry 42     # a worktree for issue 42, with env files and dependen
 suede test                # the quick tests
 suede pr                  # test, push and open the pull request
 suede merge               # merge it, close the issue, remove the worktree
-suede release pantry      # tag what has merged since the last release
-suede publish pantry      # put it out
+suede notes pantry        # what has merged since the last release
 ```
 
 `suede help` lists every command, `suede help <command>` explains one, and `suede help claude` lists the ones Claude uses.
@@ -51,14 +50,14 @@ suede publish pantry      # put it out
 
 ### Projects
 
-| Command                          | What it does                                                                   |
-| -------------------------------- | ------------------------------------------------------------------------------ |
-| `suede list [--json]`            | Each project's version, open issues and work in progress                       |
-| `suede new [name]`               | Creates a project from the template                                            |
-| `suede clone [url]`              | Downloads a project to `~/Developer/<name>`, from a URL or from your GitHub    |
-| `suede add [folder]`             | Puts a project you already have on your list                                   |
-| `suede config [setting] [value]` | Changes the terminal, the backup, signed commits, or how a project is released |
-| `suede remove [project]`         | Takes a project off your list. Its files stay                                  |
+| Command                          | What it does                                                                       |
+| -------------------------------- | ---------------------------------------------------------------------------------- |
+| `suede list [--json]`            | Each project's version, open issues and work in progress                           |
+| `suede new [name]`               | Creates a project from the template                                                |
+| `suede clone [url]`              | Downloads a project to `~/Developer/<name>`, from a URL or from your GitHub        |
+| `suede add [folder]`             | Puts a project you already have on your list                                       |
+| `suede config [setting] [value]` | Changes the terminal, the backup, signed commits, or how a project's versions work |
+| `suede remove [project]`         | Takes a project off your list. Its files stay                                      |
 
 `suede new` asks for the name, a one-line purpose, how versions work and whether to create a GitHub repository. Then it copies the template's latest tag to `~/Developer/<name>`, installs, commits, adds the git hooks, and puts the project on your list. `pnpm create suede` does the same; without Suede set up on the Mac it leaves out the last two.
 
@@ -66,19 +65,23 @@ suede publish pantry      # put it out
 
 ### Releases
 
-| Command                                         | What it does                                                 |
-| ----------------------------------------------- | ------------------------------------------------------------ |
-| `suede notes [project]`                         | One line for each change merged since the last release       |
-| `suede release [project] [patch\|minor\|major]` | Tags what is on the base branch on GitHub with a new version |
-| `suede publish [project]`                       | Runs the project's publish command on the release            |
+| Command                               | What it does                                           |
+| ------------------------------------- | ------------------------------------------------------ |
+| `suede notes [project]`               | One line for each change merged since the last release |
+| `suede release [patch\|minor\|major]` | Commits the version bump on this branch                |
+| `suede release --tag`                 | After the merge: tags main with its version            |
 
-Versions follow the date (chronver: `2026.12.21`, then `2026.12.21.1`) or the size of the change (semver). `release` puts the new version in `package.json` in a commit of its own that only the tag points to: your checkout and the base branch stay as they are. The notes are the tag's message. It refuses when nothing has merged, when a check on that commit is not green, and when the tag exists. `--dry-run` shows the version and the notes and changes nothing; `--yes` answers its question.
+Versions follow the date (chronver: `2026.12.21`, then `2026.12.21.1`) or the size of the change (semver).
 
-`publish` asks once how a project is published: with a command, by CI on each tag, or by hand. It saves the answer in `~/.suede`, never in the project, because the command runs as you. It shows the command, asks, and runs it in a temporary checkout of the release. If it fails, run it again.
+`suede release` runs on the branch you're about to merge, with a clean tree. It reads the scheme from `suede.versioning` (or infers it from the version for older projects). Chronver uses today's date, adding `.N` when a tag or `main` already used it; semver asks for patch, minor or major unless you pass one. It rewrites only the version fields in `package.json` and `package-lock.json`, commits them as `chore(release): cut <version>`, and doesn't push. It refuses on `main` or when the branch's last commit is already a release commit.
+
+`suede release --tag` fetches `origin`, reads the version from `origin/main`'s `package.json`, creates an annotated tag on that commit, and pushes only the tag. It refuses when the tag already exists.
+
+Run `release` inside a project made from the template. It works without the rest of Suede.
 
 ### What Claude may not do
 
-A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`, `remove`, `config`, `close`, `release` and `publish` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. A command that would have to ask where nobody can answer exits 1 and names what is missing.
+A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`, `remove`, `config` and `close` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. A command that would have to ask where nobody can answer exits 1 and names what is missing.
 
 ## Checking the version
 
@@ -90,7 +93,7 @@ Prints this CLI's version, the latest `create-suede` on npm, and the template's 
 
 ## Suede on your machine
 
-`suede setup` puts the rest of Suede in place: the guard that every Claude Code session runs behind, the plugin with its agents and skills, the settings for both, and the instructions for the session you run them all from. Everything but `new` needs it. `suede doctor` checks that it is in place, and says for each failure what clears it. A default mode that you changed yourself is a note, not a failure.
+`suede setup` puts the rest of Suede in place: the guard that every Claude Code session runs behind, the plugin with its agents and skills, the settings for both, and the instructions for the session you run them all from. Everything but `new` and `release` needs it. `suede doctor` checks that it is in place, and says for each failure what clears it. A default mode that you changed yourself is a note, not a failure.
 
 It needs macOS, Apple's Command Line Tools (`xcode-select --install`) and [Claude Code](https://claude.com/product/claude-code).
 

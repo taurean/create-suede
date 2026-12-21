@@ -20,3 +20,6 @@ export function findProjectRoot(start: string): string | undefined {
 		directory = parent;
 	}
 }
+
+export const NOT_A_PROJECT =
+	'Not inside a suede project: no package.json with "suede.from" above this directory.';

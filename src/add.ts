@@ -21,7 +21,7 @@ export async function register(context: Context, folder: string): Promise<Added>
 	if (added.is_new) sayDone('Added it to your list');
 	else console.log(`${name} is already on your list.`);
 	if (version && versioning) console.log(`Its version is ${version}, so it uses ${versioning}.`);
-	else console.log('It has no version to tell a scheme by, so suede release asks for one.');
+	else console.log(`It has no version to tell a scheme by. To say: suede config versions ${name}`);
 	return added;
 }
 

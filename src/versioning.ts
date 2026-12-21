@@ -1,5 +1,5 @@
 import type { Choice } from './ask.ts';
-import { todayChronver } from './chronver.ts';
+import { parseChronver, todayChronver } from './chronver.ts';
 
 export type Versioning = 'chronver' | 'semver';
 export type SemverLevel = 'patch' | 'minor' | 'major';
@@ -20,6 +20,26 @@ const SEMVER_PATTERN = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 export function defaultVersion(versioning: Versioning, date = new Date()): string {
 	return versioning === 'chronver' ? todayChronver(date) : '0.1.0';
+}
+
+/** The scheme a version string uses, or undefined when it's neither chronver nor plain semver. */
+function detectVersioning(version: string): Versioning | undefined {
+	if (parseChronver(version)) return 'chronver';
+	if (SEMVER_PATTERN.test(version)) return 'semver';
+	return undefined;
+}
+
+/**
+ * The scheme a project recorded, or, for projects made before `suede.versioning`
+ * existed, the one its version string uses.
+ */
+export function resolveVersioning(recorded: unknown, version: string): Versioning {
+	if (recorded === 'chronver' || recorded === 'semver') return recorded;
+	const detected = detectVersioning(version);
+	if (detected) return detected;
+	throw new Error(
+		`Can't tell the version scheme: package.json has no suede.versioning and "${version}" is neither chronver nor semver.`
+	);
 }
 
 export function bumpSemver(version: string, level: SemverLevel): string {

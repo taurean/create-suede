@@ -171,13 +171,6 @@ export class ScratchMachine {
 		return this.run(folder, process.execPath, [SUEDE, '--root', this.root, ...args]);
 	}
 
-	/** Keeps a choice for a project, as `suede config` does once it has asked. */
-	setting(name: string, ...choice: string[]): void {
-		const locked = join(this.root, 'usr', 'local', 'suede', 'bin', 'suede');
-		const { code, said } = this.run(this.home, locked, ['project-setting', name, ...choice]);
-		if (code !== 0) throw new Error(said);
-	}
-
 	/** Runs `suede` in a simulated terminal, and presses `keys`. */
 	inTerminal(folder: string, keys: string, ...args: string[]): Ran {
 		const command = [process.execPath, SUEDE, '--root', this.root, ...args];

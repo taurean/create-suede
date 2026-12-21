@@ -12,7 +12,7 @@ import { paint } from './style.ts';
 const HELP = 'List every command, or explain one';
 const GROUPS: Record<string, string[]> = {
 	Tasks: ['start', 'delegate', 'issue', 'go', 'test', 'pr', 'merge', 'close', 'prune'],
-	Releases: ['notes', 'release', 'publish'],
+	Releases: ['notes', 'release'],
 	Projects: ['list', 'new', 'clone', 'add', 'config', 'remove']
 };
 const COLUMN = 16;

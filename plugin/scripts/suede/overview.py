@@ -177,11 +177,6 @@ def tasks_of(name: str, checkout: str, base: str, base_ref: str, github: Answers
     return tasks
 
 
-def unreleased(checkout: str, base_ref: str, last: Optional[str]) -> int:
-    code, output = lib.git(["rev-list", "--count", "--first-parent", base_ref] + (["^" + last] if last else []), checkout)
-    return int(output) if code == 0 else 0
-
-
 def has_origin(checkout: str) -> bool:
     return os.path.isdir(checkout) and lib.git(["remote", "get-url", "origin"], checkout)[0] == 0
 
@@ -199,12 +194,9 @@ def facts(name: str, checkout: str, has_remote: bool, github: Answers) -> dict:
     manifest = versions.manifest(lib.read_if_there(os.path.join(checkout, "package.json")))
     last = versions.newest(lib.git(["tag", "--list"], checkout)[1].splitlines())
     version = manifest.version or last
-    settings = project_settings.of(name, checkout)
     return dict(project, base=base, has_origin=has_remote,
                 on_github=has_remote and github.problem != NO_REMOTE, version=version,
-                versioning=versions.scheme(version, settings.get("versioning") or manifest.versioning),
-                last_release=last, unreleased=unreleased(checkout, base_ref, last),
-                on_tag=(settings.get("publish") or {}).get("how") == project_settings.ON_TAG,
+                versioning=versions.scheme(version, project_settings.versioning(name, checkout) or manifest.versioning),
                 problem=github.problem if has_remote else NO_REMOTE,
                 issues=github.issues, tasks=tasks_of(name, checkout, base, base_ref, github))
 

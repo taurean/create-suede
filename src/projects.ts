@@ -45,11 +45,6 @@ export interface Project {
 	on_github: boolean;
 	version: string | null;
 	versioning: Versioning | null;
-	last_release: string | null;
-	/** How many changes merged since then. */
-	unreleased: number;
-	/** Whether pushing a release tag publishes it. */
-	on_tag: boolean;
 	/** Null when GitHub was not asked or did not answer. */
 	issues: Issue[] | null;
 	tasks: Task[];
@@ -143,21 +138,20 @@ function progressHint(project: Project): string | undefined {
 export async function chooseProject(
 	context: Context,
 	overview: Overview,
-	question: { command: string; message: string; hint?: (project: Project) => string | undefined }
+	question: { command: string; message: string }
 ): Promise<Project> {
 	const projects = currentFirst(overview);
 	if (projects.length === 0) {
 		throw new Error('No projects yet. `suede new` makes one, and `suede add` lists one you have.');
 	}
 	const names = projects.map(({ name }) => name).join(', ');
-	const hint = question.hint ?? progressHint;
 	return choose(context, {
 		message: question.message,
 		missing: `suede ${question.command} needs a project: ${names}`,
 		options: projects.map((project) => ({
 			value: project,
 			label: project.name,
-			hint: project.name === overview.here?.project ? "you're here" : hint(project)
+			hint: project.name === overview.here?.project ? "you're here" : progressHint(project)
 		}))
 	});
 }

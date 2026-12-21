@@ -17,3 +17,12 @@ export async function stageFiles(cwd: string, files: string[]): Promise<void> {
 export async function commitTemplate(cwd: string, message: string): Promise<void> {
 	await run('git', ['commit', '--quiet', '--no-verify', '-m', message], cwd);
 }
+
+export async function hasOrigin(cwd: string): Promise<boolean> {
+	const remotes = await run('git', ['remote'], cwd);
+	return remotes.split('\n').includes('origin');
+}
+
+export async function isDirty(path: string): Promise<boolean> {
+	return (await run('git', ['status', '--porcelain'], path)).trim() !== '';
+}

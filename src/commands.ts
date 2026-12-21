@@ -10,7 +10,6 @@ import { runIssue } from './issue.ts';
 import { runLocked } from './locked-copy.ts';
 import { runNew } from './new.ts';
 import { runNotes } from './notes.ts';
-import { runPublish } from './publish.ts';
 import { runRelease } from './release.ts';
 import { runRemove } from './remove-project.ts';
 import { runClose, runPrune } from './remove-work.ts';
@@ -118,21 +117,10 @@ export const COMMANDS: Record<string, Command> = {
 	notes: { summary: 'See the release notes', usage: '[project]', words: 1, run: runNotes },
 	release: {
 		summary: 'Set a new version',
-		usage: '[project] [patch|minor|major]',
-		flags: {
-			'dry-run': { kind: 'boolean', help: 'Show the version and its notes, and change nothing' },
-			yes: YES
-		},
-		words: 2,
-		personOnly: ASK_THEM,
-		run: runRelease
-	},
-	publish: {
-		summary: 'Put a release out',
-		usage: '[project]',
+		usage: '[patch|minor|major]',
+		flags: { tag: { kind: 'boolean', help: 'Tag main with its version, once that has merged' } },
 		words: 1,
-		personOnly: ASK_THEM,
-		run: runPublish
+		run: runRelease
 	},
 	list: {
 		summary: 'List your projects',
@@ -212,4 +200,4 @@ export const FOR_CLAUDE: Record<string, string> = {
 };
 
 /** Steps that other commands run, which no help page names. */
-export const STEPS = ['install', 'terminal', 'project-setting'];
+export const STEPS = ['install', 'terminal', 'versioning'];

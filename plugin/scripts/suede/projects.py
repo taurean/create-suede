@@ -57,22 +57,9 @@ def cmd_remove(args) -> None:
           % (args.project, folder, folder))
 
 
-def cmd_project_setting(args) -> None:
+def cmd_versioning(args) -> None:
     cli.person_only("config")
-    checkout = listed(args.project)
-    if args.setting == "versioning":
-        if args.value not in versions.SCHEMES:
-            cli.fail("versions work by %s, not %s" % (" or ".join(versions.SCHEMES), args.value))
-        project_settings.change(args.project, checkout, versioning=args.value)
-        return
-    if args.value not in project_settings.WAYS:
-        cli.fail("a project is published by %s, not %s" % (", ".join(project_settings.WAYS), args.value))
-    if (args.value == project_settings.COMMAND) != bool(args.command_line):
-        cli.fail("`command`, and only that, needs the command to run")
-    publish = {"how": args.value}
-    if args.command_line:
-        publish["command"] = args.command_line
-    project_settings.change(args.project, checkout, publish=publish)
+    project_settings.set_versioning(args.project, listed(args.project), args.scheme)
 
 
 def register(add) -> None:
@@ -82,9 +69,6 @@ def register(add) -> None:
     removing = add("remove", cmd_remove, "take a project off the person's list; its files stay")
     removing.add_argument("project")
 
-    setting = add("project-setting", cmd_project_setting, "keep how a project is published or versioned; `suede config` "
-                                                          "asks for it")
-    setting.add_argument("project")
-    setting.add_argument("setting", choices=["publish", "versioning"])
-    setting.add_argument("value", help="command, tag or manually; or chronver or semver")
-    setting.add_argument("command_line", nargs="?", metavar="command", help="what `suede publish` runs")
+    versioning = add("versioning", cmd_versioning, "keep how a project's versions work; `suede config` asks for it")
+    versioning.add_argument("project")
+    versioning.add_argument("scheme", choices=versions.SCHEMES)

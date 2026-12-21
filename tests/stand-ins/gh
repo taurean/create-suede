@@ -303,7 +303,6 @@ def about_prs(project, verb, words, flags, cwd):
 
 def about_api(project, path, flags, method):
     """`gh api repos/{owner}/{repo}/<path>`."""
-    commit = path.split("/")[1].split("?")[0] if "/" in path else ""
     if path.startswith("statuses/") and method == "POST":
         return {}
     if path.startswith("git/refs/heads/") and method == "DELETE":
@@ -311,13 +310,6 @@ def about_api(project, path, flags, method):
         return ""
     if method != "GET":
         return None
-    if path.startswith("commits/") and "/check-runs" in path:
-        state = project.ci(commit)
-        runs = [] if state is None else [{"name": "checks", "status": "in_progress" if state == "PENDING" else
-                                          "completed", "conclusion": CONCLUSIONS[state]}]
-        return {"total_count": len(runs), "check_runs": runs}
-    if path.startswith("commits/") and path.endswith("/status"):
-        return {"state": "pending", "statuses": []}
     if path.startswith("actions/runs"):
         runs = [{"path": ".github/workflows/ci.yml", "created_at": STARTED, "conclusion": CONCLUSIONS[state],
                  "head_sha": sha, "html_url": project.url + "/actions/runs/1"}

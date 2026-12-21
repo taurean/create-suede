@@ -8,10 +8,9 @@ import {
 	type Overview,
 	type Project
 } from './projects.ts';
-import { choosePublishing } from './publish.ts';
-import { chooseVersioning } from './release.ts';
 import { runFromPackage } from './routing.ts';
 import { sayDone } from './style.ts';
+import { VERSIONING_CHOICES } from './versioning.ts';
 
 type Switch = 'on' | 'off';
 
@@ -56,11 +55,15 @@ const SETTINGS: Record<string, Setting> = {
 			setUpAgain(context, '--sign-commits');
 		}
 	},
-	publish: { label: 'How a project is published', change: choosePublishing },
 	versions: {
 		label: "How a project's versions work",
 		change: async (context, project) => {
-			const versioning = await chooseVersioning(context, project);
+			const versioning = await choose(context, {
+				message: `How do ${project.name}'s versions work?`,
+				missing: `suede config versions asks for ${project.name}'s scheme. Run it in your own terminal.`,
+				options: VERSIONING_CHOICES
+			});
+			await askLocked(context, ['versioning', project.name, versioning]);
 			sayDone(`${project.name} uses ${versioning}.`);
 		}
 	}

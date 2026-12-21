@@ -14,7 +14,7 @@ template, [suede](https://github.com/taurean/suede). It ships two binaries:
 
 The two programs share the work by what is at stake. The Python in the locked
 copy does whatever Claude may run, and whatever reads `~/.suede`, deletes,
-closes, merges, tags or publishes. It takes complete arguments and never asks.
+closes or merges. It takes complete arguments and never asks.
 Claude's sandbox lets every command of it out, so each one refuses by itself
 what Claude may not do (`person_only`, `needs_a_yes`). The TypeScript asks,
 shows, moves the terminal and builds a person's worktree. Its menus get their
@@ -120,11 +120,12 @@ and `update` refuse a machine that was locked from there.
   on this tool and a version has to say whether an upgrade is safe. The version
   lives in `package.json#version`.
 - The version changes when a release is cut, not on every branch.
-  `suede release [patch|minor|major]` puts the new version in a commit on top of
-  `origin/main` that only the annotated tag points to, and pushes the tag. So
-  `package.json` on `main` can be behind the newest tag.
-- Releasing and publishing to npm are done by the human, never by an agent. A
-  publish cannot be undone: a version number can never be used again.
+  `suede release [patch|minor|major]` makes the bump commit, and
+  `suede release --tag` tags the head of `origin/main` (the merge commit) with
+  the bare version string, annotated, and pushes the tag to `origin` when there
+  is one.
+- Publishing to npm is done by the human, never by an agent. It cannot be
+  undone: a published version number can never be used again.
 - Merges to `main` are done by the human.
 
 ## Verifying a change

@@ -79,15 +79,15 @@ class ProjectListTest(Mac):
         self.assertIn("kept existing git hooks, which this project has in .husky", said)
         self.assertFalse(os.path.exists(os.path.join(self.pantry, ".git/hooks/pre-commit")))
 
-    def test_claude_cannot_change_the_list_or_what_publish_runs(self):
+    def test_claude_cannot_change_the_list_or_a_setting(self):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
             for command in (["remove", "pantry"], ["add", self.pantry], ["terminal", "on"],
-                            ["project-setting", "pantry", "publish", "command", "echo out"]):
+                            ["versioning", "pantry", "chronver"]):
                 said, code = self.suede(*command)
                 self.assertEqual(code, 1, said)
                 self.assertIn("is for the person only", said)
         self.assertEqual(list(cli.read_projects()), ["pantry"])
-        self.assertEqual(project_settings.of("pantry", self.pantry), {})
+        self.assertEqual(project_settings.versioning("pantry", self.pantry), "")
 
 
 class TerminalTest(Mac):

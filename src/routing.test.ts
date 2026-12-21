@@ -137,7 +137,7 @@ describe('which program runs a command', () => {
 
 	it('lists everyday commands, and those for Claude on a second page', () => {
 		const everyday = suede('help').stdout;
-		for (const command of ['start', 'prune', 'publish', 'config', 'setup', 'doctor']) {
+		for (const command of ['start', 'prune', 'release', 'config', 'setup', 'doctor']) {
 			expect(everyday).toMatch(new RegExp(`^  ${command} `, 'm'));
 		}
 		expect(everyday).not.toMatch(/dispatch/);
@@ -181,16 +181,9 @@ describe('which program runs a command', () => {
 
 	it('refuses what is for the person in a Claude session, even with every argument', () => {
 		const refused = Object.keys(COMMANDS).filter((name) => COMMANDS[name]?.personOnly);
-		expect(refused.sort()).toEqual(
-			'add clone config delegate go publish release remove start'.split(' ')
-		);
-		for (const [name = '', ...args] of [
-			['start', 'pantry', '12'],
-			['publish', 'pantry']
-		]) {
-			const { stdout, stderr, status } = suedeWith({ CLAUDECODE: '1' }, name, ...args);
-			expect({ stdout, status }).toEqual({ stdout: '', status: 1 });
-			expect(stderr).toContain(`suede ${name} is for the person only.`);
-		}
+		expect(refused.sort()).toEqual('add clone config delegate go remove start'.split(' '));
+		const { stdout, stderr, status } = suedeWith({ CLAUDECODE: '1' }, 'start', 'pantry', '12');
+		expect({ stdout, status }).toEqual({ stdout: '', status: 1 });
+		expect(stderr).toContain('suede start is for the person only.');
 	});
 });
