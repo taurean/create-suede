@@ -37,9 +37,14 @@ describe('suede, away from the commands create-suede has itself', () => {
 	afterEach(() => rmSync(scratch, { recursive: true, force: true }));
 
 	function suede(...args: string[]) {
+		return suedeWith({}, ...args);
+	}
+
+	function suedeWith(env: Record<string, string>, ...args: string[]) {
 		const { stdout, stderr, status } = spawnSync(process.execPath, [SUEDE, ...args], {
 			cwd: project,
 			encoding: 'utf8',
+			env: { ...process.env, ...env },
 			input: 'typed text'
 		});
 		return { stdout, stderr, status };
@@ -77,7 +82,7 @@ describe('suede, away from the commands create-suede has itself', () => {
 			const { stdout, stderr, status } = suede('--root', root, command);
 			expect(stdout).toBe('');
 			expect(stderr).toBe(
-				`suede: Suede is not set up in ${root}. Run \`suede --root ${root} update\` to set it up.\n`
+				`suede: Suede is not set up in ${root}. Run \`suede --root ${root} setup\` to set it up.\n`
 			);
 			expect(status).toBe(1);
 			expect(readdirSync(project)).toEqual(['package.json']);
@@ -90,11 +95,27 @@ describe('suede, away from the commands create-suede has itself', () => {
 		expect(suede('--root', root, 'status')).toMatchObject({ stdout: '', status: 1 });
 	});
 
-	it("runs `update` from the package, which refuses a folder that holds someone's files", () => {
-		const { stderr, status } = suede('--root', project, 'update');
-		expect(stderr).toContain(`suede: --root ${project}`);
-		expect(status).toBe(1);
-		expect(readdirSync(project)).toEqual(['package.json']);
+	it.each(['setup', 'update'])(
+		"runs `%s` from the package, which refuses a folder that holds someone's files",
+		(command) => {
+			const { stderr, status } = suede('--root', project, command);
+			expect(stderr).toContain(`suede: --root ${project}`);
+			expect(status).toBe(1);
+			expect(readdirSync(project)).toEqual(['package.json']);
+		}
+	);
+
+	it('stops before Python when the Command Line Tools are missing, and names the fix', () => {
+		const programs = join(scratch, 'programs');
+		mkdirSync(programs);
+		writeFileSync(join(programs, 'xcode-select'), '#!/bin/sh\nexit 2\n', { mode: 0o755 });
+		const PATH = `${programs}:${process.env.PATH}`;
+		for (const command of ['setup', 'update']) {
+			const { stderr, status } = suedeWith({ PATH }, '--root', root, command);
+			expect(stderr).toContain('Run `xcode-select --install`');
+			expect(status).toBe(1);
+		}
+		expect(readdirSync(root)).toEqual([]);
 	});
 
 	it('refuses --root for a command that works on a project', () => {
@@ -114,7 +135,7 @@ describe('suede, away from the commands create-suede has itself', () => {
 
 	it('keeps its own commands', () => {
 		const { stdout, status } = suede('--help');
-		for (const command of ['new', 'task', 'done', 'release', 'update']) {
+		for (const command of ['new', 'task', 'done', 'release', 'setup', 'update']) {
 			expect(stdout).toMatch(new RegExp(`^  ${command} `, 'm'));
 		}
 		expect(status).toBe(0);

@@ -6,7 +6,7 @@ import { NEW_USAGE, runNew } from '../new.ts';
 import { RELEASE_USAGE, runRelease, runReleaseTag } from '../release.ts';
 import { runSuede, takeRoot, type CommandLine } from '../routing.ts';
 import { runTask, TASK_USAGE } from '../task.ts';
-import { runVersion } from '../version.ts';
+import { newerVersionNotice, runVersion } from '../version.ts';
 
 const USAGE = `Usage: suede <command>
 
@@ -15,7 +15,8 @@ Commands:
   task <type>/<slug>      ${TASK_USAGE}
   done                    ${DONE_USAGE}
   release [level] [--tag] ${RELEASE_USAGE}
-  update                  Sets Suede up on this machine, or applies this package's version of it.
+  setup                   Sets Suede up on this Mac, with ~/Developer/@home and, if you like, a private backup of it.
+  update                  Brings that to this package's version, and backs up what changed in @home.
   <anything else>         Runs Suede's own command of that name, such as status or doctor.
 
 Options:
@@ -67,6 +68,11 @@ function main(argv: string[]): void {
 		runOwn(line);
 	} else {
 		process.exitCode = runSuede(line);
+		if (first === 'update' && process.exitCode === 0) {
+			newerVersionNotice().then((notice) => {
+				if (notice !== undefined) console.log(notice);
+			}, fail);
+		}
 	}
 }
 

@@ -5,7 +5,13 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chronverTags } from './chronver.ts';
 import type { Lookup } from './lookup.ts';
 import { measureDrift, type Drift } from './template.ts';
-import { formatVersionReport, runVersion, upgradeCommand, type VersionReport } from './version.ts';
+import {
+	formatVersionReport,
+	runVersion,
+	updateNotice,
+	upgradeCommand,
+	type VersionReport
+} from './version.ts';
 
 // suede's tags come from `git ls-remote`. No test here stubs a child process, so the
 // project function that runs it is replaced with two fixed tags instead.
@@ -94,6 +100,26 @@ describe('formatVersionReport', () => {
 		const [unavailable] = fromRow(withProject('0.1.0', { ok: false, reason }));
 		expect(unavailable).toContain('unavailable');
 		expect(unavailable).toContain(reason);
+	});
+});
+
+describe('updateNotice', () => {
+	const command = 'pnpm add -g create-suede@latest';
+
+	it('names the newer version on npm and the command that gets it', () => {
+		expect(updateNotice('0.14.0', { ok: true, value: '0.15.0' }, command)).toBe(
+			'create-suede 0.15.0 is out, and this was 0.14.0. Run `pnpm add -g create-suede@latest`, then `suede update` again.'
+		);
+	});
+
+	it('says nothing when this is the newest, or newer, or when npm cannot be reached', () => {
+		for (const npmLatest of [
+			{ ok: true, value: '0.14.0' },
+			{ ok: true, value: '0.13.1' },
+			{ ok: false, reason: 'registry.npmjs.org: fetch failed' }
+		] satisfies Lookup<string>[]) {
+			expect(updateNotice('0.14.0', npmLatest, command)).toBeUndefined();
+		}
 	});
 });
 

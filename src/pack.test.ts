@@ -42,6 +42,14 @@ list*) echo "  > suede@suede" ;;
 esac
 `;
 
+/** Finds nothing, and says so in the report that the backup insists on. */
+const GITLEAKS = `#!/bin/sh
+while [ $# -gt 0 ]; do
+	if [ "$1" = --report-path ]; then echo '[]' > "$2"; fi
+	shift
+done
+`;
+
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync(
 		'git',
@@ -131,22 +139,25 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 		const programs = join(scratch, 'programs');
 		mkdirSync(programs);
 		writeFileSync(join(programs, 'claude'), CLAUDE);
-		writeFileSync(join(programs, 'gitleaks'), '#!/bin/sh\n');
+		writeFileSync(join(programs, 'gitleaks'), GITLEAKS);
 		for (const name of ['claude', 'gitleaks']) chmodSync(join(programs, name), 0o755);
 
 		const disk = join(scratch, 'disk');
 		const lockedCopy = join(disk, 'usr/local/suede');
+		const atHome = join(disk, 'home/Developer/@home');
+		const github = join(scratch, 'github');
 		const elsewhere = join(scratch, 'elsewhere');
 		const env = {
 			...process.env,
-			PATH: `${programs}:${process.env.PATH}`,
+			PATH: `${programs}:${join(REPOSITORY, 'tests/stand-ins')}:${process.env.PATH}`,
+			STAND_IN_GH: github,
 			HOME: elsewhere,
 			CLAUDE_CONFIG_DIR: elsewhere,
 			SUEDE_ROOT: elsewhere,
 			PYTHONDONTWRITEBYTECODE: '1'
 		};
-		const suede = (command: string) => {
-			const args = [join(packed, 'dist/suede.mjs'), '--root', disk, command];
+		const suede = (...words: string[]) => {
+			const args = [join(packed, 'dist/suede.mjs'), '--root', disk, ...words];
 			const { status, stdout, stderr } = spawnSync('node', args, { env, encoding: 'utf8' });
 			return { status, output: stdout + stderr };
 		};
@@ -156,8 +167,8 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 			return spawnSync('/usr/bin/python3', hook, { env, input: event }).status;
 		};
 
-		const update = suede('update');
-		expect(update.status, update.output).toBe(0);
+		const setup = suede('setup', '--backup');
+		expect(setup.status, setup.output).toBe(0);
 		const doctor = suede('doctor');
 		expect(doctor.status, doctor.output).toBe(0);
 		expect(suede('update').output).toContain('nothing to do');
@@ -169,6 +180,13 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 		expect(guard('Edit', { file_path: settings })).toBe(2);
 		expect(guard('Edit', { file_path: join(scratch, 'notes.md') })).toBe(0);
 		expect(existsSync(join(disk, 'home/.claude/CLAUDE.md'))).toBe(true);
+		expect(filesUnder(atHome)).toEqual(['.gitignore', 'CLAUDE.md', 'preferences.md', 'suede.md']);
+		const backedUp = ['ls-tree', '-r', '--name-only', 'main'];
+		expect(
+			git(join(github, 'repository.git'), ...backedUp)
+				.trim()
+				.split('\n')
+		).toEqual(filesUnder(atHome));
 		expect(existsSync(elsewhere)).toBe(false);
 	});
 
