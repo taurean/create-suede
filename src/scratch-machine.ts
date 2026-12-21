@@ -13,8 +13,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { promisify } from 'node:util';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import type { LIMITS } from './git-access.ts';
 import { installedVersion } from './version.ts';
 
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
@@ -51,6 +51,8 @@ export class ScratchMachine {
 	template = '';
 	/** Whether the terminals have the shell function that changes their folder. */
 	loadsFunction = true;
+	/** Set on top of the environment that every program gets. */
+	variables: Record<string, string> = {};
 
 	constructor() {
 		const lock = join(this.root, 'usr', 'local', 'suede');
@@ -79,8 +81,20 @@ export class ScratchMachine {
 			TMPDIR: process.env.TMPDIR,
 			SHELL: '/bin/zsh',
 			STAND_IN_GH: this.github,
-			SUEDE_TEMPLATE: this.template
+			SUEDE_TEMPLATE: this.template,
+			...this.variables
 		};
+	}
+
+	/** Shortens how long `suede` waits for git, in seconds, so that no test waits for the real limits. */
+	limit(seconds: Partial<typeof LIMITS>): void {
+		const script = join(this.root, 'limits.mjs');
+		const module = new URL('git-access.ts', import.meta.url).href;
+		writeFileSync(
+			script,
+			`import { LIMITS } from '${module}';\nObject.assign(LIMITS, ${JSON.stringify(seconds)});\n`
+		);
+		this.variables.NODE_OPTIONS = `--import=${pathToFileURL(script).href}`;
 	}
 
 	/** A program that `suede` starts, such as an installer, as a shell script. */
@@ -153,17 +167,22 @@ export class ScratchMachine {
 		};
 	}
 
-	/** Runs each of `commands` at the same time, as from as many terminals. */
-	async atOnce(folder: string, ...commands: string[][]): Promise<string[]> {
-		const runs = commands.map(async (args) => {
-			const { stdout, stderr } = await promisify(execFile)(
+	/** Runs `suede` while this process goes on, such as with a server that `suede` talks to. */
+	async alongside(folder: string, ...args: string[]): Promise<Pick<Ran, 'code' | 'said'>> {
+		return new Promise((resolve) => {
+			const child = execFile(
 				process.execPath,
 				[SUEDE, '--root', this.root, ...args],
-				{ cwd: folder, env: this.environment }
+				{ cwd: folder, env: this.environment },
+				(_error, stdout, stderr) => resolve({ code: child.exitCode, said: stdout + stderr })
 			);
-			return stdout + stderr;
 		});
-		return Promise.all(runs);
+	}
+
+	/** Runs each of `commands` at the same time, as from as many terminals. */
+	async atOnce(folder: string, ...commands: string[][]): Promise<string[]> {
+		const runs = await Promise.all(commands.map((args) => this.alongside(folder, ...args)));
+		return runs.map(({ said }) => said);
 	}
 
 	/** Runs `suede` where nobody can answer a question. */

@@ -1,8 +1,11 @@
+import { RemoteFailure } from './git-access.ts';
+
 /** A read from an outside source that reports its failure instead of throwing it. */
 export type Lookup<T> = { ok: true; value: T } | { ok: false; reason: string };
 
 /** One line of cause. run() puts stderr after the invocation line, so the last line carries it. */
-function lastLine(error: unknown): string {
+function causeIn(error: unknown): string {
+	if (error instanceof RemoteFailure) return error.reason;
 	const message = error instanceof Error ? error.message : String(error);
 	const lines = message
 		.split('\n')
@@ -15,6 +18,6 @@ export async function lookup<T>(source: string, read: () => Promise<T>): Promise
 	try {
 		return { ok: true, value: await read() };
 	} catch (error) {
-		return { ok: false, reason: `${source}: ${lastLine(error)}` };
+		return { ok: false, reason: `${source}: ${causeIn(error)}` };
 	}
 }

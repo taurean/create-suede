@@ -48,6 +48,14 @@ suede notes pantry        # what has merged since the last release
 
 **Merging.** `merge` holds a pull request to its checks, and one that Claude built to its review as well. For work you did yourself without a review, it says so and asks.
 
+**When GitHub or `origin` does not answer.** No command waits for a password or a silent server, and none takes a failed answer for "no pull request". A remote that has not answered in 12 seconds is given up, before anything is made. A download or upload may take as long as it needs; it stops after a minute in which nothing moves. The message names the remote, how it was reached and the likely cause, and then gives git's own words:
+
+```
+`git fetch` failed with origin (https://github.com/someone/pantry.git, over https): login refused
+Git said:
+fatal: could not read Username for 'https://github.com': terminal prompts disabled
+```
+
 ### Projects
 
 | Command                          | What it does                                                                       |

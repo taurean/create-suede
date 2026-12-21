@@ -6,6 +6,7 @@ import { run } from './exec.ts';
 import { install, installCommand } from './install.ts';
 import { fileIssue } from './issue.ts';
 import { moveTo } from './move.ts';
+import { runGit } from './git-access.ts';
 import {
 	findTask,
 	issueOf,
@@ -93,7 +94,7 @@ async function exists(checkout: string, ref: string): Promise<boolean> {
 async function startingPoint(project: Project, branch = project.base): Promise<string> {
 	const { checkout, base, has_origin, name } = project;
 	if (!has_origin) return (await exists(checkout, `refs/heads/${base}`)) ? base : 'HEAD';
-	await run('git', ['fetch', '--quiet', 'origin', branch], checkout).catch((error: Error) => {
+	await runGit('fetch', ['origin', branch], { cwd: checkout }).catch((error: Error) => {
 		throw new Error(
 			`Could not get ${branch} of ${name} from origin, so nothing was made. ${error.message}`,
 			{ cause: error }
@@ -107,17 +108,14 @@ export async function addWorktree(project: Project, name: string, work: Work): P
 	const folder = join(checkout, WORKTREES, name);
 	const branch = work.branch ?? `worktree-${name}`;
 	await ignoreWorktrees(checkout);
+	const from = (await exists(checkout, `refs/heads/${branch}`))
+		? [folder, branch]
+		: ['--no-track', '-b', branch, folder, await startingPoint(project, work.branch)];
 	// Before the worktree, so that one from a run that was stopped is found by its issue.
 	if (work.issue) {
 		await run('git', ['config', `branch.${branch}.suede-issue`, String(work.issue.id)], checkout);
 	}
-	const add = ['worktree', 'add', '--quiet'];
-	if (await exists(checkout, `refs/heads/${branch}`)) {
-		await run('git', [...add, folder, branch], checkout);
-	} else {
-		const start = await startingPoint(project, work.branch);
-		await run('git', [...add, '--no-track', '-b', branch, folder, start], checkout);
-	}
+	await run('git', ['worktree', 'add', '--quiet', ...from], checkout);
 	return folder;
 }
 

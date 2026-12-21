@@ -9,13 +9,14 @@ import {
 	type ChronverTag
 } from './chronver.ts';
 import { run } from './exec.ts';
+import { runGit } from './git-access.ts';
 
 export const TEMPLATE_REPO = 'taurean/suede';
 export const TEMPLATE_ADDRESS = `https://github.com/${TEMPLATE_REPO}.git`;
 
 /** Every chronver tag on suede, oldest first, read with `git ls-remote` (no clone). */
 export async function fetchTemplateTags(address = TEMPLATE_ADDRESS): Promise<ChronverTag[]> {
-	return chronverTags(await run('git', ['ls-remote', '--tags', address]));
+	return chronverTags(await runGit('ls-remote', ['--tags', address], { remote: address }));
 }
 
 export function latestTemplateTag(tags: ChronverTag[]): ChronverTag {
@@ -58,8 +59,8 @@ export async function downloadTemplate(
 	const scratch = await mkdtemp(join(tmpdir(), 'suede-template-'));
 	try {
 		const [repository, archive] = [join(scratch, 'template.git'), join(scratch, 'template.tar')];
-		const shallow = ['--quiet', '--bare', '--depth', '1', '--branch', tag];
-		await run('git', ['clone', ...shallow, address, repository]);
+		const shallow = ['--bare', '--depth', '1', '--branch', tag];
+		await runGit('clone', [...shallow, address, repository], { remote: address });
 		await run('git', ['archive', '--output', archive, tag], repository);
 		await mkdir(destination, { recursive: true });
 		await run('tar', ['-xf', archive, '-C', destination]);
