@@ -15,7 +15,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { LIMITS, runGit } from './git-access.ts';
 import { lookup } from './lookup.ts';
 import { git, ScratchMachine, write } from './scratch-machine.ts';
-import { ALL_OF_IT, isRelaying, listening, noise, relayed } from './scratch-remote.ts';
+import { ALL_OF_IT, clockOf, isRelaying, listening, noise, relayed } from './scratch-remote.ts';
 import { fetchTemplateTags } from './template.ts';
 
 describe('git and a remote that does not do its part', { tags: ['slow'] }, () => {
@@ -72,6 +72,7 @@ describe('git and a remote that does not do its part', { tags: ['slow'] }, () =>
 	});
 	afterEach(() => {
 		vi.unstubAllEnvs();
+		vi.restoreAllMocks();
 		Object.assign(LIMITS, limits);
 		rmSync(folder, { recursive: true, force: true });
 	});
@@ -118,10 +119,10 @@ describe('git and a remote that does not do its part', { tags: ['slow'] }, () =>
 
 	it('lets a slow fetch go on for longer than it may be silent', async () => {
 		relay(ALL_OF_IT);
-		Object.assign(LIMITS, { answer: 3, stall: 0.6 });
-		const started = performance.now();
+		const clock = clockOf(folder);
+		vi.spyOn(performance, 'now').mockImplementation(clock);
 		await fetchMain();
-		expect(performance.now() - started).toBeGreaterThan(1200);
+		expect(clock() / 1000).toBeGreaterThan(2 * LIMITS.stall);
 		expect(git(pantry, 'ls-tree', '--name-only', 'FETCH_HEAD')).toContain('recipe-59.txt');
 	});
 
@@ -162,16 +163,28 @@ describe('git and a remote that does not do its part', { tags: ['slow'] }, () =>
 	it('waits for a hook of the project before a push, and blames no remote for it', async () => {
 		git(pantry, 'tag', '1.2.0');
 		const hook = join(pantry, '.git', 'hooks', 'pre-push');
+		const [runs, ends] = [join(folder, 'hook-runs'), join(folder, 'hook-ends')];
+		const waits = `touch '${runs}'; while [ ! -e '${ends}' ]; do sleep 0.01; done`;
 		const push = () => runGit('push', ['origin', 'refs/tags/1.2.0'], { cwd: pantry });
-		Object.assign(LIMITS, { answer: 0.3, stall: 0.3 });
+		let looks = 0;
+		// While the hook runs, two minutes have passed since anything moved.
+		vi.spyOn(performance, 'now').mockImplementation(() => {
+			if (!existsSync(runs)) return 0;
+			if (++looks > 3) write(ends, '');
+			return looks > 3 ? 0 : 120_000;
+		});
 
-		program(hook, 'sleep 1\necho "a test failed: connection refused"\nexit 1');
+		program(hook, `${waits}\necho "a test failed: connection refused"\nexit 1`);
 		expect(await failureOf(push())).toContain(
 			`\`git push\` failed with origin (${origin}, over file)\nGit said:\na test failed: connection refused`
 		);
+		expect(looks).toBeGreaterThan(3);
 
-		program(hook, 'sleep 1');
+		for (const path of [runs, ends]) rmSync(path);
+		looks = 0;
+		program(hook, waits);
 		await push();
+		expect(looks).toBeGreaterThan(3);
 		expect(git(origin, 'tag', '--list')).toBe('1.2.0');
 	});
 });

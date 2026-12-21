@@ -13,9 +13,8 @@ import {
 } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
-import { fileURLToPath, pathToFileURL } from 'node:url';
+import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import type { LIMITS } from './git-access.ts';
 import { installedVersion } from './version.ts';
 
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
@@ -85,17 +84,6 @@ export class ScratchMachine {
 			SUEDE_TEMPLATE: this.template,
 			...this.variables
 		};
-	}
-
-	/** Shortens how long `suede` waits for git, in seconds, so that no test waits for the real limits. */
-	limit(seconds: Partial<typeof LIMITS>): void {
-		const script = join(this.root, 'limits.mjs');
-		const module = new URL('git-access.ts', import.meta.url).href;
-		writeFileSync(
-			script,
-			`import { LIMITS } from '${module}';\nObject.assign(LIMITS, ${JSON.stringify(seconds)});\n`
-		);
-		this.variables.NODE_OPTIONS = `--import=${pathToFileURL(script).href}`;
 	}
 
 	/** A program that `suede` starts, such as an installer, as a shell script. */
