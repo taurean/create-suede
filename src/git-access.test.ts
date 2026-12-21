@@ -226,6 +226,32 @@ describe('git and a remote that does not do its part', { tags: ['slow'] }, () =>
 	});
 });
 
+describe('suede merge when GitHub refuses a project', { tags: ['slow'] }, () => {
+	it('says so, and not that there is no pull request', () => {
+		const mac = new ScratchMachine();
+		try {
+			const pantry = mac.project('pantry');
+			const folder = join(pantry, '.claude', 'worktrees', 'search');
+			git(pantry, 'worktree', 'add', '--quiet', '-b', 'worktree-search', folder);
+			mac.program(
+				'gh',
+				'echo "HTTP 403: Resource not accessible by personal access token" >&2; exit 1'
+			);
+			const refusals = [
+				mac.suede(folder, 'merge'),
+				mac.suede(pantry, 'merge'),
+				mac.suede(pantry, 'merge', 'pantry', 'search')
+			];
+			for (const { code, said } of refusals) {
+				expect(said).toMatch(/^pantry: .*HTTP 403.*\. Nothing was merged\.\n$/);
+				expect(code).toBe(1);
+			}
+		} finally {
+			mac.remove();
+		}
+	});
+});
+
 describe('suede clone without GitHub', { tags: ['slow'] }, () => {
 	let mac: ScratchMachine;
 	let pantry: string;

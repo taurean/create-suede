@@ -10,6 +10,7 @@ import {
 	projectHere,
 	readOverview,
 	requireProject,
+	unanswered,
 	type Overview,
 	type Project,
 	type Task
@@ -90,9 +91,8 @@ export async function withGitHub(
 	const overview = await readOverview(context, { project: project.name, askGitHub: true });
 	if (overview.github) throw new Error(`${overview.github}. ${nothing}`);
 	const asked = requireProject(overview, project.name);
-	if (asked.on_github && !asked.issues) {
-		throw new Error(`${project.name}: ${asked.problem}. ${nothing}`);
-	}
+	const problem = unanswered(asked);
+	if (problem) throw new Error(`${problem}. ${nothing}`);
 	return asked;
 }
 

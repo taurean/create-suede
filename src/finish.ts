@@ -10,6 +10,7 @@ import {
 	requireProject,
 	taskHere,
 	titleOf,
+	unanswered,
 	usable,
 	type Overview,
 	type Project,
@@ -19,6 +20,7 @@ import {
 import { whileWorking } from './style.ts';
 
 const NOT_SUBMITTED = 'Not submitted yet. Try suede pr first.';
+const NOTHING_MERGED = 'Nothing was merged.';
 
 interface PullRequest {
 	checkout: string;
@@ -46,7 +48,8 @@ export async function runPr(context: Context, _words: string[], flags: Flags): P
 }
 
 function pullRequestOf(project: Project, task: Task | undefined): PullRequest {
-	if (!task?.pr) throw new Error(NOT_SUBMITTED);
+	const problem = unanswered(project);
+	if (!task?.pr) throw new Error(problem ? `${problem}. ${NOTHING_MERGED}` : NOT_SUBMITTED);
 	return { checkout: project.checkout, id: task.pr.id };
 }
 
@@ -73,7 +76,13 @@ async function choosePullRequest(context: Context, projects: Project[]): Promise
 			(a, b) =>
 				Number(b.task.state === 'ready to merge') - Number(a.task.state === 'ready to merge')
 		);
-	if (open.length === 0) throw new Error('No pull requests are ready.');
+	const problems = projects.map(unanswered).filter((problem) => problem !== undefined);
+	if (open.length === 0) {
+		throw new Error(
+			problems.length ? `${problems.join('\n')}. ${NOTHING_MERGED}` : 'No pull requests are ready.'
+		);
+	}
+	for (const problem of problems) console.log(problem);
 	const { project, task } = await choose(context, {
 		message: 'Which pull request?',
 		missing: `suede merge needs a task: ${open.map(({ project, task }) => `${project.name} ${task.label}`).join(', ')}`,
@@ -88,7 +97,7 @@ async function choosePullRequest(context: Context, projects: Project[]): Promise
 
 async function findPullRequest(context: Context, [first, second]: string[]): Promise<PullRequest> {
 	const overview = await readOverview(context, { askGitHub: true });
-	if (overview.github) throw new Error(`${overview.github}. Nothing was merged.`);
+	if (overview.github) throw new Error(`${overview.github}. ${NOTHING_MERGED}`);
 	const here = projectHere(overview);
 	if (first !== undefined) {
 		const found = readPullRequest(overview, first, second);

@@ -130,6 +130,11 @@ export function projectHere(overview: Overview): Project | undefined {
 	return overview.here ? findProject(overview, overview.here.project) : undefined;
 }
 
+/** Why GitHub did not say what is open in the project, or undefined when it did or was not needed. */
+export function unanswered({ name, on_github, issues, problem }: Project): string | undefined {
+	return on_github && !issues ? `${name}: ${problem}` : undefined;
+}
+
 export function inProgress(project: Project): Task[] {
 	return project.tasks.filter(({ state }) => state !== 'merged');
 }
