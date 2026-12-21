@@ -1,0 +1,34 @@
+{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Bash|Read|Edit|Write|NotebookEdit",
+        "hooks": [
+          { "type": "command", "command": "[ \"$CLAUDE_CODE_REMOTE\" = \"true\" ] || exit 0; exec python3 \"$CLAUDE_PROJECT_DIR\"/.suede/scripts/hook.py guard", "timeout": 30, "onFailure": "block" }
+        ]
+      }
+    ],
+    "PostToolUse": [
+      {
+        "matcher": "Edit|Write|NotebookEdit",
+        "hooks": [
+          { "type": "command", "command": "[ \"$CLAUDE_CODE_REMOTE\" = \"true\" ] || exit 0; exec python3 \"$CLAUDE_PROJECT_DIR\"/.suede/scripts/hook.py lint-edit", "timeout": 150 }
+        ]
+      }
+    ],
+    "TaskCompleted": [
+      {
+        "hooks": [
+          { "type": "command", "command": "[ \"$CLAUDE_CODE_REMOTE\" = \"true\" ] || exit 0; exec python3 \"$CLAUDE_PROJECT_DIR\"/.suede/scripts/hook.py task-tests", "timeout": 960 }
+        ]
+      }
+    ],
+    "Stop": [
+      {
+        "hooks": [
+          { "type": "command", "command": "[ \"$CLAUDE_CODE_REMOTE\" = \"true\" ] || exit 0; exec python3 \"$CLAUDE_PROJECT_DIR\"/.suede/scripts/hook.py stop", "timeout": 3700 }
+        ]
+      }
+    ]
+  }
+}

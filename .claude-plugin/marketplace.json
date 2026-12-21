@@ -1,0 +1,14 @@
+{
+  "name": "suede-home",
+  "description": "Suede workflow plugin",
+  "owner": {
+    "name": "taurean"
+  },
+  "plugins": [
+    {
+      "name": "suede",
+      "source": "./plugin",
+      "description": "Verification hooks, the task ledger, and the plan, build, review, and retro skills"
+    }
+  ]
+}
