@@ -376,7 +376,8 @@ def refuse_a_copy_of_unknown_origin() -> None:
 
 def refuse_a_suede_home_checkout() -> None:
     if home.is_suede_home_checkout():
-        fail("%s is a suede-home checkout, which this package leaves alone. Nothing was changed." % lib.AT_HOME)
+        fail("%s is a suede-home checkout, which this package leaves alone. Nothing was changed. Move the checkout to "
+             "another folder, keep your own files in %s, then run this again." % (lib.AT_HOME, lib.shown(lib.AT_HOME)))
     if os.path.lexists(lib.AT_HOME) and not home.exists():
         fail("%s is not a folder. Nothing was changed. Move it away, then run this again." % lib.AT_HOME)
 
