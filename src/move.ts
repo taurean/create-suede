@@ -1,5 +1,5 @@
 import { writeFileSync } from 'node:fs';
-import { askYesOrNo } from './ask.ts';
+import { askYesOrNo, Cancelled } from './ask.ts';
 import { copyToClipboard } from './clipboard.ts';
 import type { Context } from './context.ts';
 import { askLocked } from './locked-copy.ts';
@@ -15,7 +15,10 @@ function cdCommand(folder: string): string {
 	return `cd ${/^~\/[\w@%+=:,./-]+$/.test(shown) ? shown : quoted(folder)}`;
 }
 
-/** Asks once whether a startup file may load the shell function. */
+/**
+ * Asks once whether a startup file may load the shell function. The work is made by now, so Escape is
+ * a no that counts only for this time.
+ */
 async function offerFunction(context: Context): Promise<void> {
 	const { file } = JSON.parse(await askLocked(context, ['terminal', 'where'])) as {
 		file: string | null;
@@ -24,7 +27,11 @@ async function offerFunction(context: Context): Promise<void> {
 	const yes = await askYesOrNo(context, {
 		message: `Suede can move your terminal to the work by itself, with one line in ${file}. Add it?`,
 		missing: ''
+	}).catch((error: unknown) => {
+		if (error instanceof Cancelled) return undefined;
+		throw error;
 	});
+	if (yes === undefined) return;
 	console.log((await askLocked(context, ['terminal', yes ? 'on' : 'off'])).trim());
 }
 

@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { git, ScratchMachine, write } from './scratch-machine.ts';
@@ -142,6 +142,20 @@ describe('projects and what needs you', { tags: ['slow'] }, () => {
 		expect(git(files, 'branch', '--show-current')).toBe('worktree-add-suede');
 		expect(JSON.parse(readFileSync(join(files, 'suede.json'), 'utf8'))).toBeTruthy();
 		expect(git(lantern, 'status', '--porcelain')).toBe('');
+	});
+
+	it('takes Escape at the startup file question as a no for now, once start has made the work', () => {
+		mac.loadsFunction = false;
+		mac.onGitHub('pantry', ({ issues }) => {
+			issues['12'] = { title: 'Add recipe search', state: 'OPEN', body: '' };
+		});
+		const { code, said } = mac.inTerminal(pantry, 'escape', 'start', 'pantry', '12');
+		expect(said).toContain('✓ Made the worktree');
+		expect(said).toContain('.zshrc. Add it?');
+		expect(said).not.toContain('Nothing changed');
+		expect(said).toMatch(/cd ~\/Developer\/pantry\/\S+\/12-add-recipe-search {2}← copied/);
+		expect(code).toBe(0);
+		expect(existsSync(join(mac.home, '.zshrc'))).toBe(false);
 	});
 
 	it('asks once about the startup file, and after a no prints the way and asks no more', () => {
