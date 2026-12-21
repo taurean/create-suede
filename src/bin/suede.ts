@@ -4,6 +4,7 @@ import * as prompts from '@clack/prompts';
 import { DONE_USAGE, runDone } from '../done.ts';
 import { NEW_USAGE, runNew } from '../new.ts';
 import { RELEASE_USAGE, runRelease, runReleaseTag } from '../release.ts';
+import { runSuede, takeRoot, type CommandLine } from '../routing.ts';
 import { runTask, TASK_USAGE } from '../task.ts';
 import { runVersion } from '../version.ts';
 
@@ -14,40 +15,64 @@ Commands:
   task <type>/<slug>      ${TASK_USAGE}
   done                    ${DONE_USAGE}
   release [level] [--tag] ${RELEASE_USAGE}
+  update                  Sets Suede up on this machine, or applies this package's version of it.
+  <anything else>         Runs Suede's own command of that name, such as status or doctor.
 
 Options:
+  --root <dir>    Goes first: act as if <dir> were the disk, to try Suede without touching this machine
   -h, --help      Show this message
   -v, --version   Show this CLI's version, the latest create-suede and suede, and drift`;
 
-const args = parse(process.argv.slice(2), {
-	boolean: ['help', 'tag', 'version'],
-	alias: { h: 'help', v: 'version' }
-});
+type Handler = (rest: string[], tag: boolean) => Promise<void>;
 
-const COMMANDS: Record<string, (rest: string[]) => Promise<void>> = {
+const COMMANDS: Record<string, Handler> = {
 	new: (rest) => runNew(rest[0]),
 	task: (rest) => runTask(rest[0]),
 	done: () => runDone(),
-	release: (rest) => (args.tag ? runReleaseTag() : runRelease(rest[0]))
+	release: (rest, tag) => (tag ? runReleaseTag() : runRelease(rest[0]))
 };
-
-const [command, ...rest] = args._.map(String);
-const handler = command === undefined ? undefined : COMMANDS[command];
 
 function fail(error: unknown): never {
 	prompts.log.error(error instanceof Error ? error.message : String(error));
 	process.exit(1);
 }
 
-if (args.help) {
-	console.log(USAGE);
-} else if (args.version) {
-	runVersion().catch(fail);
-} else if (command === undefined) {
-	console.log(USAGE);
-} else if (!handler) {
-	console.error(`Unknown command: ${command}\n\n${USAGE}`);
-	process.exit(1);
-} else {
-	handler(rest).catch(fail);
+function runOwn({ root, args: argv }: CommandLine): void {
+	const args = parse(argv, {
+		boolean: ['help', 'tag', 'version'],
+		alias: { h: 'help', v: 'version' }
+	});
+	const [command, ...rest] = args._.map(String);
+	const handler = command === undefined ? undefined : COMMANDS[command];
+	if (args.help) {
+		console.log(USAGE);
+	} else if (args.version) {
+		runVersion().catch(fail);
+	} else if (command === undefined) {
+		console.log(USAGE);
+	} else if (!handler) {
+		console.error(`Unknown command: ${command}\n\n${USAGE}`);
+		process.exit(1);
+	} else if (root !== undefined) {
+		throw new Error(`--root does not apply to \`suede ${command}\`, which works on a project.`);
+	} else {
+		handler(rest, Boolean(args.tag)).catch(fail);
+	}
+}
+
+function main(argv: string[]): void {
+	const line = takeRoot(argv);
+	const [first] = line.args;
+	if (first === undefined || first.startsWith('-') || Object.hasOwn(COMMANDS, first)) {
+		runOwn(line);
+	} else {
+		process.exitCode = runSuede(line);
+	}
+}
+
+try {
+	main(process.argv.slice(2));
+} catch (error) {
+	console.error(`suede: ${(error as Error).message}`);
+	process.exitCode = 1;
 }
