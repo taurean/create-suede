@@ -329,6 +329,12 @@ class UserSettingsTest(ScratchMachine):
         self.assertNotIn("env", self.settings())
         self.assertIn("nothing to do", self.update())
 
+    def test_signed_commits_leave_the_rest_of_the_environment_that_suede_ships(self):
+        self.set_up("--no-backup", "--sign-commits")
+        shipped = json.loads(settings_with()["machine/settings.user.json"])["env"]
+        self.update(self.new_package("0.15.0", settings_with(env={**shipped, "PAGER": "cat"})))
+        self.assertEqual(self.settings()["env"], {"PAGER": "cat"})
+
     def test_a_person_who_does_not_sign_hears_nothing_of_it(self):
         self.assertNotIn("sign", self.set_up())
 

@@ -32,6 +32,7 @@ SOURCE = "SOURCE"
 # What managed-settings.json calls, whichever folder stands in for the disk.
 GUARD_HOOK = lib.LOCKED_COPY + "/scripts/hook.py"
 ESCAPE = "\x1b"
+COMMITS_UNSIGNED = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0")
 EXECUTABLE = ("bin/suede", "plugin/scripts/hook.py")
 
 SOURCE_ROOT = lib.SOURCE_ROOT
@@ -213,7 +214,7 @@ def write_managed_settings(rules: dict) -> None:
 def shipped_user_settings(source: str, sign_commits: bool) -> dict:
     settings = read_json(os.path.join(source, "machine", "settings.user.json"))
     if sign_commits:
-        del settings["env"]
+        settings["env"] = {name: value for name, value in settings["env"].items() if name not in COMMITS_UNSIGNED}
     return settings
 
 
