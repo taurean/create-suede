@@ -369,9 +369,9 @@ def refuse_in_a_claude_session(command: str) -> None:
 def refuse_a_copy_of_unknown_origin() -> None:
     """The rules that such a copy put in the managed settings are unknown too, so `settle` could drop its guard."""
     if standing_copy() and not locked_version() and not FROM_A_CHECKOUT.fullmatch(locked_from() or ""):
-        fail("%s was put there by neither this package nor a suede-home checkout: its %s file %s. This package leaves "
-             "it alone: nothing was changed." % (standing_copy(), SOURCE, "says `%s`" % locked_from() if locked_from()
-                                                 else "is missing or empty"))
+        fail("%s does not say that it came from this package or from a suede-home checkout: its %s file %s. This package "
+             "leaves it alone: nothing was changed." % (standing_copy(), SOURCE, "says `%s`" % locked_from()
+                                                        if locked_from() else "is missing or empty"))
 
 
 def refuse_a_suede_home_checkout() -> None:
