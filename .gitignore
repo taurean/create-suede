@@ -3,3 +3,6 @@ dist/
 tmp/
 .claude/worktrees/
 /results.sarif
+__pycache__/
+/projects.json
+/tests/report.xml

@@ -2,14 +2,28 @@
 	"project": "create-suede",
 	"protected_branches": ["main"],
 	"commands": {
-		"lint_file": "node_modules/.bin/prettier --check {file}",
-		"lint_all": "pnpm lint && pnpm check",
+		"lint_file": "case {file} in *.py) python3 -m py_compile {file} ;; *) node_modules/.bin/prettier --check {file} ;; esac",
+		"lint_all": "pnpm lint && pnpm check && python3 -m compileall -q plugin/scripts tests",
 		"test_scoped": "node_modules/.bin/vitest related --run --passWithNoTests {files}",
-		"test_all": "pnpm test",
+		"test_all": "pnpm test && python3 tests/run.py",
+		"list_tests": "python3 tests/run.py --list {tree}",
 		"build": "pnpm build"
 	},
-	"lint_globs": ["*.ts", "*.json", "*.md", "*.yml"],
-	"marker_ignore": [".suede/checks.py"],
+	"budgets": {
+		"test_all_seconds": 62,
+		"min_tests": 813,
+		"test_seconds": 0.5,
+		"slow_tests_seconds": 5,
+		"report": "tests/report.xml"
+	},
+	"lint_globs": ["*.ts", "*.json", "*.md", "*.yml", "*.py"],
+	"marker_ignore": [
+		".suede/checks.py",
+		"plugin/scripts/suede/checks.py",
+		".suede/**",
+		"tests/**",
+		"templates/**"
+	],
 	"high_risk_paths": [
 		"package.json",
 		"pnpm-lock.yaml",
@@ -22,7 +36,16 @@
 		"src/env-files.ts",
 		"src/release.ts",
 		"src/install.ts",
-		"src/update.ts"
+		"src/update.ts",
+		"machine/**",
+		"plugin/scripts/suede/guard.py",
+		"plugin/scripts/suede/gate.py",
+		"plugin/scripts/suede/night.py",
+		"plugin/hooks/**",
+		"bin/**",
+		"plugin/scripts/suede/attestation.py",
+		"policy/**",
+		"plugin/scripts/hook.py"
 	],
 	"auto_merge_paths": ["README.md"],
 	"allowed_hosts": [],
