@@ -1,0 +1,31 @@
+{
+	"project": "create-suede",
+	"protected_branches": ["main"],
+	"commands": {
+		"lint_file": "node_modules/.bin/prettier --check {file}",
+		"lint_all": "pnpm lint && pnpm check",
+		"test_scoped": "node_modules/.bin/vitest related --run --passWithNoTests {files}",
+		"test_all": "pnpm test",
+		"build": "pnpm build"
+	},
+	"lint_globs": ["*.ts", "*.json", "*.md", "*.yml"],
+	"marker_ignore": [".suede/checks.py"],
+	"high_risk_paths": [
+		"package.json",
+		"pnpm-lock.yaml",
+		"pnpm-workspace.yaml",
+		".npmrc",
+		"tsdown.config.ts",
+		"CLAUDE.md",
+		"src/done.ts",
+		"src/worktree.ts",
+		"src/env-files.ts",
+		"src/release.ts",
+		"src/install.ts",
+		"src/update.ts"
+	],
+	"auto_merge_paths": ["README.md"],
+	"allowed_hosts": [],
+	"ci_trusted": false,
+	"cloud": false
+}
