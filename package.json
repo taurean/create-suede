@@ -24,7 +24,7 @@
 		"check": "tsc",
 		"lint": "prettier --check .",
 		"format": "prettier --write .",
-		"test": "vitest --run",
+		"test": "vitest --run --dir src",
 		"prepublishOnly": "pnpm build"
 	},
 	"engines": {

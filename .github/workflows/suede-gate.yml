@@ -1,0 +1,49 @@
+name: suede-gate
+
+on:
+  pull_request:
+    types: [closed]
+
+permissions:
+  issues: write
+  statuses: read
+
+jobs:
+  gate:
+    if: github.event.pull_request.merged == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - name: Merged through suede merge
+        shell: python3 {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          import json
+          import os
+          import subprocess
+          import sys
+
+          repo, number, url, head = (os.environ[name] for name in ("REPO", "PR_NUMBER", "PR_URL", "HEAD_SHA"))
+
+
+          def gh(*args):
+              return subprocess.run(["gh"] + list(args), check=True, stdout=subprocess.PIPE,
+                                    universal_newlines=True).stdout
+
+
+          combined = json.loads(gh("api", "repos/%s/commits/%s/status?per_page=100" % (repo, head)))
+          if any(status["context"] == "suede/gate" and status["state"] == "success"
+                 for status in combined["statuses"]):
+              print("%s merged after the Suede gate passed on %s" % (url, head[:8]))
+              sys.exit(0)
+          body = ("%s was merged without `suede merge`: its head commit %s has no `suede/gate` success, so its "
+                  "review, hands-on test or CI may not have passed.\n\n`suede results --pr %s` says which were "
+                  "missing." % (url, head, number))
+          gh("issue", "create", "--repo", repo, "--title", "Merged outside the Suede gate: #%s" % number,
+             "--body", body)
+          sys.exit("%s was merged outside the Suede gate; opened an issue" % url)
