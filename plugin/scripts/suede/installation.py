@@ -4,6 +4,7 @@ and `suede update` keeps it current."""
 import hashlib
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -23,12 +24,16 @@ KNOWN_MARKETPLACES = os.path.join(lib.HOME, ".claude", "plugins", "known_marketp
 INSTALLED_PLUGINS = os.path.join(lib.HOME, ".claude", "plugins", "installed_plugins.json")
 MARKETPLACE = "suede"
 PLUGIN = "suede@" + MARKETPLACE
+# What a Suede that was locked from a suede-home checkout installed itself as.
+OLD_MARKETPLACE = "suede-home"
+OLD_PLUGIN = "suede@" + OLD_MARKETPLACE
 MEMORY_BEGIN, MEMORY_END = "<!-- suede:begin -->", "<!-- suede:end -->"
 FILE_LIST = os.path.join("dist", "suede-files.json")
 SUEDE_RULES = os.path.join("machine", "managed-settings.json")
 # In the locked copy: the managed settings as they are without Suede's rules.
 OTHER_RULES = "managed-settings.others.json"
 SOURCE = "SOURCE"
+FROM_A_CHECKOUT = re.compile(r".+ at [0-9a-f]{7,40}( .*)?")
 # What managed-settings.json calls, whichever folder stands in for the disk.
 GUARD_HOOK = lib.LOCKED_COPY + "/scripts/hook.py"
 ESCAPE = "\x1b"
@@ -324,13 +329,32 @@ def plugin_changes(shipped: Dict[str, str]) -> List[str]:
     return differing(ours, {path: digest for path, digest in theirs.items() if path in ours or path[0] != "."})
 
 
+def old_plugin_is_installed() -> bool:
+    return OLD_PLUGIN in (read_json(INSTALLED_PLUGINS).get("plugins") or {})
+
+
+def without_old_plugin(settings: dict) -> dict:
+    kept = dict(settings)
+    for section, old in (("enabledPlugins", OLD_PLUGIN), ("extraKnownMarketplaces", OLD_MARKETPLACE)):
+        if old in settings.get(section, {}):
+            kept[section] = {name: value for name, value in settings[section].items() if name != old}
+    return kept
+
+
+def old_plugin_is_left() -> bool:
+    settings = read_json(USER_SETTINGS)
+    return (old_plugin_is_installed() or OLD_MARKETPLACE in read_json(KNOWN_MARKETPLACES)
+            or without_old_plugin(settings) != settings)
+
+
 def install_changes(package: Package, sign_commits: bool) -> List[str]:
     changes = []
     if new_user_settings(SOURCE_ROOT, sign_commits) != read_json(USER_SETTINGS):
         changes.append(USER_SETTINGS)
     if memory_block(SOURCE_ROOT) not in user_memory():
         changes.append(USER_MEMORY)
-    return changes + ["the plugin %s: %s" % (PLUGIN, path) for path in plugin_changes(package.digests)]
+    changes += ["the plugin %s: %s" % (PLUGIN, path) for path in plugin_changes(package.digests)]
+    return changes + (["the plugin %s: (removed)" % OLD_PLUGIN] if old_plugin_is_left() else [])
 
 
 # The commands
@@ -342,10 +366,12 @@ def refuse_in_a_claude_session(command: str) -> None:
              "run `suede %s` in their own terminal." % (command, "update" if command == "lock" else command))
 
 
-def refuse_a_copy_from_a_checkout() -> None:
-    if standing_copy() and not locked_version():
-        fail("%s was not locked from the npm package but from %s. This package leaves it alone: nothing was changed."
-             % (standing_copy(), locked_from() or "a suede-home checkout"))
+def refuse_a_copy_of_unknown_origin() -> None:
+    """The rules that such a copy put in the managed settings are unknown too, so `settle` could drop its guard."""
+    if standing_copy() and not locked_version() and not FROM_A_CHECKOUT.fullmatch(locked_from() or ""):
+        fail("%s was put there by neither this package nor a suede-home checkout: its %s file %s. This package leaves "
+             "it alone: nothing was changed." % (standing_copy(), SOURCE, "says `%s`" % locked_from() if locked_from()
+                                                 else "is missing or empty"))
 
 
 def refuse_a_suede_home_checkout() -> None:
@@ -408,7 +434,7 @@ def package_to_apply(command: str, allow_older: bool = False) -> Package:
              % (command, PACKAGE_NAME, command))
     if os.geteuid() == 0 and not lib.ROOT:
         fail("run %s as yourself, without sudo; it asks for your password when it needs it" % command)
-    refuse_a_copy_from_a_checkout()
+    refuse_a_copy_of_unknown_origin()
     refuse_a_suede_home_checkout()
     package, installed = read_package(), locked_version()
     if installed and version_order(package.version) < version_order(installed) and not allow_older:
@@ -467,7 +493,7 @@ def cmd_update(args) -> None:
     if chosen["finished"] and not home.exists():
         fail("%s is gone. Nothing was changed. Put it back, or run `suede setup` to make a new one." % lib.AT_HOME)
     work = find_work(package, chosen, setting_up=not chosen["finished"])
-    print("installed: %s\nnew:       %s" % (installed or "nothing yet", package.version))
+    print("installed: %s\nnew:       %s" % (installed or locked_from() or "nothing yet", package.version))
     if not any(work) and chosen["finished"]:
         print("nothing to do")
         return
@@ -518,6 +544,8 @@ def setup_plan(work: Work) -> List[str]:
         plan.append((LOCK_ROOT, "the guard on Claude, owned by the system"))
     if work.install:
         plan.append(("Claude Code", "Suede's plugin and settings; auto mode becomes the default"))
+    if old_plugin_is_left():
+        plan.append(("", "%s in place of %s, which is removed" % (PLUGIN, OLD_PLUGIN)))
     if work.home or work.briefs:
         plan.append((at_home, "your briefs, projects and instructions"))
     if "CLAUDE.md" in work.home and os.path.exists(home.path_of("CLAUDE.md")):
@@ -629,7 +657,7 @@ def cmd_lock(args) -> None:
              "update`.")
     if os.geteuid() != 0 and not lib.ROOT:
         fail("lock writes root-owned files; `suede update` runs it with sudo")
-    refuse_a_copy_from_a_checkout()
+    refuse_a_copy_of_unknown_origin()
     settle()
     package = read_package()
     stage(package)
@@ -665,6 +693,17 @@ def install_plugin() -> None:
     run_claude_plugin("install", PLUGIN, "--scope", "user")
 
 
+def remove_old_plugin() -> None:
+    """`claude` refuses to remove a marketplace that it no longer knows, also when the user settings still name it."""
+    if old_plugin_is_installed():
+        run_claude_plugin("uninstall", OLD_PLUGIN, "--scope", "user", "--keep-data")
+    if OLD_MARKETPLACE in read_json(KNOWN_MARKETPLACES):
+        run_claude_plugin("marketplace", "remove", OLD_MARKETPLACE)
+    settings = read_json(USER_SETTINGS)
+    if without_old_plugin(settings) != settings:
+        lib.replace_file(USER_SETTINGS, lib.json_text(without_old_plugin(settings)))
+
+
 def cmd_install(_args) -> None:
     refuse_outside_the_locked_copy("install")
     write_user_settings(LOCK_ROOT, answers.read().get("sign_commits", False))
@@ -676,6 +715,7 @@ def cmd_install(_args) -> None:
             memory = (memory.rstrip() + "\n\n" if memory.strip() else "") + block + "\n"
         lib.replace_file(USER_MEMORY, memory)
     install_plugin()
+    remove_old_plugin()
     os.makedirs(os.path.join(lib.STATE_DIR, "ledger"), exist_ok=True)
     print("\u2713 Installed the plugin and settings", flush=True)
 
@@ -730,6 +770,8 @@ def doctor_checks() -> List[Check]:
         checked("gitleaks installed (secret scanning)", shutil.which("gitleaks") is not None,
                 "run `brew install gitleaks`"),
     ]
+    if old_plugin_is_left():
+        checks_run.append(Check("FAIL", "%s removed" % OLD_PLUGIN, repair))
     if not lib.ROOT:
         checks_run.append(checked("gh authenticated", lib.run(["gh", "auth", "status"])[0] == 0,
                                   "run `gh auth login`" if shutil.which("gh") else

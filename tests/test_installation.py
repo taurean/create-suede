@@ -342,6 +342,114 @@ class StoppedUpdateTest(StoppableMachine):
         self.assert_finished("0.15.0", OTHER_HOOK)
 
 
+class SwitchTest(StoppableMachine):
+    """A machine whose Suede was locked from a suede-home checkout moves to the npm package."""
+
+    OLD_RULES = {**RULES, "permissions": {"deny": ["Read(//diary/**)", "Read(//old/**)"]},
+                 "hooks": {"PreToolUse": [OTHER_HOOK]}}
+    OLD_MEMORY = "my own notes\n\n<!-- suede:begin -->\nold preferences\n<!-- suede:end -->\n"
+    PREFERENCES = "## How to write to me\n\nIn verse \u2014 always.\n\n- `code` stays code\n"
+
+    def setUp(self):
+        super().setUp()
+        self.cache = os.path.join(self.disk, "home", ".claude", "plugins", "cache", "suede-home")
+        for root, path, text in (
+            (self.lock, "SOURCE", "/somewhere/suede-home at abc1234 A commit\n"),
+            (self.lock, "scripts/hook.py", GUARD % "old"),
+            (self.lock, "machine/managed-settings.json", json.dumps(self.OLD_RULES)),
+            (self.cache, "skills/retro/SKILL.md", "old retro\n"),
+            (self.plugin_data("suede@suede-home"), "notes.json", "{}"),
+            (self.disk, installation.USER_MEMORY, self.OLD_MEMORY),
+            (lib.STATE_DIR, "ledger/tasks.jsonl", '{"task": "lamp"}\n'),
+            (lib.STATE_DIR, "attestations/1.json", "{}"),
+            (self.at_home, "preferences.md", self.PREFERENCES),
+            (self.at_home, "projects.json", "{}"),
+            (self.at_home, "briefs/lamp.md", "a lamp\n"),
+            (self.at_home, "loose notes.txt", "loose\n"),
+        ):
+            write(root, path, text)
+        source = {"source": "directory", "path": "/somewhere/suede-home"}
+        for path, data in (
+            (installation.MANAGED_SETTINGS, installation.deep_merge(COMPANY, self.OLD_RULES)),
+            (installation.KNOWN_MARKETPLACES, {"suede-home": {"source": source}, "other": {}}),
+            (installation.INSTALLED_PLUGINS, {"plugins": {"suede@suede-home": [{"installPath": self.cache}]}}),
+            (installation.USER_SETTINGS, {
+                "model": "opus", "enabledPlugins": {"suede@suede-home": True, "lsp@other": True},
+                "extraKnownMarketplaces": {"suede-home": {"source": source}, "other": {}}}),
+        ):
+            installation.write_json(path, data)
+        self.theirs = {path: read(path) for path in self.files_on_disk()
+                       if path.startswith((lib.STATE_DIR, self.at_home, self.plugin_data("suede@suede-home")))}
+
+    def assert_switched(self):
+        self.assertEqual(read(self.lock, "SOURCE"), "create-suede 0.14.0\n")
+        self.assertEqual(self.managed()["hooks"]["PreToolUse"], [COMPANY_HOOK, HOOK])
+        self.assertNotIn("Read(//old/**)", self.managed()["permissions"]["deny"])
+        self.assertEqual(list(installation.read_json(installation.INSTALLED_PLUGINS)["plugins"]), ["suede@suede"])
+        self.assertEqual(sorted(installation.read_json(installation.KNOWN_MARKETPLACES)), ["other", "suede"])
+        self.assertEqual(self.settings()["enabledPlugins"], {"lsp@other": True})
+        self.assertEqual(self.settings()["extraKnownMarketplaces"], {"other": {}})
+        self.assertEqual(self.doctor(), [])
+        self.assertEqual({path: read(path) for path in self.theirs}, self.theirs)
+        self.assertEqual(self.suede("setup"), "Suede is already set up.\n")
+        self.assertIn("nothing to do", self.update())
+
+    def test_one_setup_replaces_the_old_suede_and_keeps_every_file(self):
+        self.assertIn("suede@suede-home", self.set_up())
+        self.assertEqual(self.steps, ["lock", "install"])
+        self.assert_switched()
+
+    def test_the_preferences_reach_the_memory_word_for_word_in_the_one_block(self):
+        self.set_up()
+        self.assertEqual(lib.read_if_there(installation.USER_MEMORY),
+                         "my own notes\n\n<!-- suede:begin -->\n" + self.PREFERENCES
+                         + "\n## Suede mechanics\n\n- Never push to main.\n<!-- suede:end -->\n")
+
+    def test_stopped_between_the_two_renames_it_stays_guarded_and_the_next_setup_finishes_it(self):
+        self.kill(self.BETWEEN_THE_RENAMES, self.set_up)
+        self.assert_guarded()
+        self.set_up()
+        self.assert_switched()
+
+    def test_stopped_before_the_new_settings_it_stays_guarded_and_the_next_setup_finishes_it(self):
+        self.kill(self.PUTTING_THE_SETTINGS_IN_PLACE, self.set_up)
+        self.assert_guarded()
+        self.set_up()
+        self.assert_switched()
+
+    def test_when_claude_fails_the_new_guard_is_in_place_and_the_next_setup_finishes_it(self):
+        self.claude_fails_at = "install"
+        self.assertIn("the plugin step failed", self.set_up())
+        self.assertIn("suede@suede-home", installation.read_json(installation.INSTALLED_PLUGINS)["plugins"])
+        self.assert_guarded()
+        self.claude_fails_at = None
+        self.set_up()
+        self.assert_switched()
+
+    def assert_the_old_plugin_is_removed_by(self, finish):
+        self.claude_fails_at = "remove"
+        self.assertIn("the plugin step failed", self.set_up())
+        self.assertEqual(self.doctor(), ["suede@suede-home removed"])
+        self.claude_fails_at = None
+        self.assertNotIn("nothing to do", finish())
+        self.assertEqual(self.steps, ["install"])
+        self.assert_switched()
+
+    def test_an_old_plugin_that_is_left_fails_doctor_until_the_next_setup_removes_it(self):
+        self.assert_the_old_plugin_is_removed_by(self.set_up)
+
+    def test_an_old_plugin_that_is_left_fails_doctor_until_the_next_update_removes_it(self):
+        self.assert_the_old_plugin_is_removed_by(self.update)
+
+    def test_a_line_that_is_left_in_the_settings_alone_goes_too(self):
+        old = {name: self.settings()[name] for name in ("enabledPlugins", "extraKnownMarketplaces")}
+        self.set_up()
+        installation.write_json(installation.USER_SETTINGS, {**self.settings(), **old})
+        self.assertEqual(self.doctor(), ["suede@suede-home removed"])
+        self.assertIn("suede@suede-home", self.update())
+        self.assert_switched()
+
+
 class PluginStepTest(ScratchMachine):
     def assert_the_next_update_finishes(self):
         self.missing, self.claude_fails_at = set(), None
@@ -381,13 +489,12 @@ class RefusalTest(ScratchMachine):
             with self.subTest(command=command.__name__), self.running_from(folder):
                 self.assert_changes_nothing(lambda: command(args), said)
 
-    def test_a_copy_locked_from_a_suede_home_checkout_is_left_alone(self):
-        write(self.lock, "SOURCE", "/somewhere/suede-home at abc1234 A commit\n")
-        self.assert_every_command_refuses(self.package, "from /somewhere/suede-home at abc1234 A commit. This package "
-                                                        "leaves it alone: nothing was changed")
-
     def test_a_copy_that_does_not_say_where_it_came_from_is_left_alone(self):
         write(self.lock, "scripts/hook.py", "someone's guard\n")
+        self.assert_every_command_refuses(self.package, "leaves it alone: nothing was changed")
+
+    def test_a_copy_that_names_neither_the_package_nor_a_commit_is_left_alone(self):
+        write(self.lock, "SOURCE", "someone's own guard\n")
         self.assert_every_command_refuses(self.package, "leaves it alone: nothing was changed")
 
     def test_claude_is_told_to_ask_the_person_whatever_its_sandbox_allows(self):
@@ -461,7 +568,8 @@ class DoctorTest(ScratchMachine):
         installed = installation.read_json(installation.INSTALLED_PLUGINS)["plugins"]
         installation.write_json(installation.INSTALLED_PLUGINS,
                                 {"plugins": {"suede@suede-home": installed["suede@suede"]}})
-        self.assert_fails("suede@suede installed", "installed plugin matches the locked copy")
+        self.assert_fails("suede@suede installed", "installed plugin matches the locked copy",
+                          "suede@suede-home removed")
 
     def test_a_second_guard_hook_fails(self):
         managed = self.managed()
@@ -494,7 +602,7 @@ class DoctorTest(ScratchMachine):
 
     def test_each_failure_says_what_clears_it(self):
         os.remove(installation.MANAGED_SETTINGS)
-        self.run_program(["claude", "plugin", "uninstall"])
+        self.run_program(["claude", "plugin", "uninstall", "suede@suede"])
         self.missing.add("gitleaks")
         update = "run `suede --root %s update`" % self.disk
         self.assertEqual(re.findall(r"^FAIL (.*?): (.*)$", self.doctor_says()[0], re.M), [
