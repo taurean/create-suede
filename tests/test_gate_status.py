@@ -5,8 +5,9 @@ import unittest
 from unittest import mock
 
 from suede import cli
+from tests import fake_github
 from tests.test_checks_and_gate import GOOD_BODY
-from tests.test_increments import PR_URL, ci_check, output_of, verdict
+from tests.test_increments import ci_check, output_of, verdict
 from tests.test_standard_automerge import StandardTest
 from tests.test_tester import TesterTest, tested
 from tests.test_update_branch import UpdateBranchTest
@@ -26,15 +27,9 @@ class PendingOnPushTest(UpdateBranchTest):
     """`suede pr` and `suede update-branch` mark each head they push as waiting for `suede merge`."""
 
     def run_recording_gh(self, function, args, cwd, pr_view):
-        """Runs `function` with git for real and every `gh` command recorded; returns the recorded commands."""
+        """Runs `function` with git for real and returns the commands that would change something on GitHub."""
         commands = []
-        real_must = cli.must
-
-        def must(cmd, cwd=None):
-            return real_must(cmd, cwd) if cmd[0] == "git" else commands.append(cmd) or ""
-
-        with mock.patch.object(cli, "must", side_effect=must), mock.patch.object(cli, "gh_json", return_value=pr_view), \
-                mock.patch.object(os, "getcwd", return_value=cwd):
+        with fake_github.says(pr_view, commands.append), mock.patch.object(os, "getcwd", return_value=cwd):
             output_of(function, args)
         return commands
 
@@ -44,7 +39,7 @@ class PendingOnPushTest(UpdateBranchTest):
             body.flush()
             return self.run_recording_gh(cli.cmd_pr, types.SimpleNamespace(title="Add list", body_file=body.name,
                                                                            tier=None, draft=False),
-                                         self.worktree, {"number": 7, "url": PR_URL, "isDraft": False})
+                                         self.worktree, {})
 
     def test_opening_a_pr_marks_its_head_pending_with_how_to_merge(self):
         commands = self.suede_pr()
@@ -63,12 +58,12 @@ class PendingOnPushTest(UpdateBranchTest):
     def test_update_branch_marks_the_merge_it_pushed_pending(self):
         self.main_moves_on()
         commands = self.run_recording_gh(cli.cmd_update_branch, types.SimpleNamespace(repo=self.repo, task="list"),
-                                         self.repo, {"url": PR_URL, "state": "OPEN", "baseRefName": "main"})
+                                         self.repo, {})
         self.assertEqual(gate_statuses(commands), [(self.remote_head(), "pending")])
 
     def test_update_branch_with_nothing_to_merge_sets_no_status(self):
         commands = self.run_recording_gh(cli.cmd_update_branch, types.SimpleNamespace(repo=self.repo, task="list"),
-                                         self.repo, {"url": PR_URL, "state": "OPEN", "baseRefName": "main"})
+                                         self.repo, {})
         self.assertEqual(gate_statuses(commands), [])
 
 

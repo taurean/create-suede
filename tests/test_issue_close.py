@@ -7,6 +7,7 @@ import unittest
 from unittest import mock
 
 from suede import cli
+from tests import fake_github
 from tests.test_increments import git, output_of
 
 ISSUE_URL = "https://github.com/o/demo/issues/%d"
@@ -47,12 +48,14 @@ class IssueCloseTest(unittest.TestCase):
             json.dump(value, handle)
 
     def an_issue(self, number, state="OPEN"):
-        self.serve("issue-view-%d" % number, {"number": number, "state": state, "url": ISSUE_URL % number})
+        self.serve("issue-view-%d" % number, {"number": number, "title": "Dark mode", "state": state,
+                                              "url": ISSUE_URL % number})
 
     def a_pr(self, number, state):
-        self.serve("issue-view-%d" % number, {"number": number, "state": "CLOSED" if state == "MERGED" else state,
-                                              "url": PULL_URL % number})
-        self.serve("pr-view-%d" % number, {"number": number, "state": state, "url": PULL_URL % number})
+        self.serve("issue-view-%d" % number, {"number": number, "title": "Dark mode", "url": PULL_URL % number,
+                                              "state": "CLOSED" if state == "MERGED" else state})
+        self.serve("pr-view-%d" % number, dict(fake_github.PULL_REQUEST, number=number, state=state,
+                                               url=PULL_URL % number))
 
     def refuse(self, key, stderr):
         with open(os.path.join(self.gh_dir, key + ".err"), "w") as handle:

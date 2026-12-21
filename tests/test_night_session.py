@@ -3,7 +3,7 @@ import os
 import time
 from unittest import mock
 
-from suede import cli, ledger, lib, night
+from suede import cli, lib, night
 from tests.test_increments import git, output_of, scratch_layout
 from tests.test_merge_when_behind import write
 from tests.test_night import NIGHT_SESSION, OPTED_IN, OWNER_SESSION, PR_URL, SCORECARD, begin, issue
@@ -46,18 +46,16 @@ class NightSessionTest(LiveMainTest):
     def sit_in(self, session):
         os.environ["CLAUDE_CODE_SESSION_ID"] = session
 
-    def fake_gh(self, args, cwd=None):
+    def fake_gh(self, args):
         wanted = args[2] if len(args) > 2 else ""
-        return super().fake_gh(args[:2] + [wanted.rsplit("/", 1)[-1]] if "/pull/" in wanted else args, cwd)
+        return super().fake_gh(args[:2] + [wanted.rsplit("/", 1)[-1]] if "/pull/" in wanted else args)
 
-    def fake_api(self, args, root, subject):
+    def fake_api(self, args):
         if args[:2] == ["issue", "view"]:
             return self.issues[int(args[2])]
         if args[:2] == ["issue", "list"]:
             return list(self.issues.values())
-        if args[:2] == ["pr", "view"]:
-            return self.fake_gh(args)
-        return super().fake_api(args, root, subject)
+        return super().fake_api(args)
 
     def suede(self, *argv):
         return output_of(cli.main, list(argv))

@@ -2,7 +2,8 @@ import os
 import types
 from unittest import mock
 
-from suede import cli, lib
+from suede import cli, host, lib
+from tests import fake_github
 from tests.test_increments import PR_URL, ScratchRepo, ci_check, git, output_of, verdict
 from tests.test_tester import tested
 
@@ -25,14 +26,9 @@ class ResultsTest(ScratchRepo):
             handle.write('#!/bin/sh\necho "$*" >> "%s"\n'
                          'if [ "$4" = 999 ]; then echo "failed to get run log: HTTP 410" >&2; exit 1; fi\n'
                          'i=1; while [ $i -le 100 ]; do echo "job $4 line $i"; i=$((i+1)); done\n' % self.gh_log)
-        self.gh_calls = mock.patch.object(cli, "gh_json", side_effect=self.fake_results_gh)
-        self.gh_json = self.gh_calls.start()
-        self.addCleanup(self.gh_calls.stop)
 
-    def fake_results_gh(self, args, cwd=None):
-        if args[:2] == ["pr", "checks"]:
-            return self.checks or None
-        return self.fake_gh(args, cwd)
+    def fake_gh(self, args):
+        return (self.checks or None) if args[1] == "checks" else super().fake_gh(args)
 
     def head(self):
         return git(self.repo, "rev-parse", "refs/remotes/origin/worktree-list")
@@ -105,7 +101,7 @@ class ResultsReportTest(ResultsTest):
         self.assertIn("CI: failing\n", self.results())
 
     def test_an_unknown_pr_fails(self):
-        with mock.patch.object(cli, "gh_json", return_value=None), self.assertRaises(SystemExit) as stopped:
+        with fake_github.says(), self.assertRaises(SystemExit) as stopped:
             self.results(pr=70)
         self.assertIn("no PR found for 70", str(stopped.exception))
 
@@ -171,7 +167,7 @@ class ResultsRefusalTest(ResultsTest):
         with self.assertRaises(SystemExit) as stopped:
             self.results(cwd=self.worktree_for("tester-list"))
         self.assertIn("tester-list", str(stopped.exception))
-        self.gh_json.assert_not_called()
+        host.run_gh.assert_not_called()
 
     def test_a_reviewer_sees_the_review_and_ci_but_not_the_hands_on_test(self):
         head = self.head()
@@ -201,11 +197,9 @@ class ResultsAfterAWebMergeTest(ResultsTest):
         self.statuses = [{"context": "suede/gate", "state": "pending"}]
         self.checks = [check("pass", "checks")] + self.OWN_CHECKS
 
-    def fake_results_gh(self, args, cwd=None):
-        if args[:1] == ["api"]:
-            self.assertEqual(args, ["api", "repos/{owner}/{repo}/commits/%s/status" % self.head()])
-            return {"statuses": self.statuses}
-        return super().fake_results_gh(args, cwd)
+    def fake_api(self, args):
+        self.assertEqual(args, ["api", "repos/{owner}/{repo}/commits/%s/status" % self.head()])
+        return {"statuses": self.statuses}
 
     def outside_line(self):
         lines = [line for line in self.results().splitlines() if line.startswith("Merged outside the Suede gate")]

@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from suede import cli, lib
+from tests import fake_github
 from tests.slow import slow
 from tests.test_checks_and_gate import GOOD_BODY
 from tests.test_increments import ci_check, commit, git, output_of, verdict
@@ -38,7 +39,7 @@ class LiveMainTest(StandardTest):
     def body(self, tier):
         return GOOD_BODY + "\n<!-- suede: tier=%s -->\n" % tier
 
-    def fake_gh(self, args, cwd=None):
+    def fake_gh(self, args):
         if args[:2] != ["pr", "view"]:
             return None
         wanted = args[2] if len(args) > 2 else "7"
@@ -80,24 +81,20 @@ class LiveMainTest(StandardTest):
 
     def run_merge(self, number, automatic=True):
         """Runs `suede automerge` (or `suede merge`) on PR `number`; returns (merged, printed text)."""
-        real_must = cli.must
-
-        def gh(args, cwd=None):
+        def gh(args):
             if args[:2] == ["pr", "checks"]:
                 return [ci_check(bucket=self.ci.get(int(args[2]), "pass"))]
-            return self.fake_gh(args)
+            return self.answer(args)
 
-        def must(cmd, cwd=None):
+        def change(cmd):
             if cmd[:3] == ["gh", "pr", "merge"]:
                 pr = self.prs[int(cmd[3])]
                 sha = self.squash(pr["headRefName"], "%s (#%d)" % (pr["title"], pr["number"]))
                 pr.update(state="MERGED", mergeCommit={"oid": sha})
-                return ""
-            return real_must(cmd, cwd)
 
         handler = cli.cmd_automerge if automatic else cli.cmd_merge
         args = types.SimpleNamespace(pr=number, repo=self.repo, without_test=False)
-        with mock.patch.object(cli, "gh_json", side_effect=gh), mock.patch.object(cli, "must", side_effect=must):
+        with fake_github.says(gh, change):
             try:
                 return True, output_of(handler, args)
             except SystemExit as stopped:

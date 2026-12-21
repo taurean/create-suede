@@ -14,8 +14,8 @@ import tempfile
 import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
-from . import attestation, backup, checks, clock, finish, gate, home, installation, ledger, lib, lsp, night, notes, \
-    overview, projects, session, sim, terminal, turn, verify
+from . import attestation, backup, checks, clock, finish, gate, home, host, installation, ledger, lib, lsp, night, \
+    notes, overview, projects, session, sim, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -50,21 +50,18 @@ PROMPTS = {
              "instructions, with one difference: read the PR with `suede show --task %(task)s --final`, which prints "
              "the whole diff and the earlier verdicts. Judge the whole diff against the goal's done-means below. Do "
              "not reopen a point an earlier verdict passed unless the whole diff breaks it. The brief:\n\n%(brief)s",
-    "test": "You are the hands-on tester for task `%(task)s` (tier %(tier)s) in %(project)s, PR #%(pr)s. You have not "
+    "test": "You are the hands-on tester for task `%(task)s` (tier %(tier)s) in %(project)s, PR %(pr)s. You have not "
             "seen the code, by design. Follow your agent instructions. The brief:\n\n%(brief)s",
 }
 START_SECONDS = 120
 BACKGROUNDED = re.compile(r"^backgrounded · (\S+) ·", re.MULTILINE)
 REX_TIMEOUT = "3s"
 REX_RUN_SECONDS = 10
-GATE_CONTEXT = "suede/gate"
-GATE_WORKFLOW = "suede-gate"
 GATE_WAITING = "Merge with `suede merge`; a merge from this page skips Suede's gate"
 GATE_PASSED = "Suede's gate passed for this commit"
 GATE_WAIVED = "Merged by a person, without a review"
-CLOSING_KEYWORD = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#%d\b"
-CLOSES_LINE = ("This task is GitHub issue #%d. End `## What` in the PR description with the line `Closes #%d`, so "
-               "that the merge closes the issue.")
+CLOSES_LINE = ("This task is GitHub issue %s. End `## What` in the PR description with the line `%s`, so that the merge "
+               "closes the issue.")
 FIX_ROUND_LINE = ("Your PR failed its latest review or hands-on test. Fix what the verdict below found, commit, and "
                   "run `suede pr` to update the PR. The verdict, word for word:")
 
@@ -78,22 +75,25 @@ def must(cmd: List[str], cwd: Optional[str] = None) -> str:
     return output.strip()
 
 
-def gh_json(args: List[str], cwd: Optional[str] = None):
-    proc = subprocess.run(["gh"] + args, cwd=cwd, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True)
+@contextlib.contextmanager
+def explained(what: str):
+    """Stops the command when the host fails in here. `what` is what cannot be read, or did not happen."""
     try:
-        return json.loads(proc.stdout)
-    except ValueError:
+        yield
+    except host.Failure as failure:
+        fail("%s: %s" % (what, failure.said or failure))
+
+
+def task_pr(repo: str, task: str) -> Optional[host.PullRequest]:
+    """The newest pull request of a task's branch, or None when it has none."""
+    return find_pr(repo, "worktree-" + task)
+
+
+def find_pr(root: str, wanted: Optional[host.Id] = None) -> Optional[host.PullRequest]:
+    try:
+        return host.pull_request(root, wanted)
+    except host.Failure:
         return None
-
-
-def mark_gate(root: str, sha: str, state: str, description: str) -> None:
-    """Sets the `suede/gate` commit status, which the PR page shows and the `suede-gate` workflow reads after a merge.
-
-    GitHub keeps every status a commit was given; a later one only supersedes it.
-    """
-    must(["gh", "api", "-X", "POST", "repos/{owner}/{repo}/statuses/" + sha, "-f", "state=" + state,
-          "-f", "context=" + GATE_CONTEXT, "-f", "description=" + description], cwd=root)
 
 
 def projects_file() -> str:
@@ -307,10 +307,10 @@ def cmd_dispatch(args) -> None:
     task_id = "%s-%s-%d" % (project, args.task, int(time.time()))
     values = {"task": args.task, "tier": args.tier, "project": project, "brief": read_text(args.brief)}
     if args.role == "test":
-        values["pr"] = pr_ready_for_test(repo, args)["number"]
+        values["pr"] = pr_ready_for_test(repo, args).shown
     prompt = PROMPTS["final" if args.final else args.role] % values
     if args.role == "build" and args.issue:
-        prompt += "\n\n" + CLOSES_LINE % (args.issue, args.issue)
+        prompt += "\n\n" + CLOSES_LINE % (host.shown(args.issue), host.closing_line(args.issue))
     fix = FIX_ROUND_LINE + "\n\n" + findings if findings else None
     if fix:
         prompt += "\n\n" + fix
@@ -411,11 +411,11 @@ def refuse_night_dispatch(repo: str, args, tonight: dict) -> None:
 
 def night_build_blockers(repo: str, project: str, args, tonight: dict, events: List[dict]) -> List[str]:
     """What the scorecard, the project, the issue and the slug hold against a new night build."""
-    issue = read_issue(args.issue, repo, NIGHT_ISSUE_FIELDS)
+    issue = read_issue(args.issue, repo, whole=True)
     blockers = night.scorecard_blockers(read_text(args.scorecard)) if args.scorecard else [
         "a night build needs `--scorecard <file>`"]
     blockers += night_project_blockers(repo, project, events)[args.tier]
-    blockers += night.issue_blockers(issue, github_time(issue["createdAt"]), tonight, project, events)
+    blockers += night.issue_blockers(issue, tonight, project, events)
     tonights = [pick.task for pick in night.picks(events, tonight["id"]) if pick.project == project]
     if args.task not in tonights and slug_is_taken(repo, project, args.task):
         blockers.append("task `%s` names work from before this pick; pick a new slug" % args.task)
@@ -436,7 +436,7 @@ def night_project_blockers(repo: str, project: str, events: List[dict]) -> Dict[
 def slug_is_taken(repo: str, project: str, task: str) -> bool:
     """Whether a build of `task` would go on from earlier work, which then would count as the night's own."""
     return bool(build_records(project, task)) or os.path.isdir(os.path.join(repo, lib.WORKTREES_DIR, task)) \
-        or gh_json(["pr", "view", "worktree-" + task, "--json", "number"], repo) is not None
+        or task_pr(repo, task) is not None
 
 
 def contract_on_origin(root: str, base: str) -> dict:
@@ -531,19 +531,19 @@ def build_records(project: str, task: str) -> List[Tuple[str, dict]]:
 
 def failed_verdict(repo: str, task: str) -> str:
     """The newest review or hands-on test on the task's open PR, as `suede results` prints it; it must be a fail."""
-    pr = gh_json(["pr", "view", "worktree-" + task, "--json", "url,state,comments"], repo)
-    if not pr or pr["state"] != "OPEN":
+    pr = task_pr(repo, task)
+    if not pr or pr.state != host.OPEN:
         fail("worktree-%s has no open PR; --fix-round answers a failed review or hands-on test on one" % task)
-    for body in reversed(comment_bodies(pr)):
+    for body in reversed(pr.comments):
         record = latest_record(gate.VERDICT_MARKER, [body]) or latest_record(gate.TEST_RESULT_MARKER, [body])
         if record:
             result, sha, text = record
             if result != "fail":
                 fail("the latest verdict on %s is %s on %s; --fix-round answers a fail, so no session started"
-                     % (pr["url"], result, sha[:8]))
+                     % (pr.url, result, sha[:8]))
             return text
     fail("%s has no review or hands-on test verdict; --fix-round answers a failed one, so no session started"
-         % pr["url"])
+         % pr.url)
 
 
 def builder_session(project: str, task: str, worktree: str) -> Tuple[Optional[str], Optional[Tuple[str, str]]]:
@@ -570,15 +570,15 @@ def continued_increment(repo: str, project: str, args) -> Optional[int]:
              % (args.task, running[-1]))
     branch = "worktree-" + args.task
     worktree = os.path.join(repo, lib.WORKTREES_DIR, args.task)
-    pr = gh_json(["pr", "view", branch, "--json", "number,url,state"], repo)
-    if pr and pr["state"] == "MERGED" and os.path.isdir(worktree):
+    pr = task_pr(repo, args.task)
+    if pr and pr.state == host.MERGED and os.path.isdir(worktree):
         fail("%s from `%s` is already merged and its worktree is still on that branch; pick a new slug"
-             % (pr["url"], branch))
-    if not pr or pr["state"] != "OPEN":
+             % (pr.url, branch))
+    if not pr or pr.state != host.OPEN:
         return None
     if args.cloud:
         fail("%s already has an open PR (%s); its next increment runs locally, so dispatch it without --cloud"
-             % (args.task, pr["url"]))
+             % (args.task, pr.url))
     restore_worktree(repo, branch, worktree)
     return max([value.get("increment", 1) for _key, value in earlier] or [1]) + 1
 
@@ -613,10 +613,10 @@ def cmd_update_branch(args) -> None:
         fail("%s's build %s is still running; update the branch after it opens its PR or ends"
              % (args.task, running[-1]))
     branch = "worktree-" + args.task
-    pr = gh_json(["pr", "view", branch, "--json", "url,state,baseRefName"], repo)
-    if not pr or pr["state"] != "OPEN":
+    pr = task_pr(repo, args.task)
+    if not pr or pr.state != host.OPEN:
         fail("%s has no open PR to update" % branch)
-    base = "origin/" + pr["baseRefName"]
+    base = "origin/" + pr.base
     worktree = os.path.join(repo, lib.WORKTREES_DIR, args.task)
     restore_worktree(repo, branch, worktree)
     if lib.current_branch(worktree) != branch:
@@ -624,7 +624,7 @@ def cmd_update_branch(args) -> None:
     changes = must(["git", "status", "--porcelain"], cwd=worktree)
     if changes:
         fail("%s has uncommitted changes; nothing was merged or pushed:\n%s" % (worktree, changes))
-    must(["git", "fetch", "origin", branch, pr["baseRefName"]], cwd=worktree)
+    must(["git", "fetch", "origin", branch, pr.base], cwd=worktree)
     local, remote = (must(["git", "rev-parse", ref], cwd=worktree) for ref in ("HEAD", "origin/" + branch))
     if local != remote:
         fail("%s in %s is at %s, which differs from origin's %s; nothing was merged or pushed. Dispatch the builder "
@@ -639,11 +639,13 @@ def cmd_update_branch(args) -> None:
             fail("`git merge %s` failed in %s:\n%s" % (base, worktree, lib.tail(output)))
         must(["git", "merge", "--abort"], cwd=worktree)
         fail("merging %s into %s conflicts in %s; the merge was aborted and nothing was pushed. To take %s in, "
-             "dispatch the builder to resolve it." % (base, branch, ", ".join(conflicted.split()), pr["baseRefName"]))
+             "dispatch the builder to resolve it." % (base, branch, ", ".join(conflicted.split()), pr.base))
     must(["git", "push", "origin", branch], cwd=worktree)
     head = must(["git", "rev-parse", "HEAD"], cwd=worktree)
-    mark_gate(worktree, head, "pending", GATE_WAITING)
-    print("merged %s into %s as %s and pushed; CI runs on it next.\n%s" % (base, branch, head[:8], pr["url"]))
+    with explained("pushed %s, but its PR is not up to date" % head[:8]):
+        host.update_pull_request(worktree, pr)
+        host.mark_gate(worktree, head, False, GATE_WAITING)
+    print("merged %s into %s as %s and pushed; CI runs on it next.\n%s" % (base, branch, head[:8], pr.url))
 
 
 def is_ancestor(root: str, commit: str, descendant: str) -> bool:
@@ -654,29 +656,28 @@ def is_ancestor(root: str, commit: str, descendant: str) -> bool:
 
 
 def refuse_review_without_new_commits(repo: str, task: str) -> None:
-    pr = gh_json(["pr", "view", "worktree-" + task, "--json", SCOPE_FIELDS], repo)
+    pr = task_pr(repo, task)
     if not pr:
         return
-    verdict = gate.latest_verdict(comment_bodies(pr))
-    if verdict and verdict[1] == pr["headRefOid"]:
+    verdict = gate.latest_verdict(pr.comments)
+    if verdict and verdict[1] == pr.head:
         result, reviewed = verdict
         fail("nothing was committed on worktree-%s since the %s verdict on %s; a review needs new commits"
              % (task, result, reviewed[:8]))
 
 
-def pr_ready_for_test(repo: str, args) -> dict:
+def pr_ready_for_test(repo: str, args) -> host.PullRequest:
     if args.tier != gate.SENSITIVE:
         fail("a hands-on test is for %s tasks; %s was dispatched as %s" % (gate.SENSITIVE, args.task, args.tier))
     if args.cloud:
         fail("the hands-on test runs in a local tester- worktree; dispatch it without --cloud")
-    pr = gh_json(["pr", "view", "worktree-" + args.task, "--json",
-                  "number,url,state,headRefName,headRefOid,baseRefName,comments"], repo)
-    if not pr or pr["state"] != "OPEN":
+    pr = task_pr(repo, args.task)
+    if not pr or pr.state != host.OPEN:
         fail("worktree-%s has no open PR to test" % args.task)
     review, _test = standing_results(repo, pr)
     if not gate.passed(review):
         fail("%s has no passing review for its head commit %s; the tester runs after the review passes"
-             % (pr["url"], pr["headRefOid"][:8]))
+             % (pr.url, pr.head[:8]))
     return pr
 
 
@@ -799,14 +800,17 @@ def rex_json(rex: str, *args: str) -> dict:
         raise RexError("`rex %s` printed no JSON" % " ".join(args[:2]))
 
 
-def reconcile_with_github() -> None:
-    """Merges and closes done on GitHub directly never pass through `suede merge`, so ask GitHub."""
-    states = {"MERGED": "merged", "CLOSED": "closed"}
+def reconcile_with_host() -> None:
+    """Merges and closes done on the host's own page never pass through `suede merge`, so ask the host."""
+    states = {host.MERGED: "merged", host.CLOSED: "closed"}
     for key, value in load_tasks().items():
         if value.get("status") == "pr_open" and value.get("pr_url"):
-            pr = gh_json(["pr", "view", value["pr_url"], "--json", "state"])
-            if pr and pr.get("state") in states:
-                update_task(key, status=states[pr["state"]])
+            try:
+                state = host.state_of(value["pr_url"])
+            except host.Failure:
+                continue
+            if state in states:
+                update_task(key, status=states[state])
 
 
 def is_idle(task: dict) -> bool:
@@ -826,7 +830,7 @@ def last_message(task: dict) -> str:
 
 
 def cmd_status(_args) -> None:
-    reconcile_with_github()
+    reconcile_with_host()
     rows = [(key, value) for key, value in load_tasks().items() if value.get("status") not in FINISHED]
     if not rows:
         print("no open tasks")
@@ -878,22 +882,15 @@ def cmd_wait(args) -> None:
     fail("%s is still running after %d minutes" % (args.task_id, args.timeout))
 
 
-SCOPE_FIELDS = "number,url,title,state,isDraft,body,headRefName,headRefOid,baseRefName,comments"
-
-
-def comment_bodies(pr: dict) -> List[str]:
-    return [comment["body"] for comment in pr["comments"]]
-
-
-def branch_line(root: str, pr: dict) -> List[gate.Step]:
+def branch_line(root: str, pr: host.PullRequest) -> List[gate.Step]:
     """The PR branch's own commits on its head's first-parent line, newest first, with what git says about each.
 
-    The commit checked is `headRefOid`, the one `suede merge` passes to `--match-head-commit`.
+    The commit checked is `pr.head`, the only one that `host.merge` merges.
     """
-    base = "origin/" + pr["baseRefName"]
-    must(["git", "fetch", "origin", pr["headRefName"], pr["baseRefName"]], cwd=root)
+    base = "origin/" + pr.base
+    must(["git", "fetch", "origin", pr.branch, pr.base], cwd=root)
     line = []
-    for row in must(["git", "rev-list", "--first-parent", "--parents", pr["headRefOid"], "^" + base],
+    for row in must(["git", "rev-list", "--first-parent", "--parents", pr.head, "^" + base],
                     cwd=root).splitlines():
         sha, *parents = row.split()
         merge = len(parents) == 2
@@ -913,23 +910,22 @@ def matches_git_merge(root: str, merge: str, parents: List[str]) -> bool:
     return code == 0 and output.split()[0] == must(["git", "rev-parse", merge + "^{tree}"], cwd=root)
 
 
-def standing_results(root: str, pr: dict) -> Tuple[Optional[gate.Standing], Optional[gate.Standing]]:
+def standing_results(root: str, pr: host.PullRequest) -> Tuple[Optional[gate.Standing], Optional[gate.Standing]]:
     """The review verdict and the hands-on test result that stand for the PR's head commit."""
-    comments = comment_bodies(pr)
-    return standings(root, pr, [gate.results(marker, comments) for marker in (gate.VERDICT_MARKER,
-                                                                             gate.TEST_RESULT_MARKER)])
+    return standings(root, pr, [gate.results(marker, pr.comments) for marker in (gate.VERDICT_MARKER,
+                                                                                gate.TEST_RESULT_MARKER)])
 
 
-def standings(root: str, pr: dict, records: List[List[Tuple[str, str]]]) -> Tuple[Optional[gate.Standing], ...]:
+def standings(root: str, pr: host.PullRequest,
+              records: List[List[Tuple[str, str]]]) -> Tuple[Optional[gate.Standing], ...]:
     """For each list of recorded (result, sha) pairs, the latest one when it stands for the PR's head commit.
 
     Only an open PR's results carry over merges, and only then is its branch walked: `suede merge` deletes a
     merged PR's branch.
     """
-    head = pr["headRefOid"]
-    off_head = any(found[-1][1] != head for found in records if found)
-    line = branch_line(root, pr) if pr["state"] == "OPEN" and off_head else []
-    return tuple(gate.standing(found, head, line) for found in records)
+    off_head = any(found[-1][1] != pr.head for found in records if found)
+    line = branch_line(root, pr) if pr.state == host.OPEN and off_head else []
+    return tuple(gate.standing(found, pr.head, line) for found in records)
 
 
 def carried_note(label: str, standing: gate.Standing, head: str, base: str) -> str:
@@ -937,29 +933,29 @@ def carried_note(label: str, standing: gate.Standing, head: str, base: str) -> s
         label, standing.result, standing.sha[:8], head[:8], counted_noun(standing.merges, "clean merge"), base)
 
 
-def review_scope(root: str, pr: dict) -> Tuple[str, Optional[List[str]], List[str]]:
+def review_scope(root: str, pr: host.PullRequest) -> Tuple[str, Optional[List[str]], List[str]]:
     """The scope line, the commits since the latest verdict (None when the whole diff is in scope), and the
     merge commits since it.
 
     The verdict comments are the record of what was reviewed. Commits that came in by merging the base
     branch were reviewed there, so they are left out; only what each merge commit itself changed is in scope.
     """
-    verdict = gate.latest_verdict(comment_bodies(pr))
+    verdict = gate.latest_verdict(pr.comments)
     if not verdict:
         return "Scope: whole diff; no verdict yet.", None, []
     result, reviewed = verdict
-    must(["git", "fetch", "origin", pr["headRefName"], pr["baseRefName"]], cwd=root)
-    if lib.git(["merge-base", "--is-ancestor", reviewed, pr["headRefOid"]], root)[0] != 0:
+    must(["git", "fetch", "origin", pr.branch, pr.base], cwd=root)
+    if lib.git(["merge-base", "--is-ancestor", reviewed, pr.head], root)[0] != 0:
         return ("Scope: whole diff; %s, which the %s verdict reviewed, is no longer on the branch (rebased or "
                 "force-pushed)." % (reviewed[:8], result)), None, []
-    since = ["git", "rev-list", "--reverse", pr["headRefOid"], "^" + reviewed, "^origin/" + pr["baseRefName"]]
+    since = ["git", "rev-list", "--reverse", pr.head, "^" + reviewed, "^origin/" + pr.base]
     commits = must(since + ["--no-merges"], cwd=root).split()
     merges = must(since + ["--merges"], cwd=root).split()
     counted = [counted_noun(len(commits), "commit")] if commits or not merges else []
     if merges:
         counted.append(counted_noun(len(merges), "merge"))
     return ("Scope: %s%s since the %s verdict on %s; commits merged in from %s are left out."
-            % ("" if commits else "only ", " and ".join(counted), result, reviewed[:8], pr["baseRefName"])), \
+            % ("" if commits else "only ", " and ".join(counted), result, reviewed[:8], pr.base)), \
         commits, merges
 
 
@@ -978,23 +974,23 @@ def merge_note(root: str, merge: str) -> str:
 
 def cmd_show(args) -> None:
     root = repo_here(args)
-    target = str(args.pr) if args.pr else "worktree-" + args.task
-    pr = gh_json(["pr", "view", target, "--json", SCOPE_FIELDS], root) or fail("no PR found for %s" % target)
+    target = args.pr or "worktree-" + args.task
+    pr = find_pr(root, target) or fail("no PR found for %s" % target)
     commits, merges = None, []
     if args.final:
         print("Scope: whole diff; final review.\n")
     elif not args.no_diff:
         line, commits, merges = review_scope(root, pr)
         print(line + "\n")
-    print("#%s %s [%s%s]\n%s\n\n%s\n" % (pr["number"], pr["title"], pr["state"], ", draft" if pr["isDraft"] else "",
-                                          pr["url"], pr["body"]))
+    print("%s %s [%s%s]\n%s\n\n%s\n" % (pr.shown, pr.title, pr.state, ", draft" if pr.draft else "", pr.url, pr.body))
     if args.final:
-        verdicts = [body.strip() for body in comment_bodies(pr) if gate.VERDICT_MARKER.search(body)]
+        verdicts = [body.strip() for body in pr.comments if gate.VERDICT_MARKER.search(body)]
         print("Earlier verdicts:\n\n%s\n" % "\n\n".join(verdicts or ["none"]))
     if args.no_diff:
         return
     if commits is None:
-        print(must(["gh", "pr", "diff", str(pr["number"])], cwd=root))
+        with explained("cannot read the diff of %s" % pr.url):
+            print(host.diff(root, pr).strip())
     elif commits:
         print(must(["git", "show", "--stat", "--patch"] + commits, cwd=root))
     for merge in merges:
@@ -1012,8 +1008,7 @@ def cmd_tier(args) -> None:
     root = repo_here(args)
     contract = lib.load_contract(lib.main_checkout(root))
     if args.pr:
-        data = gh_json(["pr", "view", str(args.pr), "--json", "files"], root) or fail("cannot read PR %s" % args.pr)
-        files = [entry["path"] for entry in data["files"]]
+        files = (find_pr(root, args.pr) or fail("cannot read PR %s" % args.pr)).files
     else:
         files = lib.changed_files(root, lib.base_ref(root, contract))
     print(gate.tier_floor(files, contract))
@@ -1104,9 +1099,9 @@ def push_branch(root: str) -> None:
             state["pushed"] = content
 
 
-def with_closing_keyword(body: str, issue: int) -> str:
-    """The body with `Closes #<issue>` as the last line of `## What`, unless that section already closes the issue."""
-    if re.search(CLOSING_KEYWORD % issue, checks.pr_sections(body).get("What", ""), re.IGNORECASE):
+def with_closing_line(body: str, issue: host.Id) -> str:
+    """The body with the line that closes the issue at the end of `## What`, unless that section already closes it."""
+    if host.closes(checks.pr_sections(body).get("What", ""), issue):
         return body
     lines = body.split("\n")
     start = next((index for index, line in enumerate(lines) if line.strip() == "## What"), None)
@@ -1115,7 +1110,7 @@ def with_closing_keyword(body: str, issue: int) -> str:
     end = next((index for index in range(start + 1, len(lines)) if lines[index].startswith("## ")), len(lines))
     while end > start + 1 and not lines[end - 1].strip():
         end -= 1
-    lines.insert(end, "Closes #%d" % issue)
+    lines.insert(end, host.closing_line(issue))
     return "\n".join(lines)
 
 
@@ -1132,12 +1127,11 @@ def cmd_pr(args) -> None:
              "open PRs from a task branch, not from `%s`" % (branch or "a detached HEAD"))
     project, task, base = lib.project_name(root), lib.task_name(root), lib.base_ref(root, contract)
     without_flags = not (args.title or args.body_file)
-    earlier = gh_json(["pr", "view", "--json", "number,url,isDraft,state,headRefOid"], root) if without_flags else None
-    # A person may have edited the title and description of an open one on GitHub.
-    keeps_words = earlier and earlier["state"] == "OPEN"
-    if keeps_words and earlier["isDraft"] == args.draft and earlier["headRefOid"] == must(["git", "rev-parse", "HEAD"],
-                                                                                          cwd=root):
-        fail("This one already has a pull request. Try suede merge.\n%s" % earlier["url"])
+    earlier = find_pr(root) if without_flags else None
+    # A person may have edited the title and description of an open one on the host's page.
+    keeps_words = earlier and earlier.state == host.OPEN
+    if keeps_words and earlier.draft == args.draft and earlier.head == must(["git", "rev-parse", "HEAD"], cwd=root):
+        fail("This one already has a pull request. Try suede merge.\n%s" % earlier.url)
     issue = next((record["issue"] for _, record in build_records(project, task) if record.get("issue")),
                  finish.branch_issue(root, branch))
     if not (args.title and args.body_file) and not must(["git", "rev-list", "--no-merges", base + "..HEAD"], cwd=root):
@@ -1145,7 +1139,7 @@ def cmd_pr(args) -> None:
     title = args.title or finish.default_title(root, base, issue)
     body = read_text(args.body_file) if args.body_file else finish.default_body(root, base, args.draft)
     if issue:
-        body = with_closing_keyword(body, issue)
+        body = with_closing_line(body, issue)
     problems = checks.lint_pr_body(body)
     if problems:
         fail("PR description does not meet the format:\n  " + "\n  ".join(problems))
@@ -1164,26 +1158,17 @@ def cmd_pr(args) -> None:
     body = "%s\n\n<!-- suede: tier=%s task=%s -->\n" % (body.rstrip(), tier, task)
     push_branch(root)
     head = must(["git", "rev-parse", "HEAD"], cwd=root)
-    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
-        handle.write(body)
-    existing = None if earlier and not keeps_words else gh_json(["pr", "view", "--json", "number,url,isDraft"], root)
-    if existing:
-        if not keeps_words:
-            must(["gh", "pr", "edit", str(existing["number"]), "--title", title, "--body-file", handle.name], cwd=root)
-        if existing["isDraft"] != args.draft:
-            must(["gh", "pr", "ready", str(existing["number"])] + (["--undo"] if args.draft else []), cwd=root)
-        url = existing["url"]
-    else:
-        must(["gh", "pr", "create", "--title", title, "--body-file", handle.name,
-              "--base", protected[0], "--head", branch] + (["--draft"] if args.draft else []), cwd=root)
-        url = (gh_json(["pr", "view", "--json", "url"], root) or fail("the PR was not created"))["url"]
-    if without_flags:
-        print("\u2713 %s the pull request" % ("Updated" if existing else "Opened"))
-    os.unlink(handle.name)
-    mark_gate(root, head, "pending", GATE_WAITING)
-    update_task(task_id, status="pr_open", pr_url=url, pr_opened=int(time.time()), tier=tier, draft=args.draft)
-    lib.log_event("pr_opened", task_id=task_id, project=project, task=task, tier=tier, url=url, draft=args.draft)
-    print("%s%s\ntier: %s%s" % (url, " (draft)" if args.draft else "", tier,
+    existing = None if earlier and not keeps_words else find_pr(root)
+    with explained("pushed %s, but its PR is not up to date" % branch):
+        if existing:
+            host.update_pull_request(root, existing, None if keeps_words else (title, body), args.draft)
+        pr = existing or host.open_pull_request(root, title, body, branch, protected[0], args.draft)
+        if without_flags:
+            print("\u2713 %s the pull request" % ("Updated" if existing else "Opened"))
+        host.mark_gate(root, head, False, GATE_WAITING)
+    update_task(task_id, status="pr_open", pr_url=pr.url, pr_opened=int(time.time()), tier=tier, draft=args.draft)
+    lib.log_event("pr_opened", task_id=task_id, project=project, task=task, tier=tier, url=pr.url, draft=args.draft)
+    print("%s%s\ntier: %s%s" % (pr.url, " (draft)" if args.draft else "", tier,
                                 " (raised from %s by the changed files)" % declared
                                 if declared and declared != tier else ""))
 
@@ -1224,16 +1209,16 @@ def cmd_verdict(args) -> None:
     role = "test" if tester else "review"
     project = lib.project_name(root)
     task_id = dispatched_session(root, project, session, role)
-    pr = gh_json(["pr", "view", str(args.pr), "--json", "headRefOid,headRefName,url"], root) or fail("cannot read PR %s" % args.pr)
-    task = pr_task(pr)
+    pr = find_pr(root, args.pr) or fail("cannot read PR %s" % args.pr)
+    task = pr_task(pr.branch)
     if session != lib.WORKTREE_PREFIXES[role] + task:
-        fail("PR #%s is task `%s`; this session is %s, so it cannot record the PR's %s"
-             % (args.pr, task, session, "hands-on test" if tester else "review"))
+        fail("PR %s is task `%s`; this session is %s, so it cannot record the PR's %s"
+             % (pr.shown, task, session, "hands-on test" if tester else "review"))
     text_hash = hashlib.sha256(text.strip().encode("utf-8")).hexdigest()
-    elsewhere = ledger.verdict_with_text(ledger.read_events(), text_hash, pr["url"])
+    elsewhere = ledger.verdict_with_text(ledger.read_events(), text_hash, pr.url)
     if elsewhere:
-        fail("this text is already recorded as a verdict on PR #%s (%s); write PR #%s's verdict fresh, about its "
-             "own diff" % (ledger.PR_URL.fullmatch(elsewhere).group(1), elsewhere, args.pr))
+        fail("this text is already recorded as a verdict on PR %s (%s); write PR %s's verdict fresh, about its own diff"
+             % (host.pull_request_at(elsewhere)[1], elsewhere, pr.shown))
     try:
         attested = attestation.use(task_id, load_tasks()[task_id].get("session"), args.pr, args.result, args.raised,
                                    attestation.digest(body))
@@ -1242,18 +1227,16 @@ def cmd_verdict(args) -> None:
              "the session `suede dispatch` bound to %s runs a plain `/usr/local/suede/bin/suede verdict` from it "
              "with this PR, result, --raise and body file" % (missing, attestation.FRESH_SECONDS, session))
     marker = gate.TEST_MARKER if tester else gate.REVIEW_MARKER
-    markers = marker % (args.result, pr["headRefOid"]) + ("\n" + gate.RAISE_MARKER if args.raised else "")
-    with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
-        handle.write("%s\n%s\n" % (markers, text.strip()))
-    must(["gh", "pr", "comment", str(args.pr), "--body-file", handle.name], cwd=root)
-    os.unlink(handle.name)
+    markers = marker % (args.result, pr.head) + ("\n" + gate.RAISE_MARKER if args.raised else "")
+    with explained("nothing posted or logged"):
+        host.comment_on(root, pr, "%s\n%s\n" % (markers, text.strip()))
     update_task(task_id, status="tested" if tester else "reviewed", verdict=args.result)
     visible = checks.visible_lines(text)
     findings = sum(1 for line in visible if NUMBERED_LINE.match(line))
-    lib.log_event(role + "_verdict", result=args.result, url=pr["url"], project=project, task=task, findings=findings,
-                  notes=count_notes(visible), sha=pr["headRefOid"], raised=None if tester else args.raised,
+    lib.log_event(role + "_verdict", result=args.result, url=pr.url, project=project, task=task, findings=findings,
+                  notes=count_notes(visible), sha=pr.head, raised=None if tester else args.raised,
                   text_hash=text_hash, attestation=attested["id"], session=attested["session"])
-    print("recorded %s%s for %s" % ("hands-on test " if tester else "", args.result, pr["headRefOid"][:8]))
+    print("recorded %s%s for %s" % ("hands-on test " if tester else "", args.result, pr.head[:8]))
 
 
 def dispatched_session(root: str, project: str, session: str, role: str) -> str:
@@ -1274,8 +1257,8 @@ def dispatched_session(root: str, project: str, session: str, role: str) -> str:
     return task_id
 
 
-def pr_task(pr: dict) -> str:
-    branch = pr["headRefName"]
+def pr_task(branch: str) -> str:
+    """The task whose pull request comes from the branch."""
     return branch[len("worktree-"):] if branch.startswith("worktree-") else branch
 
 
@@ -1290,36 +1273,22 @@ def count_notes(visible: List[str]) -> int:
     return count
 
 
-def ci_checks(pr: int, root: str) -> List[dict]:
-    """The PR's CI checks, each with `name`, `bucket` and `link`; empty both when none ran and when `gh` failed.
-
-    `gh pr checks` lists every status and workflow job on the head commit, so it lists the gate's own two as well,
-    which are not CI: the `suede/gate` status, whose pending state would hold every merge, and the `suede-gate`
-    workflow's job, which fails on a PR merged outside the gate whether or not its CI passed.
-    """
-    rows = gh_json(["pr", "checks", str(pr), "--json", "name,bucket,link,workflow,startedAt,completedAt"], root) or []
-    return [row for row in rows if row["name"] != GATE_CONTEXT and row["workflow"] != GATE_WORKFLOW]
+def ci_checks(root: str, pr: host.PullRequest) -> List[host.Check]:
+    try:
+        return host.checks(root, pr)
+    except host.Failure:
+        return []
 
 
-def ci_interval(check_rows: List[dict]) -> Optional[clock.Interval]:
-    """From the first start to the last finish of the checks, or None while one is pending or when none ran.
-
-    `gh` gives a check that never ran, such as a skipped job, the year 1 for a time."""
-    ran = [(row["startedAt"], row["completedAt"]) for row in check_rows
-           if not (row["startedAt"].startswith(NEVER_STARTED) or row["completedAt"].startswith(NEVER_STARTED))]
-    if not ran or any(row["bucket"] == "pending" for row in check_rows):
+def ci_interval(checks_run: List[host.Check]) -> Optional[clock.Interval]:
+    """From the first start to the last finish of the checks, or None while one is pending or when none ran."""
+    ran = [(check.started, check.completed) for check in checks_run if check.started and check.completed]
+    if not ran or any(check.bucket == "pending" for check in checks_run):
         return None
-    first, last = min(started for started, _ in ran), max(completed for _, completed in ran)
-    return github_time(first), github_time(last)
+    return min(started for started, _ in ran), max(completed for _, completed in ran)
 
 
-def github_time(text: str) -> int:
-    return int(datetime.datetime.fromisoformat(text.replace("Z", "+00:00")).timestamp())
-
-
-NEVER_STARTED = "0001-"
 LOG_TAIL_LINES = 80
-ACTIONS_JOB = re.compile(r"/actions/runs/\d+/job/(\d+)")
 
 
 def latest_record(marker, comments: List[str]) -> Optional[Tuple[str, str, str]]:
@@ -1353,14 +1322,11 @@ def ci_summary(buckets: List[str]) -> str:
     return "pending" if "pending" in buckets else "passing"
 
 
-def failed_step_log(check: dict, root: str) -> str:
-    job = ACTIONS_JOB.search(check.get("link") or "")
-    if not job:
-        return "cannot read the log: %s is not a GitHub Actions job" % check.get("link")
-    code, output = lib.run(["gh", "run", "view", "--job", job.group(1), "--log-failed"], cwd=root)
-    if code != 0:
-        return "cannot read the log: " + output.strip().rsplit("\n", 1)[-1]
-    return "\n".join(output.splitlines()[-LOG_TAIL_LINES:])
+def failed_step_log(root: str, check: host.Check) -> str:
+    try:
+        return "\n".join(host.failed_log(root, check).splitlines()[-LOG_TAIL_LINES:])
+    except host.Failure as failure:
+        return "cannot read the log: %s" % failure
 
 
 def cmd_results(args) -> None:
@@ -1370,113 +1336,83 @@ def cmd_results(args) -> None:
              % session)
     reviewer = session.startswith(lib.WORKTREE_PREFIXES["review"])
     root = repo_here(args)
-    pr = gh_json(["pr", "view", str(args.pr), "--json",
-                  "number,url,title,state,isDraft,body,headRefName,headRefOid,baseRefName,comments"],
-                 root) or fail("no PR found for %s" % args.pr)
-    head, base, comments = pr["headRefOid"], pr["baseRefName"], comment_bodies(pr)
+    pr = find_pr(root, args.pr) or fail("no PR found for %s" % args.pr)
+    head, base, comments = pr.head, pr.base, pr.comments
     review, test = standing_results(root, pr)
-    checks_run = ci_checks(args.pr, root)
-    print("#%s %s [%s%s]\n%s\nhead %s\n" % (pr["number"], pr["title"], pr["state"],
-                                           ", draft" if pr["isDraft"] else "", pr["url"], head[:8]))
-    if pr["state"] == "MERGED" and not merged_through_gate(root, pr):
+    checks_run = ci_checks(root, pr)
+    print("%s %s [%s%s]\n%s\nhead %s\n" % (pr.shown, pr.title, pr.state, ", draft" if pr.draft else "", pr.url,
+                                          head[:8]))
+    if pr.state == host.MERGED and not merged_through_gate(root, pr):
         print(outside_gate_line(pr, review, test, checks_run) + "\n")
     print(shown_record("Review", latest_record(gate.VERDICT_MARKER, comments), review, head, base) + "\n")
     if not reviewer:
         print(shown_record("Hands-on test", latest_record(gate.TEST_RESULT_MARKER, comments), test, head, base) + "\n")
-    print(ledger.time_line(ledger.read_events(), pr["url"], ci_interval(checks_run)) + "\n")
+    print(ledger.time_line(ledger.read_events(), pr.url, ci_interval(checks_run)) + "\n")
     if not checks_run:
         print("CI: no checks reported")
         return
-    print("CI: " + ci_summary([row["bucket"] for row in checks_run]))
-    for row in checks_run:
-        print("  %-8s %s" % (row["bucket"], row["name"]))
+    print("CI: " + ci_summary([check.bucket for check in checks_run]))
+    for check in checks_run:
+        print("  %-8s %s" % (check.bucket, check.name))
     if args.log:
-        for row in checks_run:
-            if failing(row["bucket"]):
-                print("\nLog: %s\n%s" % (row["name"], failed_step_log(row, root)))
+        for check in checks_run:
+            if failing(check.bucket):
+                print("\nLog: %s\n%s" % (check.name, failed_step_log(root, check)))
 
 
-def merged_through_gate(root: str, pr: dict) -> bool:
-    """Whether `suede merge` merged the PR: its head's `suede/gate` status is success, or, for a PR merged before
-    Suede set that status, the ledger recorded the merge."""
-    combined = gh_json(["api", "repos/{owner}/{repo}/commits/%s/status" % pr["headRefOid"]], root) \
-        or fail("cannot read the commit statuses of %s" % pr["headRefOid"][:8])
-    if any(status["context"] == GATE_CONTEXT and status["state"] == "success" for status in combined["statuses"]):
-        return True
-    return any(event["event"] == "merged" and event["url"] == pr["url"] for event in ledger.read_events())
+def merged_through_gate(root: str, pr: host.PullRequest) -> bool:
+    """Whether `suede merge` merged the PR: the host shows on its head that the gate passed, or, for a PR merged before
+    Suede showed that, the ledger recorded the merge."""
+    with explained("cannot read the commit statuses of %s" % pr.head[:8]):
+        if host.shows_gate_passed(root, pr.head):
+            return True
+    return any(event["event"] == "merged" and event["url"] == pr.url for event in ledger.read_events())
 
 
-def outside_gate_line(pr: dict, review: Optional[gate.Standing], test: Optional[gate.Standing],
-                      checks_run: List[dict]) -> str:
+def outside_gate_line(pr: host.PullRequest, review: Optional[gate.Standing], test: Optional[gate.Standing],
+                      checks_run: List[host.Check]) -> str:
     """Which of the gate's checks the merged head lacked; the hands-on test counts only for an R0 PR."""
-    sensitive = gate.declared_tier(pr["body"]) == gate.SENSITIVE or gate.raised_in(comment_bodies(pr))
+    sensitive = gate.declared_tier(pr.body) == gate.SENSITIVE or gate.raised_in(pr.comments)
     parts = [("review", gate.passed(review)),
-             ("CI", bool(checks_run) and ci_summary([row["bucket"] for row in checks_run]) == "passing")]
+             ("CI", bool(checks_run) and ci_summary([check.bucket for check in checks_run]) == "passing")]
     if sensitive:
         parts.insert(1, ("hands-on test", gate.passed(test)))
     missing = [name for name, ok in parts if not ok]
-    line = "Merged outside the Suede gate: head %s has no %s success; " % (pr["headRefOid"][:8], GATE_CONTEXT)
+    line = "Merged outside the Suede gate: head %s has no %s success; " % (pr.head[:8], host.GATE_CONTEXT)
     if missing:
         return line + "missing on that commit: " + ", ".join(missing)
     names = [name for name, _ in parts]
     return line + "%s and %s had passed on that commit" % (", ".join(names[:-1]), names[-1])
 
 
-ISSUE_FIELDS = "number,title,state,labels,milestone"
-FULL_ISSUE_FIELDS = ISSUE_FIELDS + ",url,body,comments"
-NIGHT_ISSUE_FIELDS = FULL_ISSUE_FIELDS + ",author,createdAt"
-EVERY_ISSUE = "100000"
 TREE_ID = re.compile(r"^([0-9a-f]{40}|[0-9a-f]{64})$")
-GH_NOT_A_REASON = re.compile(r"^(\w+ )?warning:|^A new release of gh is available:|^To upgrade, run:"
-                             r"|^https://github\.com/cli/cli/releases/", re.IGNORECASE)
 
 
-def gh_output(args: List[str], root: str, subject: str) -> str:
-    """`gh`'s output; on failure, exit naming the subject and the first line of `gh`'s reason that is not a warning
-    or gh's update notice, either of which gh can print before the error."""
-    proc = subprocess.run(["gh"] + args, cwd=root, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True)
-    if proc.returncode != 0:
-        lines = [line.strip() for line in proc.stderr.splitlines() if line.strip()]
-        reasons = [line for line in lines if not GH_NOT_A_REASON.match(line)] or lines
-        fail("%s: %s" % (subject, reasons[0] if reasons else
-                         "gh exited with status %d and gave no reason" % proc.returncode))
-    return proc.stdout
+def issue_labels(issue: host.Issue) -> str:
+    return ", ".join(issue.labels) or "none"
 
 
-def gh_read(args: List[str], root: str, subject: str):
-    return json.loads(gh_output(args, root, subject))
+def issue_line(issue: host.Issue, with_state: bool) -> str:
+    state = issue.state + " " if with_state else ""
+    return "%s %s%s | labels: %s | milestone: %s" % (issue.shown, state, issue.title, issue_labels(issue),
+                                                     issue.milestone or "none")
 
 
-def issue_labels(issue: dict) -> str:
-    return ", ".join(label["name"] for label in issue["labels"]) or "none"
-
-
-def issue_milestone(issue: dict) -> str:
-    return (issue["milestone"] or {}).get("title") or "none"
-
-
-def issue_line(issue: dict, with_state: bool) -> str:
-    state = issue["state"] + " " if with_state else ""
-    return "#%s %s%s | labels: %s | milestone: %s" % (issue["number"], state, issue["title"], issue_labels(issue),
-                                                      issue_milestone(issue))
-
-
-def issue_in_full(issue: dict) -> str:
-    parts = ["#%s %s\nState: %s\nLabels: %s\nMilestone: %s\nURL: %s" % (
-        issue["number"], issue["title"], issue["state"], issue_labels(issue), issue_milestone(issue), issue["url"]),
-        issue["body"].rstrip("\n") or "No description."]
-    parts += ["Comment by %s on %s:\n%s" % (comment["author"]["login"], comment["createdAt"],
-                                             comment["body"].rstrip("\n"))
-              for comment in issue["comments"]] or ["No comments."]
+def issue_in_full(issue: host.Issue) -> str:
+    parts = ["%s %s\nState: %s\nLabels: %s\nMilestone: %s\nURL: %s" % (
+        issue.shown, issue.title, issue.state, issue_labels(issue), issue.milestone or "none", issue.url),
+        issue.body.rstrip("\n") or "No description."]
+    parts += ["Comment by %s on %s:\n%s" % (comment.author, comment.written, comment.body.rstrip("\n"))
+              for comment in issue.comments] or ["No comments."]
     return "\n\n".join(parts)
 
 
-def read_issue(number: int, root: str, fields: str) -> dict:
-    issue = gh_read(["issue", "view", str(number), "--json", fields], root, "issue #%d" % number)
-    if "/pull/" in issue["url"]:
-        fail("#%d is a pull request, not an issue" % number)
-    return issue
+def read_issue(ident: host.Id, root: str, whole: bool = False) -> host.Issue:
+    with explained("issue %s" % host.shown(ident)):
+        try:
+            return host.issue(root, ident, whole)
+        except host.IsPullRequest as mistaken:
+            fail(str(mistaken))
 
 
 def cmd_issues(args) -> None:
@@ -1485,15 +1421,14 @@ def cmd_issues(args) -> None:
     if args.number is not None:
         if args.all or args.bodies:
             fail("give either an issue number or --all/--bodies, not both")
-        issue = read_issue(args.number, root, NIGHT_ISSUE_FIELDS if at_night else FULL_ISSUE_FIELDS)
+        issue = read_issue(args.number, root, whole=True)
         if at_night and not night.owner_wrote_all(issue):
-            fail("issue #%d is hidden from the night session: it has a body or comment by someone other than the repo "
-                 "owner" % args.number)
+            fail("issue %s is hidden from the night session: it has a body or comment by someone other than the repo "
+                 "owner" % issue.shown)
         print(issue_in_full(issue))
         return
-    fields = NIGHT_ISSUE_FIELDS if at_night else FULL_ISSUE_FIELDS if args.bodies else ISSUE_FIELDS
-    found = gh_read(["issue", "list", "--state", "all" if args.all else "open", "--limit", EVERY_ISSUE,
-                     "--json", fields], root, "issues")
+    with explained("issues"):
+        found = host.issues(root, closed_too=args.all, whole=at_night or args.bodies)
     issues = [issue for issue in found if night.owner_wrote_all(issue)] if at_night else found
     if len(issues) < len(found):
         print("%s hidden: a body or comment is by someone other than the repo owner"
@@ -1525,43 +1460,48 @@ def cmd_issue_create(args) -> None:
     if not body.strip():
         fail("the body file %s is empty; nothing was created" % body_file)
     if not args.duplicate_ok:
-        open_issues = gh_read(["issue", "list", "--state", "open", "--limit", EVERY_ISSUE, "--json", "number,title,url"],
-                              root, "issue not created")
+        with explained("issue not created"):
+            open_issues = host.open_issues(root)
         for existing in open_issues:
-            if existing["title"] == args.title:
-                fail("an open issue already has this title: #%s %s; nothing was created (--duplicate-ok files it "
-                     "anyway)" % (existing["number"], existing["url"]))
-    labels = [arg for name in args.label or [] for arg in ("--label", name)]
-    url = gh_output(["issue", "create", "--title", args.title, "--body-file", body_file] + labels, root,
-                    "issue not created").strip()
-    print("#%s %s" % (url.rsplit("/", 1)[-1], url))
+            if existing.title == args.title:
+                fail("an open issue already has this title: %s %s; nothing was created (--duplicate-ok files it anyway)"
+                     % (existing.shown, existing.url))
+    with explained("issue not created"):
+        created = host.create_issue(root, args.title, body_file, args.label or [])
+    print("%s %s" % (created.shown, created.url))
 
 
 def cmd_issue_close(args) -> None:
     refuse_in_worker("issue-close")
     root = repo_here(args)
+    shown = host.shown(args.issue)
     if args.duplicate_of == args.issue:
-        fail("issue #%d cannot be a duplicate of itself; nothing changed" % args.issue)
-    subject = "issue #%d not closed" % args.issue
-    issue = read_issue(args.issue, root, "number,state,url")
-    if issue["state"] != "OPEN":
-        fail("issue #%d is already closed; nothing changed" % args.issue)
-    if args.fixed_by:
-        found = gh_read(["issue", "view", str(args.fixed_by), "--json", "url"], root, subject)
-        if "/pull/" not in found["url"]:
-            fail("#%d is an issue, not a pull request; issue #%d stays open" % (args.fixed_by, args.issue))
-        pr = gh_read(["pr", "view", str(args.fixed_by), "--json", "state"], root, subject)
-        if pr["state"] != "MERGED":
-            fail("PR #%d is %s, not merged; issue #%d stays open"
-                 % (args.fixed_by, "open" if pr["state"] == "OPEN" else "closed without merging", args.issue))
-        how = ["--reason", "completed", "--comment", "Fixed by #%d." % args.fixed_by]
-        said = "as completed, fixed by #%d" % args.fixed_by
-    else:
-        read_issue(args.duplicate_of, root, "url")
-        how = ["--duplicate-of", str(args.duplicate_of), "--comment", "Duplicate of #%d." % args.duplicate_of]
-        said = "as a duplicate of #%d" % args.duplicate_of
-    gh_output(["issue", "close", str(args.issue)] + how, root, subject)
-    print("closed #%d %s: %s" % (args.issue, said, issue["url"]))
+        fail("issue %s cannot be a duplicate of itself; nothing changed" % shown)
+    issue = read_issue(args.issue, root)
+    if issue.state != host.OPEN:
+        fail("issue %s is already closed; nothing changed" % shown)
+    with explained("issue %s not closed" % shown):
+        if args.fixed_by:
+            pr = merged_fix(root, args.fixed_by, shown)
+            host.close_issue(root, args.issue, "completed", comment="Fixed by %s." % pr.shown)
+            said = "as completed, fixed by %s" % pr.shown
+        else:
+            other = read_issue(args.duplicate_of, root)
+            host.close_issue(root, args.issue, duplicate_of=other.id, comment="Duplicate of %s." % other.shown)
+            said = "as a duplicate of %s" % other.shown
+    print("closed %s %s: %s" % (shown, said, issue.url))
+
+
+def merged_fix(root: str, ident: host.Id, issue: str) -> host.PullRequest:
+    """The merged pull request that is said to fix the issue."""
+    pr = host.pull_request(root, ident)
+    if not pr:
+        host.issue(root, ident)
+        fail("%s is an issue, not a pull request; issue %s stays open" % (host.shown(ident), issue))
+    if pr.state != host.MERGED:
+        fail("PR %s is %s, not merged; issue %s stays open"
+             % (pr.shown, "open" if pr.state == host.OPEN else "closed without merging", issue))
+    return pr
 
 
 def at_a_terminal() -> bool:
@@ -1575,15 +1515,15 @@ def built_by_claude(project: str, task: str, events: List[dict]) -> bool:
         and event.get("role", "build") == "build" for event in events)
 
 
-def refuse_unreviewed(pr: dict) -> None:
+def refuse_unreviewed(pr: host.PullRequest) -> None:
     """A person says yes at their own terminal; the flag alone is not a yes."""
     if not at_a_terminal():
         fail("not merged: --without-review works only at a terminal, where a person can type it")
-    note("merging #%d without a review" % pr["number"])
+    note("merging %s without a review" % pr.shown)
 
 
-def merge(args, automatic: bool) -> Tuple[str, dict]:
-    """Merges the pull request and returns the checkout with what GitHub said of it."""
+def merge(args, automatic: bool) -> Tuple[str, host.PullRequest]:
+    """Merges the pull request and returns the checkout with what the host said of it."""
     without_review = getattr(args, "without_review", False)
     if without_review:
         person_only("merge --without-review")
@@ -1592,103 +1532,90 @@ def merge(args, automatic: bool) -> Tuple[str, dict]:
     tonight = night_here()
     root = repo_here(args)
     contract = lib.load_contract(lib.main_checkout(root))
-    fields = "number,state,isDraft,body,baseRefName,headRefName,headRefOid,files,comments,url"
-    pr = gh_json(["pr", "view", str(args.pr), "--json", fields], root) or fail("cannot read PR %s" % args.pr)
-    check_rows = ci_checks(args.pr, root)
-    files = [entry["path"] for entry in pr["files"]]
-    project, comments, events = lib.project_name(root), comment_bodies(pr), ledger.read_events()
-    results = [ledger.attested_results(events, "review_verdict", pr["url"]),
-               ledger.attested_results(events, "test_verdict", pr["url"]),
+    pr = find_pr(root, args.pr) or fail("cannot read PR %s" % args.pr)
+    checks_run = ci_checks(root, pr)
+    project, comments, events = lib.project_name(root), pr.comments, ledger.read_events()
+    results = [ledger.attested_results(events, "review_verdict", pr.url),
+               ledger.attested_results(events, "test_verdict", pr.url),
                gate.results(gate.VERDICT_MARKER, comments), gate.results(gate.TEST_RESULT_MARKER, comments)]
     review, test, posted_review, posted_test = standings(root, pr, results)
-    recorded = gate.Recorded(pr_task(pr), ledger.dispatched_tier(events, project, pr_task(pr)),
-                             ledger.raised(events, pr["url"]) or gate.raised_in(comments))
-    tier = gate.merge_tier(files, contract, pr["body"], recorded)
-    buckets = [row["bucket"] for row in check_rows]
-    blockers = gate.merge_blockers(pr, buckets, review, posted_review)
+    task = pr_task(pr.branch)
+    recorded = gate.Recorded(task, ledger.dispatched_tier(events, project, task),
+                             ledger.raised(events, pr.url) or gate.raised_in(comments))
+    tier = gate.merge_tier(pr.files, contract, pr.body, recorded)
+    buckets = [check.bucket for check in checks_run]
+    judged = {"state": pr.state, "isDraft": pr.draft, "body": pr.body}  # what gate.py reads
+    blockers = gate.merge_blockers(judged, buckets, review, posted_review)
     unreviewed = blockers and not automatic and not lib.in_claude_session() \
         and gate.may_go_unreviewed(built_by_claude(project, recorded.task, events), recorded.raised, results)
     if unreviewed:
-        blockers = gate.pr_blockers(pr, buckets)
-    if pr["state"] == "OPEN":
+        blockers = gate.pr_blockers(judged, buckets)
+    if pr.state == host.OPEN:
         blockers += base_blockers(root, pr, tier)
     base_sha = None
     if automatic:
-        base_sha = fetched(root, pr["baseRefName"])
-        held = standard_hold(root, contract, project, pr["baseRefName"], events)
-        blockers += gate.automerge_blockers(pr, files, contract, recorded, held)
+        base_sha = fetched(root, pr.base)
+        held = standard_hold(root, contract, project, pr.base, events)
+        blockers += gate.automerge_blockers(judged, pr.files, contract, recorded, held)
         if tonight:
             blockers += night_merge_blockers(root, contract, pr, tonight)
     elif not unreviewed:
         blockers += gate.hands_on_blockers(tier, test, args.without_test, posted_test)
-    carried = "".join("\n" + carried_note(label, standing, pr["headRefOid"], pr["baseRefName"])
+    carried = "".join("\n" + carried_note(label, standing, pr.head, pr.base)
                       for label, standing in (("Review", review), ("Hands-on test", None if automatic else test))
                       if standing and standing.merges)
     if blockers:
         if tonight:
-            lib.log_event("night_merge_refused", night=tonight["id"], url=pr["url"], blockers=blockers)
-        fail("not merged: %s\n  - %s%s" % (pr["url"], "\n  - ".join(blockers), carried))
+            lib.log_event("night_merge_refused", night=tonight["id"], url=pr.url, blockers=blockers)
+        fail("not merged: %s\n  - %s%s" % (pr.url, "\n  - ".join(blockers), carried))
     if unreviewed and not without_review:
-        needs_a_yes("Pull request #%d had no review." % pr["number"], "--without-review")
+        needs_a_yes("Pull request %s had no review." % pr.shown, "--without-review")
     if unreviewed:
         refuse_unreviewed(pr)
-    mark_gate(root, pr["headRefOid"], "success", GATE_WAIVED if unreviewed else GATE_PASSED)
-    must(["gh", "pr", "merge", str(args.pr), "--squash", "--match-head-commit", pr["headRefOid"]], cwd=root)
-    lib.run(["gh", "api", "-X", "DELETE", "repos/{owner}/{repo}/git/refs/heads/" + pr["headRefName"]], cwd=root)
+    with explained("not merged"):
+        host.mark_gate(root, pr.head, True, GATE_WAIVED if unreviewed else GATE_PASSED)
+        host.merge(root, pr)
     for key, value in load_tasks().items():
-        if value.get("pr_url") == pr["url"]:
+        if value.get("pr_url") == pr.url:
             update_task(key, status="merged", merged=int(time.time()))
-    ci = ci_interval(check_rows)
-    lib.log_event("merged", url=pr["url"], project=project, tier=tier, automatic=automatic, base_sha=base_sha,
+    ci = ci_interval(checks_run)
+    lib.log_event("merged", url=pr.url, project=project, tier=tier, automatic=automatic, base_sha=base_sha,
                   night=tonight and tonight["id"], ci_started=ci and ci[0], ci_seconds=ci and ci[1] - ci[0])
     how = "automatically, " + tier if automatic else "on your say-so"
     if not automatic and args.without_test:
         how += ", without a hands-on test"
     if unreviewed:
         how += ", without a review"
-    print("merged %s (%s)%s" % (pr["url"], how, carried))
+    print("merged %s (%s)%s" % (pr.url, how, carried))
     if automatic and tier == gate.STANDARD:
         print("revert: " + revert_command(root, pr))
-        print(drift_line(root, project, pr["baseRefName"]))
-    print(pull_project(lib.main_checkout(root), pr["baseRefName"]))
+        print(drift_line(root, project, pr.base))
+    print(pull_project(lib.main_checkout(root), pr.base))
     return root, pr
 
 
-def night_merge_blockers(root: str, contract: Optional[dict], pr: dict, tonight: dict) -> List[str]:
-    blockers = night.automerge_blockers(tonight, pr["url"], ledger.read_events(), int(time.time()))
-    if contract != contract_on_origin(root, pr["baseRefName"]):
+def night_merge_blockers(root: str, contract: Optional[dict], pr: host.PullRequest, tonight: dict) -> List[str]:
+    blockers = night.automerge_blockers(tonight, pr.url, ledger.read_events(), int(time.time()))
+    if contract != contract_on_origin(root, pr.base):
         blockers.append("suede.json in the checkout differs from origin's %s, and the gate read the checkout's"
-                        % pr["baseRefName"])
+                        % pr.base)
     return blockers
 
 
-def base_blockers(root: str, pr: dict, tier: str) -> List[str]:
+def base_blockers(root: str, pr: host.PullRequest, tier: str) -> List[str]:
     """What the PR's base, as origin has it now, holds against merging the PR's head commit."""
-    base, head = pr["baseRefName"], pr["headRefOid"]
-    must(["git", "fetch", "origin", pr["headRefName"], base], cwd=root)
-    red = red_runs_on(root, base, "not merged")
-    behind_by = api_field("compare/%s...%s" % (base, head), "behind_by", root,
-                          "not merged: cannot compare the branch with %s" % base)
-    return gate.base_blockers(base, tier, behind_by, red, conflicted_files(root, base, head))
+    must(["git", "fetch", "origin", pr.branch, pr.base], cwd=root)
+    red = red_runs_on(root, pr.base, "not merged")
+    with explained("not merged: cannot compare the branch with %s" % pr.base):
+        behind_by = host.behind_by(root, pr.base, pr.head)
+    return gate.base_blockers(pr.base, tier, behind_by, red, conflicted_files(root, pr.base, pr.head))
 
 
 def red_runs_on(root: str, base: str, refusal: str) -> List[str]:
     """The URLs of the runs that make CI red on origin's `base`, which is already fetched. `refusal` says what does
-    not happen when GitHub cannot say."""
-    runs = api_field("actions/runs?branch=%s&event=push&per_page=100" % base, "workflow_runs", root,
-                     "%s: cannot read CI runs on %s" % (refusal, base))
-    workflows = must(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree", "--name-only",
-                      "origin/" + base, ".github/workflows"], cwd=root).splitlines()
-    return gate.red_runs(runs, workflows)
-
-
-def api_field(path: str, field: str, root: str, subject: str):
-    """One field of what GitHub's API answers about the repository. An answer without it is an error body, which must
-    not pass for a green base or a branch that is 0 behind."""
-    answer = gh_read(["api", "repos/{owner}/{repo}/" + path], root, subject)
-    if field not in answer:
-        fail("%s: GitHub's answer has no `%s`: %s" % (subject, field, answer.get("message")))
-    return answer[field]
+    not happen when the host cannot say."""
+    with explained("%s: cannot read CI runs on %s" % (refusal, base)):
+        return host.red_runs(root, base)
 
 
 def conflicted_files(root: str, base: str, head: str) -> List[str]:
@@ -1760,19 +1687,14 @@ def standard_hold(root: str, contract: dict, project: str, base: str, events: Li
     subjects = must(["git", "log", "--format=%s", "origin/" + base], cwd=root).splitlines()
     merges = [(ledger.pr_number(event["url"]), datetime.date.fromtimestamp(event["ts"]))
               for event in ledger.automatic_standard_merges(events, project)]
-    return gate.standard_hold(start, datetime.date.today(), merges, ledger.reverted_prs(subjects),
+    return gate.standard_hold(start, datetime.date.today(), merges, host.reverted(subjects),
                               ledger.fix_tasks(events, project))
 
 
-def revert_command(root: str, pr: dict) -> str:
-    """The commands that open a PR reverting a squash-merged PR; its commit subject names the PR it reverts, which
-    is what suspends R1 automerge once the revert merges."""
-    view = gh_json(["pr", "view", str(pr["number"]), "--json", "mergeCommit"], root) or \
-        fail("merged %s, but cannot read its merge commit to print the revert" % pr["url"])
-    branch, base = "revert-%d" % pr["number"], pr["baseRefName"]
-    return ("git fetch origin %s && git switch -c %s origin/%s && git revert --no-edit %s && git push -u origin %s && "
-            "gh pr create --fill && git switch -"
-            % (base, branch, base, view["mergeCommit"]["oid"], branch))
+def revert_command(root: str, pr: host.PullRequest) -> str:
+    """The commands that open a PR reverting a merged one, which suspends R1 automerge once it merges."""
+    with explained("merged %s, but cannot read its merge commit to print the revert" % pr.url):
+        return host.revert_command(root, pr)
 
 
 def drift_since(root: str, project: str, base: str) -> Tuple[int, str, Optional[str]]:
@@ -2004,9 +1926,6 @@ def cmd_night_skip(args) -> None:
     print("skipped %s #%d: %s" % (args.project, args.issue, reason))
 
 
-NIGHT_PR_FIELDS = "number,url,title,state,isDraft,body,baseRefName"
-
-
 def cmd_night_report(_args) -> None:
     write_night_report(night.latest() or fail("no night was ever started"))
 
@@ -2018,13 +1937,13 @@ def write_night_report(tonight: dict) -> None:
     merged, waiting = [], []
     for pick in night.picks(events, tonight["id"]):
         try:
-            pr = gh_read(["pr", "view", pick.url, "--json", NIGHT_PR_FIELDS], pick.repo,
-                         "cannot read " + pick.url) if pick.url else None
-            if pr and pr["state"] == "MERGED":
+            with explained("cannot read %s" % pick.url):
+                pr = host.pull_request(pick.repo, pick.url) if pick.url else None
+            if pr and pr.state == host.MERGED:
                 merged.append(night.Merged(pick, pr, merged_tiers.get(pick.url, pick.tier),
                                            revert_command(pick.repo, pr)))
                 continue
-        except SystemExit as unreadable:  # without GitHub, the report still says what the night did
+        except SystemExit as unreadable:  # without the host, the report still says what the night did
             known = "merged, but no revert command" if pick.url in merged_tiers else "not known to be merged"
             waiting.append(night.Waiting(pick, None, "%s: %s; `suede night report` tries again" % (known, unreadable)))
             continue
@@ -2092,7 +2011,7 @@ def reverted_on_main() -> dict:
         if code != 0:
             print("reverts not read for %s: `git log %s` failed in %s" % (project, main, repo))
             continue
-        reverted[project] = ledger.reverted_prs(output.splitlines())
+        reverted[project] = host.reverted(output.splitlines())
     return reverted
 
 

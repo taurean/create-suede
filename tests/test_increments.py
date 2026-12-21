@@ -9,7 +9,8 @@ import types
 import unittest
 from unittest import mock
 
-from suede import cli, gate, ledger, lib
+from suede import cli, gate, host, ledger, lib
+from tests import fake_github
 from tests.copies import built, copy_into
 from tests.test_checks_and_gate import GOOD_BODY
 
@@ -103,23 +104,23 @@ class ScratchRepo(unittest.TestCase):
             handle.write("# list\n")
         self.pr = {"number": 7, "url": PR_URL, "title": "Add list", "state": "OPEN", "isDraft": False,
                    "body": "Adds a list.", "headRefName": "worktree-list", "baseRefName": "main", "comments": []}
-        gh = mock.patch.object(cli, "gh_json", side_effect=self.fake_gh)
+        self.main_runs = []
+        gh = fake_github.says(self.answer)
         gh.start()
         self.addCleanup(gh.stop)
-        self.main_runs = []
-        api = mock.patch.object(cli, "gh_read", side_effect=self.fake_api)
-        api.start()
-        self.addCleanup(api.stop)
         state = mock.patch.object(lib, "STATE_DIR", os.path.join(base, "state"))
         state.start()
         self.addCleanup(state.stop)
 
-    def fake_gh(self, args, cwd=None):
+    def answer(self, args):
+        return self.fake_api(args) if args[0] in ("api", "issue") else self.fake_gh(args)
+
+    def fake_gh(self, args):
         if args[:2] == ["pr", "view"]:
             return dict(self.pr, headRefOid=git(self.repo, "rev-parse", "refs/remotes/origin/worktree-list"))
         return None
 
-    def fake_api(self, args, root, subject):
+    def fake_api(self, args):
         """GitHub's answers about main: how far behind a commit is, from the real origin, and the test's `main_runs`."""
         if "/compare/" in args[1]:
             base, head = args[1].rsplit("/", 1)[1].split("...")
@@ -216,7 +217,7 @@ class ContinuedBuildTest(ScratchRepo):
         (call,) = self.claude_calls()
         self.assertIn("--worktree list ", call)
         self.assertIn("increment one", git(self.worktree, "log", "--format=%s"))
-        with mock.patch.object(cli, "reconcile_with_github"):
+        with mock.patch.object(cli, "reconcile_with_host"):
             shown = output_of(cli.cmd_status, None)
         self.assertEqual(lib.read_state("tasks")["demo-list-1"]["status"], "continued")
         self.assertNotIn("[demo-list-1]", shown)
@@ -256,15 +257,13 @@ class ContinuedBuildTest(ScratchRepo):
         self.commit(self.worktree, "increment two")
         commands, bodies = [], []
 
-        def must(cmd, cwd=None):
+        def change(cmd):
             commands.append(cmd)
             if "--body-file" in cmd:
                 bodies.append(open(cmd[cmd.index("--body-file") + 1]).read())
-            return ""
 
-        pr_view = {"number": 7, "url": PR_URL, "isDraft": False}
-        with tempfile.NamedTemporaryFile("w", suffix=".md") as body, mock.patch.object(cli, "must", side_effect=must), \
-                mock.patch.object(cli, "gh_json", return_value=pr_view), \
+        with tempfile.NamedTemporaryFile("w", suffix=".md") as body, \
+                mock.patch.object(cli, "must", return_value=""), fake_github.says({}, change), \
                 mock.patch.object(os, "getcwd", return_value=self.worktree):
             body.write(GOOD_BODY)
             body.flush()
@@ -286,13 +285,12 @@ class TaskDispatchedBeforeTheRenameTest(ScratchRepo):
         """Runs `suede pr` from the worktree; returns (PR body, printed text, the pr_opened event's tier)."""
         bodies = []
 
-        def must(cmd, cwd=None):
+        def change(cmd):
             if "--body-file" in cmd:
                 bodies.append(open(cmd[cmd.index("--body-file") + 1]).read())
-            return ""
 
-        with tempfile.NamedTemporaryFile("w", suffix=".md") as body, mock.patch.object(cli, "must", side_effect=must), \
-                mock.patch.object(cli, "gh_json", return_value={"number": 7, "url": PR_URL, "isDraft": False}), \
+        with tempfile.NamedTemporaryFile("w", suffix=".md") as body, \
+                mock.patch.object(cli, "must", return_value=""), fake_github.says({}, change), \
                 mock.patch.object(os, "getcwd", return_value=self.worktree), \
                 mock.patch.object(lib, "log_event") as log:
             body.write(GOOD_BODY)
@@ -391,7 +389,7 @@ class ReviewScopeTest(ScratchRepo):
         self.assertNotIn("someone else on main", shown)
         self.assertNotIn("diff --git", shown)
         self.pr["comments"].append(verdict("pass", merged))
-        self.assertTrue(gate.passed(cli.standing_results(self.repo, self.fake_gh(["pr", "view"]))[0]))
+        self.assertTrue(gate.passed(cli.standing_results(self.repo, host.pull_request(self.repo, 7))[0]))
 
     def test_a_merge_conflict_shows_how_the_builder_resolved_it(self):
         with open(os.path.join(self.worktree, "shared.txt"), "w") as handle:
@@ -469,10 +467,10 @@ class DraftTest(ScratchRepo):
     def run_pr(self, draft, existing):
         """`suede pr` from the task's worktree; returns the `gh pr` commands it ran."""
         commands = []
-        views = iter([existing, {"url": PR_URL}])
+        views = iter([existing, {}])
         with tempfile.NamedTemporaryFile("w", suffix=".md") as body, \
-                mock.patch.object(cli, "must", side_effect=lambda cmd, cwd=None: commands.append(cmd) or ""), \
-                mock.patch.object(cli, "gh_json", side_effect=lambda args, cwd=None: next(views)), \
+                mock.patch.object(cli, "must", return_value=""), \
+                fake_github.says(lambda args: next(views), commands.append), \
                 mock.patch.object(os, "getcwd", return_value=self.worktree):
             body.write(GOOD_BODY)
             body.flush()
@@ -489,18 +487,18 @@ class DraftTest(ScratchRepo):
         self.assertEqual(create[:3], ["gh", "pr", "create"])
         self.assertIn("--draft", create)
         self.assertIn("is draft %s" % PR_URL, self.wait("demo-list-1"))
-        with mock.patch.object(cli, "reconcile_with_github"):
+        with mock.patch.object(cli, "reconcile_with_host"):
             self.assertTrue(output_of(cli.cmd_status, None).startswith("draft "))
 
     def test_an_open_pr_goes_back_to_draft(self):
         self.record("demo-list-1", status="running")
-        commands = self.run_pr(draft=True, existing={"number": 7, "url": PR_URL, "isDraft": False})
+        commands = self.run_pr(draft=True, existing={"isDraft": False})
         self.assertIn(["gh", "pr", "ready", "7", "--undo"], commands)
         self.assertNotIn("create", [cmd[2] for cmd in commands])
 
     def test_the_next_increment_marks_the_draft_ready(self):
         self.record("demo-list-1", status="running", draft=True)
-        commands = self.run_pr(draft=False, existing={"number": 7, "url": PR_URL, "isDraft": True})
+        commands = self.run_pr(draft=False, existing={"isDraft": True})
         self.assertIn(["gh", "pr", "ready", "7"], commands)
         self.assertIn("is pr_open %s" % PR_URL, self.wait("demo-list-1"))
 
@@ -509,13 +507,13 @@ class DraftTest(ScratchRepo):
         self.assertIn("#7 Add list [OPEN, draft]", self.show())
 
     def test_merging_a_draft_is_refused(self):
-        def gh(args, cwd=None):
+        def gh(args):
             if args[:2] == ["pr", "view"]:
                 return dict(self.fake_gh(args), body=GOOD_BODY, files=[], isDraft=True,
                             comments=[verdict("pass", self.fake_gh(args)["headRefOid"])])
-            return [ci_check()]
+            return self.answer(args) if args[0] == "api" else [ci_check()]
 
-        with mock.patch.object(cli, "gh_json", side_effect=gh), self.assertRaises(SystemExit) as stopped:
+        with fake_github.says(gh), self.assertRaises(SystemExit) as stopped:
             cli.cmd_merge(types.SimpleNamespace(pr=7, repo=self.repo, without_test=False))
         self.assertIn("PR is a draft", str(stopped.exception))
 
@@ -532,17 +530,9 @@ class StopBeforeFirstCommitTest(ScratchRepo):
     def run_pr(self, draft, existing=None):
         """`suede pr` from the worktree, with git for real against the local origin; returns the `gh pr` commands."""
         commands = []
-        real_must = cli.must
-
-        def must(cmd, cwd=None):
-            if cmd[0] == "git":
-                return real_must(cmd, cwd)
-            commands.append(cmd)
-            return ""
-
-        views = iter([existing, {"url": PR_URL}])
-        with tempfile.NamedTemporaryFile("w", suffix=".md") as body, mock.patch.object(cli, "must", side_effect=must), \
-                mock.patch.object(cli, "gh_json", side_effect=lambda args, cwd=None: next(views)), \
+        views = iter([existing, {}])
+        with tempfile.NamedTemporaryFile("w", suffix=".md") as body, \
+                fake_github.says(lambda args: next(views), commands.append), \
                 mock.patch.object(os, "getcwd", return_value=self.worktree):
             body.write(GOOD_BODY)
             body.flush()
@@ -562,14 +552,14 @@ class StopBeforeFirstCommitTest(ScratchRepo):
 
     def test_a_second_stop_adds_no_second_empty_commit_and_updates_the_pr(self):
         self.run_pr(draft=True)
-        commands = self.run_pr(draft=True, existing={"number": 7, "url": PR_URL, "isDraft": True})
+        commands = self.run_pr(draft=True, existing={"isDraft": True})
         self.assertEqual([cmd[:4] for cmd in commands], [["gh", "pr", "edit", "7"]])
         self.assertEqual(self.branch_log(), ["Stop: list"])
 
     def test_real_work_after_the_stop_marks_the_same_pr_ready_and_keeps_the_stop_commit(self):
         self.run_pr(draft=True)
         self.commit(self.worktree, "increment one")
-        commands = self.run_pr(draft=False, existing={"number": 7, "url": PR_URL, "isDraft": True})
+        commands = self.run_pr(draft=False, existing={"isDraft": True})
         self.assertIn(["gh", "pr", "ready", "7"], commands)
         self.assertEqual(self.branch_log("origin/worktree-list"), ["increment one", "Stop: list"])
 

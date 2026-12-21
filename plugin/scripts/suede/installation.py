@@ -11,7 +11,7 @@ import sys
 import time
 from typing import Dict, List, NamedTuple, NoReturn, Optional
 
-from . import answers, backup, home, lib, lsp
+from . import answers, backup, home, host, lib, lsp
 from .lib import read_json
 
 PACKAGE_NAME = "create-suede"
@@ -774,9 +774,8 @@ def doctor_checks() -> List[Check]:
     if old_plugin_is_left():
         checks_run.append(Check("FAIL", "%s removed" % OLD_PLUGIN, repair))
     if not lib.ROOT:
-        checks_run.append(checked("gh authenticated", lib.run(["gh", "auth", "status"])[0] == 0,
-                                  "run `gh auth login`" if shutil.which("gh") else
-                                  "run `brew install gh`, then `gh auth login`"))
+        advice = host.sign_in_advice()
+        checks_run.append(checked("gh authenticated", advice is None, advice))
     return checks_run
 
 

@@ -24,7 +24,7 @@ def issue(number, title, state="OPEN", labels=(), milestone=None, body="", comme
     return {"number": number, "title": title, "state": state,
             "labels": [{"name": name, "color": "ededed"} for name in labels],
             "milestone": {"title": milestone, "number": 1} if milestone else None,
-            "url": URL % number, "body": body,
+            "url": URL % number, "body": body, "author": {"login": "owner"}, "createdAt": "2026-11-01T10:00:00Z",
             "comments": [{"author": {"login": who}, "createdAt": when, "body": text} for who, when, text in comments]}
 
 

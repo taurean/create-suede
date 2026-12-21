@@ -3,7 +3,7 @@ import os
 import re
 from typing import Dict, List, NamedTuple, Optional
 
-from . import lib
+from . import host, lib
 
 ISSUE_SETTING = re.compile(r"branch\.(.+)\.suede-issue (\d+)")
 ISSUE_PREFIX = re.compile(r"\d+-(?=.)")
@@ -63,32 +63,31 @@ class Bases(NamedTuple):
     """What decides whether a branch of the project is merged."""
     base: str  # the branch's name on origin
     contained: List[str]  # the local branches whose every commit is on the base
-    merged_prs: Optional[List[dict]]  # None while GitHub has not said
+    merged_prs: Optional[List[host.PullRequest]]  # None while the host has not said
 
 
-def bases(checkout: str, base: str, ref: str, merged_prs: Optional[List[dict]]) -> Bases:
+def bases(checkout: str, base: str, ref: str, merged_prs: Optional[List[host.PullRequest]]) -> Bases:
     """`ref` is the base branch as `lib.base_ref` names it here."""
     _code, output = lib.git(["branch", "--format=%(refname:short)", "--merged", ref], checkout)
     return Bases(base, output.splitlines(), merged_prs)
 
 
 def is_merged(checkout: str, worktree: Worktree, known: Bases) -> Optional[bool]:
-    """None when a squash merge is possible and GitHub has not said."""
+    """None when a squash merge is possible and the host has not said."""
     if not worktree.branch:
         return False
     if worktree.branch in known.contained and has_own_commits(checkout, worktree.branch):
         return True
     if known.merged_prs is None:
         return None if has_own_commits(checkout, worktree.branch) else False
-    return any(pr["headRefName"] == worktree.branch and pr["baseRefName"] == known.base
+    return any(pr.branch == worktree.branch and pr.base == known.base
                and is_in(checkout, worktree.head, pr) for pr in known.merged_prs)
 
 
-def is_in(checkout: str, commit: str, pr: dict) -> bool:
+def is_in(checkout: str, commit: str, pr: host.PullRequest) -> bool:
     """Whether the merged pull request had `commit`. One pushed from elsewhere may have to be fetched first."""
-    head = pr["headRefOid"]
-    if commit == head:
+    if commit == pr.head:
         return True
-    if lib.git(["cat-file", "-e", head + "^{commit}"], checkout)[0] != 0:
-        lib.git(["fetch", "--quiet", "origin", "refs/pull/%d/head" % pr["number"]], checkout)
-    return lib.git(["merge-base", "--is-ancestor", commit, head], checkout)[0] == 0
+    if lib.git(["cat-file", "-e", pr.head + "^{commit}"], checkout)[0] != 0:
+        lib.git(["fetch", "--quiet", "origin", host.head_ref(pr)], checkout)
+    return lib.git(["merge-base", "--is-ancestor", commit, pr.head], checkout)[0] == 0

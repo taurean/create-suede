@@ -15,6 +15,7 @@ from unittest import mock
 
 import hook
 from suede import cli, ledger, lib, turn, verify
+from tests import fake_github
 from tests.copies import built, copy_into
 from tests.slow import slow
 from tests.test_checks_and_gate import GOOD_BODY
@@ -32,10 +33,10 @@ LEAVES_A_PROCESS = '(echo started; cat "$ORDERS/gate") > "$ORDERS/alive"; true'
 FAKE_GH = """#!/bin/sh
 echo "$1 $2" >> "$ORDERS/gh"
 case "$1 $2" in
-  "pr create") echo '{"number": 7, "url": "https://github.com/o/demo/pull/7", "isDraft": false}' > "$ORDERS/pr.json";;
-  "pr view") cat "$ORDERS/pr.json" 2>/dev/null || exit 1;;
+  "pr create") echo '%s' > "$ORDERS/pr.json";;
+  "pr view") cat "$ORDERS/pr.json" 2>/dev/null || { echo 'no pull requests found for branch "x"' >&2; exit 1; };;
 esac
-"""
+""" % json.dumps(fake_github.PULL_REQUEST)
 DEADLINE_SECONDS = 10
 CI_WORKFLOW = ".github/workflows/suede-ci.yml"
 

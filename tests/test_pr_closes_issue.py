@@ -4,7 +4,8 @@ import types
 from unittest import mock
 
 from suede import cli
-from tests.test_increments import PR_URL, ScratchRepo, output_of
+from tests import fake_github
+from tests.test_increments import ScratchRepo, output_of
 
 MARKER = "\n<!-- suede: tier=R1 task=list -->\n"
 
@@ -22,14 +23,12 @@ class ClosingKeywordTest(ScratchRepo):
         """Runs `suede pr` from the worktree; returns the body it published."""
         bodies = []
 
-        def must(cmd, **_):
+        def change(cmd):
             if "--body-file" in cmd:
                 bodies.append(open(cmd[cmd.index("--body-file") + 1]).read())
-            return ""
 
         with tempfile.NamedTemporaryFile("w", suffix=".md") as handle, \
-                mock.patch.object(cli, "must", side_effect=must), \
-                mock.patch.object(cli, "gh_json", return_value={"number": 7, "url": PR_URL, "isDraft": False}), \
+                mock.patch.object(cli, "must", return_value=""), fake_github.says({}, change), \
                 mock.patch.object(os, "getcwd", return_value=self.worktree):
             handle.write(body)
             handle.flush()

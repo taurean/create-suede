@@ -13,6 +13,7 @@ from unittest import mock
 
 import hook
 from suede import cli, lib
+from tests import fake_github
 from tests.copies import built, copy_into
 
 CONTRACT = {"project": "demo", "commands": {"test_all": "test ! -f FAIL_TESTS"}}
@@ -167,7 +168,7 @@ class IdleWorkerBase(unittest.TestCase):
 
     def status(self):
         buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer), mock.patch.object(cli, "gh_json", return_value={"state": "OPEN"}):
+        with contextlib.redirect_stdout(buffer), fake_github.says({"state": "OPEN"}):
             cli.cmd_status(None)
         return buffer.getvalue()
 

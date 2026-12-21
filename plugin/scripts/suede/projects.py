@@ -2,7 +2,7 @@
 import json
 import os
 
-from . import cli, lib, overview, project_settings, versions
+from . import cli, host, lib, overview, project_settings, versions
 
 
 def listed(name: str) -> str:
@@ -37,10 +37,9 @@ def takes_files(checkout: str) -> bool:
     if lib.load_contract(checkout):
         return False
     try:
-        repository = overview.ask_github(["repo", "view", "--json", "viewerPermission"], checkout, 10)
-    except (overview.Unreachable, overview.NoAccess):
+        return host.can_push(checkout, 10)
+    except host.Failure:
         return False
-    return repository["viewerPermission"] in overview.WRITERS
 
 
 def cmd_remove(args) -> None:

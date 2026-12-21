@@ -2,14 +2,11 @@
 import collections
 import datetime
 import json
-import re
 import statistics
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from . import clock, gate, lib
+from . import clock, gate, host, lib
 
-PR_URL = re.compile(r"https://\S+/pull/(\d+)")
-REVERTED_PR = re.compile(r'Revert ".*\(#(\d+)\)"')
 STAGES = ("build", "review", "test", "fix", "merge wait")
 STEPS = ("plan", "build", "fix", "review", "test", "CI", "gaps", "merge wait")
 EXTRA_STEPS = ("plan", "CI", "gaps")
@@ -76,7 +73,7 @@ def fix_tasks(events: List[dict], project: str) -> Dict[int, str]:
 
 
 def pr_number(url: str) -> int:
-    return int(PR_URL.fullmatch(url).group(1))
+    return host.pull_request_at(url)[0]
 
 
 def verdict_with_text(events: List[dict], text_hash: str, url: str) -> Optional[str]:
@@ -112,10 +109,10 @@ def grouped(events: List[dict]) -> Grouped:
             continue
         if kind not in ("pr_opened", "review_verdict", "test_verdict", "merged"):
             continue
-        found = PR_URL.fullmatch(event.get("url") or "")
+        found = host.pull_request_at(event.get("url") or "")
         if not found:
             continue
-        pr = prs.setdefault(event["url"], {"url": event["url"], "number": int(found.group(1)),
+        pr = prs.setdefault(event["url"], {"url": event["url"], "number": found[0],
                                            "project": event.get("project"), "task": event.get("task"),
                                            "tier": None, "events": []})
         if kind == "pr_opened":
@@ -170,10 +167,6 @@ def follow_ups(pr: dict, events: List[dict], reverted: Dict[str, List[int]]) -> 
               if event.get("event") == "task_dispatched" and event.get("fixes") == pr["number"]
               and event.get("project") == pr["project"]}
     return len(fixing) + reverted.get(pr["project"], []).count(pr["number"])
-
-
-def reverted_prs(subjects: List[str]) -> List[int]:
-    return [int(found.group(1)) for found in map(REVERTED_PR.match, subjects) if found]
 
 
 def shown_minutes(value) -> str:

@@ -8,7 +8,7 @@ import types
 import unittest
 from unittest import mock
 
-from suede import cli
+from suede import cli, host
 from tests.test_increments import git, output_of
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -88,7 +88,7 @@ class GateWorkflowTest(unittest.TestCase):
 class InstalledWorkflowTest(unittest.TestCase):
     def test_the_workflow_has_the_name_suede_leaves_out_of_ci(self):
         with open(TEMPLATE) as template:
-            self.assertIn("name: %s" % cli.GATE_WORKFLOW, template.read().splitlines())
+            self.assertIn("name: %s" % host.GATE_WORKFLOW, template.read().splitlines())
 
     def test_suede_home_runs_the_same_workflow_suede_init_installs(self):
         with open(TEMPLATE) as template, open(os.path.join(HOME, ".github", "workflows", "suede-gate.yml")) as own:

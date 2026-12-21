@@ -8,6 +8,7 @@ import unittest
 from unittest import mock
 
 from suede import attestation, cli, lib
+from tests import fake_github
 from tests.test_increments import ScratchRepo, output_of
 
 START = int(time.time()) - 86400
@@ -301,7 +302,7 @@ class RecordingTest(ScratchRepo):
         self.record("demo-" + session, role="test" if session.startswith("tester-") else "review", status="running",
                     pr_url=None, session="s")
         with tempfile.NamedTemporaryFile("w", suffix=".md", dir=cwd) as body, \
-                mock.patch.object(cli, "must", return_value=""), \
+                fake_github.says(self.answer, lambda cmd: None), \
                 mock.patch.object(os, "getcwd", return_value=cwd), \
                 mock.patch.object(lib, "log_event") as log:
             body.write(text)
@@ -351,7 +352,7 @@ class RecordingTest(ScratchRepo):
     def test_dispatch_records_the_pr_it_fixes(self):
         args = types.SimpleNamespace(repo=self.repo, task="repair", tier="R1", size="S", brief=self.brief,
                                      role="build", cloud=False, force=False, final=False, fixes=9, issue=None, fix_round=False)
-        with mock.patch.object(lib, "log_event") as log, mock.patch.object(cli, "gh_json", return_value=None):
+        with mock.patch.object(lib, "log_event") as log, fake_github.says():
             output_of(cli.cmd_dispatch, args)
         self.assertEqual(log.call_args.kwargs["fixes"], 9)
 

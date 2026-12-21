@@ -5,6 +5,7 @@ import unittest
 from unittest import mock
 
 from suede import cli
+from tests import fake_github
 from tests.slow import slow
 from tests.test_increments import ci_check, git, output_of, verdict
 from tests.test_tester import TesterTest, tested
@@ -24,7 +25,7 @@ class CarriedTest(TesterTest, UpdateBranchTest):
 
     def results(self):
         with mock.patch.object(os, "getcwd", return_value=self.repo), \
-                mock.patch.object(cli, "ci_checks", return_value=[ci_check()]):
+                fake_github.says(lambda args: [ci_check()] if args[1] == "checks" else self.fake_gh(args)):
             return output_of(cli.cmd_results, types.SimpleNamespace(pr=7, repo=self.repo, log=False))
 
     def builder_merges(self, ref, edit=None):
@@ -225,10 +226,10 @@ class MergedPrTest(CarriedTest):
         self.pr["state"] = "MERGED"
         git(self.origin, "branch", "-q", "-D", "worktree-list")
 
-    def fake_gh(self, args, cwd=None):
+    def fake_gh(self, args):
         if args[:1] == ["api"]:
             return {"statuses": [{"context": "suede/gate", "state": "success"}]}
-        return super().fake_gh(args, cwd)
+        return super().fake_gh(args)
 
     def test_results_on_a_merged_pr_still_show_the_review_test_and_ci(self):
         shown = self.results()

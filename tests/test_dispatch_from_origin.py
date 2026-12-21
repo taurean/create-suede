@@ -20,10 +20,10 @@ class OriginMovesOn(ScratchRepo):
         self.merged = self.commit(other, "merged pr twenty")
         git(other, "push", "-q", "origin", "main")
 
-    def fake_gh(self, args, cwd=None):
+    def fake_gh(self, args):
         if args[:3] == ["pr", "view", "worktree-fresh"]:
             return None
-        return super().fake_gh(args, cwd)
+        return super().fake_gh(args)
 
     def dispatch_fresh(self, force=False):
         args = types.SimpleNamespace(repo=self.repo, task="fresh", tier="R1", size="S", brief=self.brief,
