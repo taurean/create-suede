@@ -8,7 +8,9 @@ import stat
 import subprocess
 import sys
 import time
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+
+from . import git_access
 
 LOCKED_COPY = "/usr/local/suede"
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -134,8 +136,8 @@ def block(message: str) -> None:
     sys.exit(2)
 
 
-def run(cmd, cwd: Optional[str] = None, timeout: int = 600, shell: bool = False,
-        errors: Optional[List[str]] = None) -> Tuple[int, str]:
+def run(cmd, cwd: Optional[str] = None, timeout: float = 600, shell: bool = False,
+        errors: Optional[List[str]] = None, env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     """The exit code and all that the command printed, to show to a person. `read` is for output that is parsed."""
     try:
         proc = subprocess.run(
@@ -146,26 +148,32 @@ def run(cmd, cwd: Optional[str] = None, timeout: int = 600, shell: bool = False,
             stderr=subprocess.STDOUT if errors is None else subprocess.PIPE,
             timeout=timeout,
             universal_newlines=True,
+            env=env,
         )
         if errors is not None:
             errors.append(proc.stderr)
         return proc.returncode, proc.stdout
     except subprocess.TimeoutExpired as exc:
-        return TIMED_OUT, "%s%s\ntimed out after %ss" % (exc.stdout or "", exc.stderr or "", timeout)
+        # What was printed until then comes as bytes, even when text was asked for.
+        printed = "".join((part or b"").decode("utf-8", "replace") for part in (exc.stdout, exc.stderr))
+        return TIMED_OUT, "%s\ntimed out after %ss" % (printed, timeout)
     except OSError as exc:
         return 127, str(exc)
 
 
-def read(cmd: List[str], cwd: Optional[str] = None, timeout: int = 600) -> Tuple[int, str, str]:
+def read(cmd: List[str], cwd: Optional[str] = None, timeout: int = 600,
+         env: Optional[Dict[str, str]] = None) -> Tuple[int, str, str]:
     """The exit code, stdout and stderr. A tool may warn on stderr while it succeeds."""
     errors: List[str] = []
-    code, out = run(cmd, cwd=cwd, timeout=timeout, errors=errors)
+    code, out = run(cmd, cwd=cwd, timeout=timeout, errors=errors, env=env)
     return code, out, "".join(errors)
 
 
 def git(args: List[str], cwd: str, timeout: int = 30) -> Tuple[int, str]:
-    """The exit code and stdout. Where a failure is shown to a person, use `run` or `read`, which have git's reason."""
-    code, out, _ = read(["git"] + args, cwd=cwd, timeout=timeout)
+    """The exit code and stdout. Where a failure is shown to a person, use `run` or `read`, which have git's reason.
+    `git_access.run` is for what fetches or pushes."""
+    env = git_access.environment(cwd) if args[0] == "ls-remote" else None
+    code, out, _ = read(["git"] + args, cwd=cwd, timeout=timeout, env=env)
     return code, out.strip()
 
 

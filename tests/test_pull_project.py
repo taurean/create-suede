@@ -112,7 +112,7 @@ class PullProjectTest(ProjectCheckout):
         before = self.head(self.checkout)
         git(self.checkout, "remote", "set-url", "origin", os.path.join(self.tmp, "gone.git"))
         shown = self.pull()
-        self.assertTrue(shown.startswith("not pulled: `git fetch origin main` failed:\n"), shown)
+        self.assertTrue(shown.startswith("not pulled: `git fetch` failed with origin ("), shown)
         self.assertIn("gone.git", shown)
         self.assertEqual(self.head(self.checkout), before)
 
@@ -149,7 +149,7 @@ class MergeInProjectTest(ProjectCheckout):
         git(self.checkout, "remote", "set-url", "origin", os.path.join(self.tmp, "gone.git"))
         shown = self.merge()
         self.assertTrue(shown.startswith("merged https://github.com/o/r/pull/7 (on your say-so)\n"
-                                         "not pulled: `git fetch origin main` failed:"), shown)
+                                         "not pulled: `git fetch` failed with origin ("), shown)
 
 
 if __name__ == "__main__":

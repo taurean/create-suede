@@ -81,12 +81,12 @@ KINDS = tuple((kind, re.compile(pattern, re.IGNORECASE), message) for kind, patt
     (NotFound, r"no pull requests found for branch|could not resolve to an? (issue|pullrequest)", "%s"),
     (NotOnHost, r"no git remotes found|known GitHub host", "no GitHub remote"),
     (Offline, r"error connecting to|could not resolve host|dial tcp|no such host|network is unreachable|"
-              r"connection (refused|reset)|(i/o|handshake|client\.) ?timeout|deadline exceeded",
+              r"connection (refused|reset)|(i/o|handshake) timeout|client\.timeout exceeded|deadline exceeded",
      "GitHub could not be reached"),
     (SignedOut, r"gh auth login|bad credentials|HTTP 401",
      "GitHub was not asked: `gh` is not signed in. Run `gh auth login`"),
     (NoAccess, r"could not resolve to a repository|HTTP 40[34]|resource not accessible|must have \w+ rights|"
-               r"does not have (the correct )?permission|SAML",
+               r"does not have (the correct )?permission|SAML enforcement",
      "%s. Your account on GitHub has no access to it, or it is not there"),
 ))
 

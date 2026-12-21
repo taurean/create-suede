@@ -3,7 +3,7 @@ import os
 import re
 from typing import Dict, List, NamedTuple, Optional
 
-from . import host, lib
+from . import git_access, host, lib
 
 ISSUE_SETTING = re.compile(r"branch\.(.+)\.suede-issue (\S+)")
 ISSUE_PREFIX = re.compile(r"\d+-(?=.)")
@@ -91,5 +91,8 @@ def is_in(checkout: str, commit: str, pr: host.PullRequest) -> bool:
     if commit == pr.head:
         return True
     if lib.git(["cat-file", "-e", pr.head + "^{commit}"], checkout)[0] != 0:
-        lib.git(["fetch", "--quiet", "origin", host.head_ref(pr)], checkout)
+        try:
+            git_access.run(["fetch", "origin", host.head_ref(pr)], checkout)
+        except git_access.Failure:
+            return False
     return lib.git(["merge-base", "--is-ancestor", commit, pr.head], checkout)[0] == 0

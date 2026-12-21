@@ -68,7 +68,7 @@ class NewBuildTest(OriginMovesOn):
         with self.assertRaises(SystemExit) as stopped:
             self.dispatch_fresh()
         message = str(stopped.exception)
-        self.assertIn("could not fetch main from origin", message)
+        self.assertIn("no session started: `git ls-remote` failed with origin", message)
         self.assertIn("gone.git", message)
         self.assertFalse(os.path.exists(self.claude_log), "a session was started")
         self.assertFalse(os.path.exists(self.fresh))

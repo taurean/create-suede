@@ -14,7 +14,7 @@ import tempfile
 import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
-from . import attestation, backup, checks, clock, finish, gate, home, host, installation, ledger, lib, lsp, night, \
+from . import attestation, backup, checks, clock, finish, gate, git_access, home, host, installation, ledger, lib, lsp, night, \
     notes, overview, projects, session, sim, terminal, turn, verify
 from .installation import fail, read_text
 
@@ -73,6 +73,14 @@ def must(cmd: List[str], cwd: Optional[str] = None) -> str:
     if code != 0:
         fail("`%s` failed:\n%s" % (" ".join(cmd[:4]), lib.tail(output + errors)))
     return output.strip()
+
+
+def with_origin(args: List[str], cwd: str, otherwise: str = "") -> str:
+    """Runs a git command that talks to origin. When it fails, the command stops, and says what did not happen."""
+    try:
+        return git_access.run(args, cwd)
+    except git_access.Failure as failure:
+        fail(otherwise + str(failure))
 
 
 @contextlib.contextmanager
@@ -282,6 +290,10 @@ def cmd_dispatch(args) -> None:
     refuse_in_worker("dispatch")
     tonight = night_here()
     repo = main_checkout_of(named_repo(args))
+    try:
+        git_access.check(repo)
+    except git_access.Failure as failure:
+        fail("no session started: %s" % failure)
     if tonight:
         refuse_night_dispatch(repo, args, tonight)
     register_project(repo)
@@ -585,17 +597,14 @@ def continued_increment(repo: str, project: str, args) -> Optional[int]:
 def restore_worktree(repo: str, branch: str, worktree: str) -> None:
     """Recreate a task's worktree from its pushed branch when it is gone."""
     if not os.path.isdir(worktree):
-        must(["git", "fetch", "origin", branch], cwd=repo)
+        with_origin(["fetch", "origin", branch], repo)
         must(["git", "worktree", "add", worktree, "-B", branch, "origin/" + branch], cwd=repo)
 
 
 def start_worktree_from_origin(repo: str, branch: str, worktree: str) -> None:
     """Create a new task's worktree at the base branch as it is on origin, not as the local checkout last pulled it."""
     base = lib.protected_branches(lib.load_contract(repo))[0]
-    code, output = lib.run(["git", "fetch", "origin", base], cwd=repo, timeout=120)
-    if code != 0:
-        fail("could not fetch %s from origin, so no worker started: %s"
-             % (base, (output.strip().splitlines() or ["`git fetch` exited %d" % code])[0]))
+    with_origin(["fetch", "origin", base], repo, "no session started: ")
     must(["git", "worktree", "add", worktree, "-b", branch, "origin/" + base], cwd=repo)
 
 
@@ -623,7 +632,7 @@ def cmd_update_branch(args) -> None:
     changes = must(["git", "status", "--porcelain"], cwd=worktree)
     if changes:
         fail("%s has uncommitted changes; nothing was merged or pushed:\n%s" % (worktree, changes))
-    must(["git", "fetch", "origin", branch, pr.base], cwd=worktree)
+    with_origin(["fetch", "origin", branch, pr.base], worktree)
     local, remote = (must(["git", "rev-parse", ref], cwd=worktree) for ref in ("HEAD", "origin/" + branch))
     if local != remote:
         fail("%s in %s is at %s, which differs from origin's %s; nothing was merged or pushed. Dispatch the builder "
@@ -639,7 +648,7 @@ def cmd_update_branch(args) -> None:
         must(["git", "merge", "--abort"], cwd=worktree)
         fail("merging %s into %s conflicts in %s; the merge was aborted and nothing was pushed. To take %s in, "
              "dispatch the builder to resolve it." % (base, branch, ", ".join(conflicted.split()), pr.base))
-    must(["git", "push", "origin", branch], cwd=worktree)
+    with_origin(["push", "origin", branch], worktree)
     head = must(["git", "rev-parse", "HEAD"], cwd=worktree)
     with explained("pushed %s, but its PR is not up to date" % head[:8]):
         host.update_pull_request(worktree, pr)
@@ -891,7 +900,7 @@ def branch_line(root: str, pr: host.PullRequest) -> List[gate.Step]:
     The commit checked is `pr.head`, the only one that `host.merge` merges.
     """
     base = "origin/" + pr.base
-    must(["git", "fetch", "origin", pr.branch, pr.base], cwd=root)
+    with_origin(["fetch", "origin", pr.branch, pr.base], root)
     line = []
     for row in must(["git", "rev-list", "--first-parent", "--parents", pr.head, "^" + base],
                     cwd=root).splitlines():
@@ -947,7 +956,7 @@ def review_scope(root: str, pr: host.PullRequest) -> Tuple[str, Optional[List[st
     if not verdict:
         return "Scope: whole diff; no verdict yet.", None, []
     result, reviewed = verdict
-    must(["git", "fetch", "origin", pr.branch, pr.base], cwd=root)
+    with_origin(["fetch", "origin", pr.branch, pr.base], root)
     if lib.git(["merge-base", "--is-ancestor", reviewed, pr.head], root)[0] != 0:
         return ("Scope: whole diff; %s, which the %s verdict reviewed, is no longer on the branch (rebased or "
                 "force-pushed)." % (reviewed[:8], result)), None, []
@@ -1001,10 +1010,7 @@ def cmd_show(args) -> None:
 
 
 def cmd_fetch(_args) -> None:
-    code, output = lib.run(["git", "fetch", "--prune", "origin"], cwd=repo_here())
-    if code != 0:
-        fail("`git fetch --prune origin` failed:\n%s" % lib.tail(output))
-    print(output.strip() or "fetched")
+    print(with_origin(["fetch", "--prune", "origin"], repo_here()) or "fetched")
 
 
 def cmd_tier(args) -> None:
@@ -1096,7 +1102,7 @@ def push_branch(root: str) -> None:
     """Pushes HEAD and records its content, so that the Stop hook leaves the full tests to CI. A draft can be pushed
     with uncommitted changes; CI never sees those, so nothing is recorded."""
     content = None if uncommitted(root) else lib.fingerprint(root)
-    must(["git", "push", "-u", "origin", "HEAD"], cwd=root)
+    with_origin(["push", "-u", "origin", "HEAD"], root)
     if content:
         with lib.changed_state(lib.root_key(root)) as state:
             state["pushed"] = content
@@ -1611,7 +1617,7 @@ def night_merge_blockers(root: str, contract: Optional[dict], pr: host.PullReque
 
 def base_blockers(root: str, pr: host.PullRequest, tier: str) -> List[str]:
     """What the PR's base, as origin has it now, holds against merging the PR's head commit."""
-    must(["git", "fetch", "origin", pr.branch, pr.base], cwd=root)
+    with_origin(["fetch", "origin", pr.branch, pr.base], root)
     red = red_runs_on(root, pr.base, "not merged")
     with explained("not merged: cannot compare the branch with %s" % pr.base):
         behind_by = host.behind_by(root, pr.base, pr.head)
@@ -1648,9 +1654,10 @@ def pull_project(checkout: str, base: str) -> str:
     if branch != base:
         return "not pulled: %s is on %s, not %s\n  run: git -C %s switch %s && git -C %s pull --ff-only" % (
             checkout, branch or "a detached HEAD", base, checkout, base, checkout)
-    code, output = lib.run(["git", "fetch", "origin", base], cwd=checkout, timeout=120)
-    if code != 0:
-        return "not pulled: `git fetch origin %s` failed:\n%s" % (base, lib.tail(output))
+    try:
+        git_access.run(["fetch", "origin", base], checkout)
+    except git_access.Failure as failure:
+        return "not pulled: %s" % failure
     code, _ = lib.git(["merge-base", "--is-ancestor", "HEAD", "origin/" + base], checkout)
     if code != 0:
         return "not pulled: %s has diverged from origin/%s\n  run: git -C %s pull --rebase" % (checkout, base,
@@ -1682,7 +1689,7 @@ def local_changes_in_the_way(output: str) -> List[str]:
 
 def fetched(root: str, branch: str) -> str:
     """Fetches `branch` from origin; returns the commit origin has it at."""
-    must(["git", "fetch", "origin", branch], cwd=root)
+    with_origin(["fetch", "origin", branch], root)
     return must(["git", "rev-parse", "origin/" + branch], cwd=root)
 
 
