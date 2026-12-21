@@ -4,6 +4,7 @@ import time
 from unittest import mock
 
 from suede import cli, lib, night
+from tests import fake_github
 from tests.test_increments import git, output_of, scratch_layout
 from tests.test_merge_when_behind import write
 from tests.test_night import NIGHT_SESSION, OPTED_IN, OWNER_SESSION, PR_URL, SCORECARD, begin, issue
@@ -187,3 +188,11 @@ class ReportTest(NightSessionTest):
         self.assertIn("1. yes: one commit, no stored data", full)
         self.sit_in(NIGHT_SESSION)
         self.assertIn("stopped at", self.refusal(*self.build_args("more", 6)))
+
+    def test_a_pr_that_the_host_no_longer_has_is_not_reported_as_never_opened(self):
+        self.built("dates", 5, 12)
+        with fake_github.says(lambda args: None):
+            shown = self.suede("night", "report")
+        self.assertIn("demo #5 · dates: not known to be merged: suede: no PR found at https://github.com/o/demo/pull/12",
+                      shown)
+        self.assertNotIn("left no PR", shown)

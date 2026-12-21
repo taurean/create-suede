@@ -1953,7 +1953,8 @@ def write_night_report(tonight: dict) -> None:
     for pick in night.picks(events, tonight["id"]):
         try:
             with explained("cannot read %s" % pick.url):
-                pr = host.pull_request(pick.repo, pick.pr) if pick.url else None
+                pr = (host.pull_request(pick.repo, pick.pr) or fail("no PR found at %s" % pick.url)) \
+                    if pick.url else None
             if pr and pr.state == host.MERGED:
                 merged.append(night.Merged(pick, pr, merged_tiers.get(pick.url, pick.tier),
                                            revert_command(pick.repo, pr)))
