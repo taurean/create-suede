@@ -3,7 +3,7 @@ import type { Context } from './context.ts';
 import { Exit } from './context.ts';
 import { readOverview, type Project, type Task } from './projects.ts';
 import { chooseSubject, readWork, type Work } from './start.ts';
-import { readTarget, type Subject } from './target.ts';
+import { readTarget, withGitHub, type Subject } from './target.ts';
 
 function openTask({ tasks }: Project, subject: Subject): Task | undefined {
 	const task =
@@ -31,7 +31,7 @@ export async function runDelegate(context: Context, words: string[]): Promise<vo
 		console.log('Nothing delegated.');
 		return;
 	}
-	const { project } = target;
+	const project = await withGitHub(context, target.project, 'Nothing was delegated.');
 	let subject = target.subject ?? (await chooseSubject(context, project, 'delegate'));
 	const task = openTask(project, subject);
 	if (task) {

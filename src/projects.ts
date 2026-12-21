@@ -41,6 +41,8 @@ export interface Project {
 	problem: string | null;
 	base: string;
 	has_origin: boolean;
+	/** False once GitHub was asked and `origin` is on another host. */
+	on_github: boolean;
 	version: string | null;
 	versioning: Versioning | null;
 	last_release: string | null;

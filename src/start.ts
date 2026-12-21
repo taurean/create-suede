@@ -158,6 +158,7 @@ async function makeOrResume(context: Context, project: Project, work: Work): Pro
 	});
 }
 
+/** Reads the work from a project that `withGitHub` gave. */
 export async function readWork(
 	context: Context,
 	project: Project,
@@ -166,7 +167,7 @@ export async function readWork(
 	if ('task' in subject) {
 		return { issue: subject.task.issue ?? undefined, title: subject.task.name };
 	}
-	if (!project.has_origin) {
+	if (!project.on_github) {
 		if ('title' in subject) return { issue: undefined, title: subject.title };
 		throw new Error(`${project.name} has no GitHub remote, so it has no issues. Give a title.`);
 	}
@@ -174,10 +175,9 @@ export async function readWork(
 		const issue = await fileIssue(context, project, subject.title);
 		return issue && { issue: issue.number, title: subject.title };
 	}
-	const known = await withGitHub(context, project.name, 'Nothing was made.');
-	const issue = known.issues.find(({ number }) => number === subject.issue);
+	const issue = project.issues?.find(({ number }) => number === subject.issue);
 	if (!issue) throw new Error(`${project.name} has no open issue #${subject.issue}.`);
-	const task = known.tasks.find((candidate) => candidate.issue === issue.number && candidate.pr);
+	const task = project.tasks.find((candidate) => candidate.issue === issue.number && candidate.pr);
 	return { issue: issue.number, title: issue.title, branch: task?.branch ?? undefined };
 }
 
@@ -186,14 +186,9 @@ export async function chooseSubject(
 	project: Project,
 	command: string
 ): Promise<Subject> {
-	if (!project.has_origin) {
-		return { title: await askTitle(context, `suede ${command} needs a title for the task`) };
-	}
-	return chooseIssue(
-		context,
-		await withGitHub(context, project.name, 'Nothing was made.'),
-		'start'
-	);
+	return project.issues
+		? chooseIssue(context, project, project.issues, command)
+		: { title: await askTitle(context, `suede ${command} needs a title for the task`) };
 }
 
 function sayWhatHappened(project: Project, made: Made): void {
@@ -201,7 +196,7 @@ function sayWhatHappened(project: Project, made: Made): void {
 	if (!isNew) console.log(`${label} already exists, so here it is.`);
 	if (isNew) sayDone(`Made the worktree${installed ? ' and installed dependencies' : ''}`);
 	else if (installed) sayDone('Installed dependencies');
-	if (isNew && !project.has_origin) {
+	if (isNew && !project.on_github) {
 		console.log(`${project.name} has no GitHub remote, so there is no issue for it.`);
 	}
 	if (madeByClaude) console.log('Claude made this worktree, so it has no env files.');
@@ -219,7 +214,10 @@ export async function runStart(context: Context, words: string[]): Promise<void>
 		console.log('Nothing started.');
 		return;
 	}
-	const { project } = target;
+	const isUnderWay = target.subject && 'task' in target.subject;
+	const project = isUnderWay
+		? target.project
+		: await withGitHub(context, target.project, 'Nothing was made.');
 	const subject = target.subject ?? (await chooseSubject(context, project, 'start'));
 	const work = await readWork(context, project, subject);
 	if (!work) {

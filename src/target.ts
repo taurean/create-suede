@@ -66,7 +66,7 @@ export async function readTarget(
 	const subject = readSubject(here, first);
 	if ('title' in subject && isOneWord) {
 		const yes = await askYesOrNo(context, {
-			message: here.has_origin
+			message: here.on_github
 				? `No project is called ${first}. File an issue called “${first}” in ${here.name}?`
 				: `No project is called ${first}. Start a task called “${first}” in ${here.name}?`,
 			missing: `No project called ${first}. To file an issue called that: suede ${command} ${here.name} ${first}`
@@ -76,17 +76,23 @@ export async function readTarget(
 	return { project: here, subject, asked: false };
 }
 
-/** The project again, now with what GitHub says. Stops when GitHub cannot say. */
+/**
+ * The project again, now with what GitHub says: its open issues, or that it is not on GitHub. Stops
+ * when GitHub cannot say.
+ */
 export async function withGitHub(
 	context: Context,
-	name: string,
+	project: Project,
 	nothing: string
-): Promise<Project & { issues: NonNullable<Project['issues']> }> {
-	const overview = await readOverview(context, { project: name, askGitHub: true });
-	const project = requireProject(overview, name);
+): Promise<Project> {
+	if (!project.on_github) return project;
+	const overview = await readOverview(context, { project: project.name, askGitHub: true });
 	if (overview.github) throw new Error(`${overview.github}. ${nothing}`);
-	if (!project.issues) throw new Error(`${name}: ${project.problem}. ${nothing}`);
-	return { ...project, issues: project.issues };
+	const asked = requireProject(overview, project.name);
+	if (asked.on_github && !asked.issues) {
+		throw new Error(`${project.name}: ${asked.problem}. ${nothing}`);
+	}
+	return asked;
 }
 
 export async function askTitle(context: Context, missing: string): Promise<string> {
@@ -96,7 +102,8 @@ export async function askTitle(context: Context, missing: string): Promise<strin
 /** The menu of a project's open issues, with the way to a new one first. */
 export async function chooseIssue(
 	context: Context,
-	project: Project & { issues: NonNullable<Project['issues']> },
+	project: Project,
+	issues: NonNullable<Project['issues']>,
 	command: string
 ): Promise<Subject> {
 	const started = new Set(inProgress(project).map(({ issue }) => issue));
@@ -106,7 +113,7 @@ export async function chooseIssue(
 		missing,
 		options: [
 			{ value: undefined, label: 'New issue' },
-			...project.issues.map(({ number, title }) => ({
+			...issues.map(({ number, title }) => ({
 				value: number,
 				label: `#${number} ${title}`,
 				hint: started.has(number) ? 'in progress' : undefined

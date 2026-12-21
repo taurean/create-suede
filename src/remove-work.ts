@@ -117,7 +117,8 @@ async function chooseIssue(
 	overview: Overview,
 	project: Project
 ): Promise<number> {
-	const { name, issues } = await withGitHub(context, project.name, 'Nothing closed.');
+	const { name, issues } = await withGitHub(context, project, 'Nothing closed.');
+	if (!issues) throw new Error(`${name} has no GitHub remote, so it has no issues.`);
 	const here = project === projectHere(overview) ? taskHere(overview)?.issue : undefined;
 	if (issues.length === 0) throw new Error(`${name} has no open issues.`);
 	return choose(context, {

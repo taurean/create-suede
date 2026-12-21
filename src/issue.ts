@@ -23,7 +23,7 @@ export async function fileIssue(
 	project: Project,
 	title: string
 ): Promise<FiledIssue | undefined> {
-	if (!project.has_origin) {
+	if (!project.on_github) {
 		throw new Error(`${project.name} has no GitHub remote, so an issue cannot be filed for it.`);
 	}
 	const issue = await file(context, project, title).catch(async (error: Error) => {

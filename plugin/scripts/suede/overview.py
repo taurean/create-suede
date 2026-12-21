@@ -15,6 +15,7 @@ GITHUB_SECONDS = 3
 AT_ONCE = 32
 UNREACHABLE = re.compile(r"error connecting to|could not resolve host|dial tcp|no such host|network is unreachable|"
                          r"timeout|connection refused", re.IGNORECASE)
+NO_REMOTE = "no GitHub remote"
 NO_GITHUB_REMOTE = re.compile(r"no git remotes found|known GitHub host", re.IGNORECASE)
 SIGNED_OUT = re.compile(r"gh auth login")
 WRITERS = ("ADMIN", "MAINTAIN", "WRITE")
@@ -50,7 +51,7 @@ def ask_github(args: List[str], checkout: str, seconds: float) -> object:
     if proc.returncode == 0:
         return json.loads(proc.stdout)
     if NO_GITHUB_REMOTE.search(proc.stderr):
-        raise NoAccess("no GitHub remote")
+        raise NoAccess(NO_REMOTE)
     if SIGNED_OUT.search(proc.stderr):
         raise Unreachable("GitHub was not asked: `gh` is not signed in. Run `gh auth login`")
     if UNREACHABLE.search(proc.stderr):
@@ -185,8 +186,8 @@ def has_origin(checkout: str) -> bool:
     return os.path.isdir(checkout) and lib.git(["remote", "get-url", "origin"], checkout)[0] == 0
 
 
-def facts(name: str, checkout: str, on_github: bool, github: Answers) -> dict:
-    """What `suede list --json` says about one project."""
+def facts(name: str, checkout: str, has_remote: bool, github: Answers) -> dict:
+    """What `suede list --json` says about one project. Only GitHub's answer tells an `origin` on another host."""
     project = {"name": name, "checkout": checkout, "problem": None, "tasks": []}
     if not os.path.isdir(checkout):
         return dict(project, problem="its folder is gone: %s. If it moved, run `suede add` in its new place"
@@ -199,11 +200,12 @@ def facts(name: str, checkout: str, on_github: bool, github: Answers) -> dict:
     last = versions.newest(lib.git(["tag", "--list"], checkout)[1].splitlines())
     version = manifest.version or last
     settings = project_settings.of(name, checkout)
-    return dict(project, base=base, has_origin=on_github, version=version,
+    return dict(project, base=base, has_origin=has_remote,
+                on_github=has_remote and github.problem != NO_REMOTE, version=version,
                 versioning=versions.scheme(version, settings.get("versioning") or manifest.versioning),
                 last_release=last, unreleased=unreleased(checkout, base_ref, last),
                 on_tag=(settings.get("publish") or {}).get("how") == project_settings.ON_TAG,
-                problem=github.problem if on_github else "no GitHub remote",
+                problem=github.problem if has_remote else NO_REMOTE,
                 issues=github.issues, tasks=tasks_of(name, checkout, base, base_ref, github))
 
 

@@ -132,7 +132,7 @@ describe('starting work and moving to it', { tags: ['slow'] }, () => {
 
 			const refused = mac.suede(pantry, 'start', 'Share a list');
 			expect(refused.code).toBe(1);
-			expect(refused.said).toContain('issue not filed');
+			expect(refused.said).toContain('GitHub could not be reached. Nothing was made.');
 			expect(existsSync(inPantry('share-a-list'))).toBe(false);
 		} finally {
 			rmSync(join(mac.github, 'offline'));
@@ -166,6 +166,23 @@ describe('starting work and moving to it', { tags: ['slow'] }, () => {
 		);
 		expect(readFileSync(join(lantern, '.git', 'info', 'exclude'), 'utf8')).toMatch(
 			/^\.claude\/worktrees\/$/m
+		);
+	});
+
+	it('makes a worktree without an issue for a project that is on another host than GitHub', () => {
+		const wick = mac.project('wick');
+		const elsewhere = join(mac.root, 'origins', 'on-another-host');
+		git(mac.root, 'clone', '--quiet', '--bare', wick, elsewhere);
+		git(wick, 'remote', 'set-url', 'origin', elsewhere);
+
+		const titled = mac.suede(pantry, 'start', 'wick', 'Trim the wick');
+		expect(titled.said).toContain('wick has no GitHub remote, so there is no issue for it.');
+		expect([titled.code, titled.movedTo]).toEqual([
+			0,
+			join(wick, '.claude', 'worktrees', 'trim-the-wick')
+		]);
+		expect(mac.inTerminal(wick, 'enter,text:Longer tail,enter', 'start').movedTo).toBe(
+			join(wick, '.claude', 'worktrees', 'longer-tail')
 		);
 	});
 
