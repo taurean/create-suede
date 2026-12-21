@@ -100,7 +100,7 @@ class InstalledWorkflowTest(unittest.TestCase):
         project = os.path.join(temp.name, "project")
         git(temp.name, "init", "-q", project)
         with mock.patch.object(cli, "register_project"):
-            output_of(cli.cmd_init, types.SimpleNamespace(path=project, cloud=False))
+            output_of(cli.cmd_init, types.SimpleNamespace(path=project, cloud=False, keep_existing=False, hooks_only=False))
         with open(TEMPLATE) as template, open(os.path.join(project, ".github", "workflows", "suede-gate.yml")) as got:
             self.assertEqual(got.read(), template.read())
 
@@ -110,7 +110,7 @@ class InstalledWorkflowTest(unittest.TestCase):
         project = os.path.join(temp.name, "project")
         git(temp.name, "init", "-q", project)
         with mock.patch.object(cli, "register_project"):
-            output_of(cli.cmd_init, types.SimpleNamespace(path=project, cloud=True))
+            output_of(cli.cmd_init, types.SimpleNamespace(path=project, cloud=True, keep_existing=False, hooks_only=False))
         for path in (".github/workflows/suede-ci.yml", ".claude/settings.json"):
             self.assertTrue(os.path.isfile(os.path.join(project, path)), path)
 

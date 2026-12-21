@@ -15,7 +15,7 @@ import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
 from . import attestation, backup, checks, clock, finish, gate, home, installation, ledger, lib, lsp, night, overview, \
-    session, sim, terminal, turn, verify
+    projects, session, sim, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -2106,22 +2106,47 @@ def install_file(source: str, target: str, mode: int = 0o644, overwrite: bool = 
     print("wrote %s" % target)
 
 
+def pull_request_template(root: str) -> Optional[str]:
+    """The project's own, in any of the places and spellings that GitHub reads."""
+    for folder in (".github", "", "docs"):
+        path = os.path.join(root, folder)
+        for name in sorted(os.listdir(path)) if os.path.isdir(path) else []:
+            if os.path.splitext(name.lower())[0] == "pull_request_template":
+                return os.path.join(path, name)
+    return None
+
+
+def install_hooks(root: str, overwrite: bool) -> None:
+    code, elsewhere = lib.git(["config", "core.hooksPath"], root)
+    if code == 0 and not overwrite:
+        print("kept existing git hooks, which this project has in %s: Suede's own are not used" % elsewhere)
+        return
+    common = must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root)
+    for hook in ("pre-commit", "pre-push"):
+        install_file(os.path.join(SOURCE_ROOT, "templates", hook), os.path.join(common, "hooks", hook), mode=0o755,
+                     overwrite=overwrite)
+
+
 def cmd_init(args) -> None:
     root = lib.repo_root(os.path.realpath(os.path.expanduser(args.path)))
     if not root:
         fail("%s is not a git repository" % args.path)
-    templates = os.path.join(SOURCE_ROOT, "templates")
-    scripts = lib.SCRIPTS
+    if args.hooks_only:
+        install_hooks(root, overwrite=True)
+        register_project(lib.main_checkout(root))
+        return
+    templates, overwrite = os.path.join(SOURCE_ROOT, "templates"), not args.keep_existing
+    scripts, workflows = lib.SCRIPTS, os.path.join(root, ".github", "workflows")
     install_file(os.path.join(templates, "suede.json"), os.path.join(root, "suede.json"), overwrite=False)
-    install_file(os.path.join(templates, "ci.yml"), os.path.join(root, ".github", "workflows", "suede-ci.yml"))
-    install_file(os.path.join(templates, "suede-gate.yml"),
-                 os.path.join(root, ".github", "workflows", "suede-gate.yml"))
+    install_file(os.path.join(templates, "ci.yml"), os.path.join(workflows, "suede-ci.yml"), overwrite=overwrite)
+    install_file(os.path.join(templates, "suede-gate.yml"), os.path.join(workflows, "suede-gate.yml"),
+                 overwrite=overwrite)
+    own_template = None if overwrite else pull_request_template(root)
     install_file(os.path.join(templates, "pull_request_template.md"),
-                 os.path.join(root, ".github", "pull_request_template.md"))
-    install_file(os.path.join(scripts, "suede", "checks.py"), os.path.join(root, ".suede", "checks.py"))
-    common = must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root)
-    for hook in ("pre-commit", "pre-push"):
-        install_file(os.path.join(templates, hook), os.path.join(common, "hooks", hook), mode=0o755)
+                 own_template or os.path.join(root, ".github", "pull_request_template.md"), overwrite=overwrite)
+    install_file(os.path.join(scripts, "suede", "checks.py"), os.path.join(root, ".suede", "checks.py"),
+                 overwrite=overwrite)
+    install_hooks(root, overwrite)
     ignore = os.path.join(root, ".gitignore")
     lines = read_text(ignore).splitlines() if os.path.isfile(ignore) else []
     if ".claude/worktrees/" not in lines:
@@ -2199,7 +2224,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.set_defaults(handler=handler)
         return sub
 
-    for module in (finish, overview, terminal):
+    for module in (finish, overview, projects, terminal):
         module.register(add)
 
     dispatch = add("dispatch", cmd_dispatch, "start a worker session in its own worktree")
@@ -2347,6 +2372,10 @@ def build_parser() -> argparse.ArgumentParser:
     init = add("init", cmd_init, "add the Suede contract, CI, and git hooks to a project")
     init.add_argument("path", nargs="?", default=".")
     init.add_argument("--cloud", action="store_true", help="also vendor hooks for cloud sessions")
+    init.add_argument("--keep-existing", action="store_true",
+                      help="leave each git hook, workflow and pull request template that the project has")
+    init.add_argument("--hooks-only", action="store_true",
+                      help="only the git hooks, for a project that has the files, such as one from the template")
     return parser
 
 
