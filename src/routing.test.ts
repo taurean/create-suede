@@ -11,6 +11,8 @@ import {
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it } from 'vitest';
+import { COMMANDS, FROM_THE_PACKAGE } from './commands.ts';
+import { isPassedOn } from './help.ts';
 
 const SUEDE = join(import.meta.dirname, 'bin', 'suede.ts');
 const STAND_IN = `#!/bin/sh
@@ -20,7 +22,7 @@ echo "a complaint" >&2
 exit 7
 `;
 
-describe('suede, away from the commands create-suede has itself', () => {
+describe('which program runs a command', () => {
 	let scratch: string;
 	let root: string;
 	let project: string;
@@ -57,7 +59,7 @@ describe('suede, away from the commands create-suede has itself', () => {
 		writeFileSync(join(root, '.suede-root'), '');
 	}
 
-	it.each(['status', 'install', 'doctor', 'merge'])(
+	it.each(['status', 'install', 'doctor', 'automerge'])(
 		'hands `%s` to the locked copy with its input, output and exit code',
 		(command) => {
 			setUp();
@@ -71,8 +73,8 @@ describe('suede, away from the commands create-suede has itself', () => {
 
 	it("shows the locked copy's own help for its commands", () => {
 		setUp();
-		expect(suede('--root', root, 'merge', '--help').stdout).toContain(
-			'locked copy ran: merge --help'
+		expect(suede('--root', root, 'dispatch', '--help').stdout).toContain(
+			'locked copy ran: dispatch --help'
 		);
 	});
 
@@ -82,7 +84,7 @@ describe('suede, away from the commands create-suede has itself', () => {
 			const { stdout, stderr, status } = suede('--root', root, command);
 			expect(stdout).toBe('');
 			expect(stderr).toBe(
-				`suede: Suede is not set up in ${root}. Run \`suede --root ${root} setup\` to set it up.\n`
+				`Suede is not set up in ${root}. Run \`suede --root ${root} setup\` to set it up.\n`
 			);
 			expect(status).toBe(1);
 			expect(readdirSync(project)).toEqual(['package.json']);
@@ -118,12 +120,12 @@ describe('suede, away from the commands create-suede has itself', () => {
 		expect(readdirSync(root)).toEqual([]);
 	});
 
-	it('refuses --root for a command that works on a project', () => {
-		const { stderr, status } = suede('--root', root, 'release', '--tag');
-		expect(stderr).toBe(
-			'suede: --root does not apply to `suede release`, which works on a project.\n'
-		);
-		expect(status).toBe(1);
+	it('says to run `suede update` when the locked copy is from another version', () => {
+		setUp();
+		writeFileSync(join(root, 'usr/local/suede/SOURCE'), 'create-suede 0.0.1\n');
+		const { stdout, stderr, status } = suede('--root', root, 'list');
+		expect({ stdout, status }).toEqual({ stdout: '', status: 1 });
+		expect(stderr).toContain(`Run \`suede --root ${root} update\` first.`);
 	});
 
 	it('refuses --root without a folder', () => {
@@ -133,12 +135,62 @@ describe('suede, away from the commands create-suede has itself', () => {
 		expect(existsSync(join(project, 'usr'))).toBe(false);
 	});
 
-	it('keeps its own commands', () => {
-		const { stdout, status } = suede('--help');
-		for (const command of ['new', 'task', 'done', 'release', 'setup', 'update']) {
-			expect(stdout).toMatch(new RegExp(`^  ${command} `, 'm'));
+	it('lists everyday commands, and those for Claude on a second page', () => {
+		const everyday = suede('help').stdout;
+		for (const command of ['start', 'prune', 'publish', 'config', 'setup', 'doctor']) {
+			expect(everyday).toMatch(new RegExp(`^  ${command} `, 'm'));
 		}
-		expect(status).toBe(0);
-		expect(suede('task', 'not-a-branch').stdout).toContain('Use <type>/<slug>');
+		expect(everyday).not.toMatch(/dispatch/);
+		expect(suede('help', 'claude').stdout).toMatch(/^ {2}dispatch .*\n(.*\n)* {2}work /m);
+		expect(suede('start', '--help').stdout).toMatch(
+			/^suede start \[project\] \[issue or title\]\n(.*\n)+Everything in brackets is optional/
+		);
+	});
+
+	it("names each of the locked copy's commands on one of its pages", () => {
+		const program = join(import.meta.dirname, '..', 'bin', 'suede');
+		const usage = spawnSync('python3', [program, '--help'], { encoding: 'utf8' }).stdout;
+		const commands = /\{([a-z,-]+)\}/.exec(usage)?.[1]?.split(',') ?? [];
+		expect(commands).toContain('dispatch');
+		const named = (name: string) =>
+			name === 'ls' ||
+			isPassedOn(name) ||
+			Object.hasOwn({ ...COMMANDS, ...FROM_THE_PACKAGE }, name);
+		// `lock` is a step of `setup` and `update`.
+		expect(commands.filter((name) => !named(name))).toEqual(['lock']);
+	});
+
+	it('suggests the closest command, and says what replaced one that is gone', () => {
+		const said = (...args: string[]) => {
+			const { stderr, status } = suede(...args);
+			expect(status).toBe(1);
+			return stderr.trim();
+		};
+		expect(said('strat')).toBe(
+			'unknown command "strat" for suede\n\nDid you mean this?\n  suede start'
+		);
+		expect(said('dispach')).toContain('  suede dispatch');
+		expect(said('frobnicate')).toBe(
+			'unknown command "frobnicate" for suede\n\nRun suede help to list the commands.'
+		);
+		expect(said('task', 'feat/search')).toContain('suede start');
+		expect(said('done')).toContain('suede prune');
+		expect(said('start', '--dry-run')).toBe('suede start has no --dry-run flag');
+		expect(said('start', '--foo')).toBe('unknown flag: --foo');
+	});
+
+	it('refuses what is for the person in a Claude session, even with every argument', () => {
+		const refused = Object.keys(COMMANDS).filter((name) => COMMANDS[name]?.personOnly);
+		expect(refused.sort()).toEqual(
+			'add clone config delegate go publish release remove start'.split(' ')
+		);
+		for (const [name = '', ...args] of [
+			['start', 'pantry', '12'],
+			['publish', 'pantry']
+		]) {
+			const { stdout, stderr, status } = suedeWith({ CLAUDECODE: '1' }, name, ...args);
+			expect({ stdout, status }).toEqual({ stdout: '', status: 1 });
+			expect(stderr).toContain(`suede ${name} is for the person only.`);
+		}
 	});
 });

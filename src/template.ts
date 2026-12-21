@@ -1,6 +1,6 @@
-import { readdir } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
 import { join, relative } from 'node:path';
-import { downloadTemplate as gigetDownload } from 'giget';
 import {
 	chronverTags,
 	daysBetween,
@@ -11,15 +11,11 @@ import {
 import { run } from './exec.ts';
 
 export const TEMPLATE_REPO = 'taurean/suede';
+export const TEMPLATE_ADDRESS = `https://github.com/${TEMPLATE_REPO}.git`;
 
 /** Every chronver tag on suede, oldest first, read with `git ls-remote` (no clone). */
-export async function fetchTemplateTags(): Promise<ChronverTag[]> {
-	const output = await run('git', [
-		'ls-remote',
-		'--tags',
-		`https://github.com/${TEMPLATE_REPO}.git`
-	]);
-	return chronverTags(output);
+export async function fetchTemplateTags(address = TEMPLATE_ADDRESS): Promise<ChronverTag[]> {
+	return chronverTags(await run('git', ['ls-remote', '--tags', address]));
 }
 
 export function latestTemplateTag(tags: ChronverTag[]): ChronverTag {
@@ -49,20 +45,35 @@ export function measureDrift(from: string, tags: ChronverTag[]): Drift {
 	};
 }
 
-export async function resolveLatestTag(): Promise<{ tag: string; commit: string }> {
-	return latestTemplateTag(await fetchTemplateTags());
+export async function resolveLatestTag(address: string): Promise<{ tag: string; commit: string }> {
+	return latestTemplateTag(await fetchTemplateTags(address));
 }
 
-/** Extracts the tag's tarball: tracked files only, no .git history. */
-export async function downloadTemplate(tag: string, destination: string): Promise<void> {
-	await gigetDownload(`gh:${TEMPLATE_REPO}#${tag}`, { dir: destination });
+/** Puts the tag's tracked files in a new folder, without the template's history. */
+export async function downloadTemplate(
+	address: string,
+	tag: string,
+	destination: string
+): Promise<void> {
+	const scratch = await mkdtemp(join(tmpdir(), 'suede-template-'));
+	try {
+		const [repository, archive] = [join(scratch, 'template.git'), join(scratch, 'template.tar')];
+		const shallow = ['--quiet', '--bare', '--depth', '1', '--branch', tag];
+		await run('git', ['clone', ...shallow, address, repository]);
+		await run('git', ['archive', '--output', archive, tag], repository);
+		await mkdir(destination, { recursive: true });
+		await run('tar', ['-xf', archive, '-C', destination]);
+	} finally {
+		await rm(scratch, { recursive: true });
+	}
 }
 
-/** Every file under `root`, as sorted POSIX paths relative to it. */
+/** Every file under `root` outside of `.git`, as sorted POSIX paths relative to it. */
 export async function listFiles(root: string): Promise<string[]> {
 	const entries = await readdir(root, { recursive: true, withFileTypes: true });
 	return entries
 		.filter((entry) => entry.isFile() || entry.isSymbolicLink())
 		.map((entry) => relative(root, join(entry.parentPath, entry.name)).split('\\').join('/'))
+		.filter((path) => !path.startsWith('.git/'))
 		.sort();
 }

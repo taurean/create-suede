@@ -1,84 +1,80 @@
 #!/usr/bin/env node
-import { parse } from '@bomb.sh/args';
-import * as prompts from '@clack/prompts';
-import { DONE_USAGE, runDone } from '../done.ts';
-import { NEW_USAGE, runNew } from '../new.ts';
-import { RELEASE_USAGE, runRelease, runReleaseTag } from '../release.ts';
-import { runSuede, takeRoot, type CommandLine } from '../routing.ts';
-import { runTask, TASK_USAGE } from '../task.ts';
+import { readArguments } from '../args.ts';
+import { Cancelled } from '../ask.ts';
+import { COMMANDS, FROM_THE_PACKAGE, type Command } from '../commands.ts';
+import { Exit, type Context } from '../context.ts';
+import { commandHelp, everydayHelp, helpFor, isPassedOn, unknownCommand } from '../help.ts';
+import { isSetUp, requireCurrent, runLocked } from '../locked-copy.ts';
+import { runFromPackage, takeRoot } from '../routing.ts';
+import { enterRoot } from '../scratch-root.ts';
+import { runToday } from '../today.ts';
 import { newerVersionNotice, runVersion } from '../version.ts';
+import { readContext } from './read-context.ts';
 
-const USAGE = `Usage: suede <command>
+const EVERY_FLAG = new Set(Object.values(COMMANDS).flatMap(({ flags = {} }) => Object.keys(flags)));
 
-Commands:
-  new [name]              ${NEW_USAGE}
-  task <type>/<slug>      ${TASK_USAGE}
-  done                    ${DONE_USAGE}
-  release [level] [--tag] ${RELEASE_USAGE}
-  setup                   Sets Suede up on this Mac, with ~/Developer/@home and, if you like, a private backup of it.
-  update                  Brings that to this package's version, and backs up what changed in @home.
-  <anything else>         Runs Suede's own command of that name, such as status or doctor.
-
-Options:
-  --root <dir>    Goes first: act as if <dir> were the disk, to try Suede without touching this machine
-  -h, --help      Show this message
-  -v, --version   Show this CLI's version, the latest create-suede and suede, and drift`;
-
-type Handler = (rest: string[], tag: boolean) => Promise<void>;
-
-const COMMANDS: Record<string, Handler> = {
-	new: (rest) => runNew(rest[0]),
-	task: (rest) => runTask(rest[0]),
-	done: () => runDone(),
-	release: (rest, tag) => (tag ? runReleaseTag() : runRelease(rest[0]))
-};
-
-function fail(error: unknown): never {
-	prompts.log.error(error instanceof Error ? error.message : String(error));
-	process.exit(1);
-}
-
-function runOwn({ root, args: argv }: CommandLine): void {
-	const args = parse(argv, {
-		boolean: ['help', 'tag', 'version'],
-		alias: { h: 'help', v: 'version' }
-	});
-	const [command, ...rest] = args._.map(String);
-	const handler = command === undefined ? undefined : COMMANDS[command];
-	if (args.help) {
-		console.log(USAGE);
-	} else if (args.version) {
-		runVersion().catch(fail);
-	} else if (command === undefined) {
-		console.log(USAGE);
-	} else if (!handler) {
-		console.error(`Unknown command: ${command}\n\n${USAGE}`);
-		process.exit(1);
-	} else if (root !== undefined) {
-		throw new Error(`--root does not apply to \`suede ${command}\`, which works on a project.`);
-	} else {
-		handler(rest, Boolean(args.tag)).catch(fail);
+async function runOwn(context: Context, name: string, command: Command, argv: string[]) {
+	const { words, flags } = readArguments(
+		name,
+		argv,
+		Object.fromEntries(Object.entries(command.flags ?? {}).map(([flag, { kind }]) => [flag, kind])),
+		EVERY_FLAG,
+		command.words
+	);
+	if (flags.help) {
+		console.log(commandHelp(name, command));
+		return;
 	}
+	if (command.personOnly && context.inClaudeSession) {
+		throw new Error(`suede ${name} is for the person only. ${command.personOnly}`);
+	}
+	// `new` also works for someone who has not set Suede up.
+	if (name !== 'new' || isSetUp(context)) requireCurrent(context);
+	await command.run(context, words, flags);
 }
 
-function main(argv: string[]): void {
+async function main(argv: string[]): Promise<void> {
 	const line = takeRoot(argv);
-	const [first] = line.args;
-	if (first === undefined || first.startsWith('-') || Object.hasOwn(COMMANDS, first)) {
-		runOwn(line);
+	const [first, ...rest] = line.args;
+	if (first !== undefined && (Object.hasOwn(FROM_THE_PACKAGE, first) || first === 'lock')) {
+		// It enters the root itself, once it has seen that the folder may be used as one.
+		process.exitCode = runFromPackage(line);
+		if (first !== 'update' || process.exitCode !== 0) return;
+		const notice = await newerVersionNotice();
+		if (notice !== undefined) console.log(notice);
+		return;
+	}
+	if (line.root !== undefined) enterRoot(line.root, process.env);
+	const context = readContext(line.root);
+	if (first === undefined) {
+		requireCurrent(context);
+		await runToday(context);
+	} else if (first === '--version' || first === '-v') {
+		await runVersion();
+	} else if (first === '--help' || first === '-h') {
+		console.log(everydayHelp());
+	} else if (first.startsWith('-')) {
+		throw new Error(`unknown flag: ${first}`);
+	} else if (first === 'help') {
+		console.log(helpFor(readArguments('help', rest, {}, EVERY_FLAG, 1).words[0]));
 	} else {
-		process.exitCode = runSuede(line);
-		if (first === 'update' && process.exitCode === 0) {
-			newerVersionNotice().then((notice) => {
-				if (notice !== undefined) console.log(notice);
-			}, fail);
-		}
+		const name = first === 'ls' ? 'list' : first;
+		const command = Object.hasOwn(COMMANDS, name) ? COMMANDS[name] : undefined;
+		if (command) await runOwn(context, name, command, rest);
+		else if (isPassedOn(name)) process.exitCode = runLocked(context, line.args);
+		else throw new Error(unknownCommand(name));
 	}
 }
 
 try {
-	main(process.argv.slice(2));
+	await main(process.argv.slice(2));
 } catch (error) {
-	console.error(`suede: ${(error as Error).message}`);
-	process.exitCode = 1;
+	if (error instanceof Exit) {
+		process.exitCode = error.code;
+	} else {
+		const { message } = error as Error;
+		if (error instanceof Cancelled) console.log(message);
+		else console.error(message);
+		process.exitCode = 1;
+	}
 }
