@@ -6,7 +6,7 @@ import types
 import unittest
 from unittest import mock
 
-from suede import cli, lib
+from suede import cli, installation, lib
 from tests.test_increments import ScratchRepo, git, output_of
 
 
@@ -58,17 +58,31 @@ class RegistryTest(unittest.TestCase):
 
 
 class LocationTest(unittest.TestCase):
-    def test_the_locked_copy_keeps_the_registry_in_the_checkout_it_was_locked_from(self):
-        with tempfile.TemporaryDirectory() as base:
-            lock, checkout = os.path.join(base, "lock"), os.path.join(base, "home")
-            os.makedirs(lock)
-            with open(os.path.join(lock, "SOURCE"), "w") as handle:
-                handle.write("%s at abc123 Some commit\n" % checkout)
-            with mock.patch.dict(os.environ), mock.patch.object(cli, "SOURCE_ROOT", lock), \
-                    mock.patch.object(cli, "LOCK_ROOT", lock), \
-                    mock.patch.object(cli, "LOCK_SOURCE", os.path.join(lock, "SOURCE")):
-                os.environ.pop("SUEDE_PROJECTS", None)
-                self.assertEqual(cli.projects_file(), os.path.join(checkout, "projects.json"))
+    def setUp(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        self.base = os.path.realpath(temp.name)
+        self.at_home = os.path.join(self.base, "home", "Developer", "@home")
+        for patch in (mock.patch.dict(os.environ), mock.patch.object(cli, "SOURCE_ROOT", "/lock"),
+                      mock.patch.object(installation, "LOCK_ROOT", "/lock"), mock.patch.object(lib, "AT_HOME", self.at_home),
+                      mock.patch.object(lib, "STATE_DIR", os.path.join(self.base, "state"))):
+            patch.start()
+            self.addCleanup(patch.stop)
+        os.environ.pop("SUEDE_PROJECTS", None)
+
+    def test_the_locked_copy_registers_the_first_project_in_home_which_is_a_plain_folder(self):
+        os.makedirs(self.at_home)
+        self.assertIn("no projects are registered", refused(cli.project_repo, "kettle"))
+        kettle = make_repo(os.path.join(self.base, "kettle"), "kettle")
+        with mock.patch("sys.stdout"), mock.patch.object(cli, "SOURCE_ROOT", lib.SOURCE_ROOT), \
+                mock.patch.object(installation, "LOCK_ROOT", lib.SOURCE_ROOT):
+            cli.cmd_init(argparse.Namespace(path=kettle, cloud=False))
+        with open(os.path.join(self.at_home, "projects.json")) as handle:
+            self.assertEqual(json.load(handle), {"kettle": kettle})
+        self.assertEqual(cli.project_repo("kettle"), kettle)
+
+    def test_the_locked_copy_without_a_home_says_to_run_setup(self):
+        self.assertIn("%s is missing. Ask the person to run `suede setup`" % self.at_home, refused(cli.projects_file))
 
     def test_a_checkouts_own_bin_suede_uses_that_checkout(self):
         with mock.patch.dict(os.environ), mock.patch.object(cli, "SOURCE_ROOT", "/some/checkout"):

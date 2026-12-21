@@ -12,6 +12,7 @@ import tempfile
 from typing import List, Optional
 
 from . import attestation, cli, lib, night
+from .secret_files import secret_in
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 ELEVATION = {"sudo", "doas", "su"}
@@ -78,23 +79,6 @@ GH_BLOCKED = {
 }
 GH_API_WRITE_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
 
-SAFE_ENV_SUFFIXES = {"example", "sample", "template", "dist", "defaults", "schema"}
-ENV_FILE = re.compile(r"(?<![\w.-])\.env((?:\.[\w-]+)*)(?![\w-])")
-VARS_FILE = re.compile(r"(?<![\w.-])(?:\.[\w-]+)+\.vars((?:\.[\w-]+)*)(?![\w-])")
-SECRET_PATTERNS = [
-    (re.compile(r"(?<![\w.-])\.envrc\b"), ".envrc"),
-    (re.compile(r"(?<![\w-])id_(?:rsa|dsa|ecdsa|ed25519)\b"), "an SSH private key"),
-    (re.compile(r"(?<![\w.-])\.ssh\b"), "~/.ssh"),
-    (re.compile(r"(?<![\w.-])\.gnupg\b"), "~/.gnupg"),
-    (re.compile(r"\.aws/(?:credentials|sso)\b"), "AWS credentials"),
-    (re.compile(r"(?<![\w.-])\.(?:netrc|pypirc|git-credentials)\b"), "a credentials file"),
-    (re.compile(r"\.config/gh/hosts\.yml"), "the GitHub CLI token file"),
-    (re.compile(r"\.docker/config\.json"), "Docker credentials"),
-    (re.compile(r"\.kube/config\b"), "the kubeconfig"),
-    (re.compile(r"(?:~|\$HOME|\$\{HOME\}|/Users/[\w.-]+|/home/[\w.-]+)/\.npmrc\b"), "the user-level .npmrc"),
-    (re.compile(r"(?i)(?:private|secret|id_)[\w.-]*\.(?:pem|key)\b"), "a private key"),
-    (re.compile(r"\.(?:p12|pfx)\b"), "a key store"),
-]
 KEYCHAIN_SUBCOMMANDS = {"find-generic-password", "find-internet-password", "dump-keychain", "export"}
 
 ORCHESTRATOR_ONLY = {"dispatch", "merge", "automerge", "work", "drift", "night"}
@@ -112,13 +96,15 @@ RECORDING_PREFIXES = (lib.WORKTREE_PREFIXES["review"], lib.WORKTREE_PREFIXES["te
 REPO_OPTIONS = {"--repo", "--rep", "--re"}
 
 PROTECTED_WRITE_PATHS = [
-    "/usr/local/suede",
-    "/Library/Application Support/ClaudeCode",
+    lib.ROOT + lib.LOCKED_COPY,
+    lib.ROOT + "/Library/Application Support/ClaudeCode",
     os.path.join(lib.HOME, ".claude", "settings.json"),
     os.path.join(lib.HOME, ".claude", "settings.local.json"),
     os.path.join(lib.HOME, ".claude", "plugins"),
     os.path.join(lib.HOME, ".suede"),
 ]
+# `suede update` copies the root-owned guard from here.
+PACKAGE_FOLDER = "/node_modules/create-suede/"
 TEMP_ROOTS = [tempfile.gettempdir(), "/tmp", "/var/folders"]
 # Every sandboxed session's $TMPDIR. Claude Code keeps a session's own files, its scratchpad among them, in
 # `<transcript folder>/<session id>/` under it.
@@ -133,18 +119,6 @@ RAW_FALLBACK = [
     (re.compile(r"\b(sudo|doas)\s"), "privilege elevation"),
     (re.compile(r"\b(npm|pnpm|yarn|bun|cargo)\s+publish\b"), "a package publish"),
 ]
-
-
-def secret_in(text: str) -> Optional[str]:
-    for file_pattern, kind in ((ENV_FILE, ".env"), (VARS_FILE, ".vars")):
-        for match in file_pattern.finditer(text):
-            suffix = match.group(1).rsplit(".", 1)[-1]
-            if suffix not in SAFE_ENV_SUFFIXES:
-                return "%s files hold secrets" % kind
-    for pattern, label in SECRET_PATTERNS:
-        if pattern.search(text):
-            return "%s holds credentials" % label
-    return None
 
 
 def under(path: str, root: str) -> bool:
@@ -375,7 +349,7 @@ def suede_subcommand(name: str, args: List[str]) -> Optional[str]:
         args = args[scripts[0] + 1:]
     elif name not in SUEDE_PROGRAMS:
         return None
-    words = non_flags(args)
+    words = non_flags(args[2:] if args[:1] == ["--root"] else args)
     return words[0] if words else None
 
 
@@ -564,7 +538,10 @@ def check_file_tool(tool: str, path: str) -> Optional[str]:
     resolved = os.path.realpath(os.path.expanduser(path))
     for protected in PROTECTED_WRITE_PATHS:
         if under(resolved, protected):
-            return "`%s` is part of the Suede safety floor; changes go through a reviewed PR and `suede lock`" % path
+            return "`%s` is part of the Suede safety floor; changes go through a reviewed PR and `suede update`" % path
+    # macOS opens a file by its name in any case, and a link may lead into the package or out of it.
+    if any(PACKAGE_FOLDER in place.lower() + "/" for place in (resolved, os.path.abspath(os.path.expanduser(path)))):
+        return "`%s` is in the installed npm package that `suede update` takes the guard from" % path
     if "/.git/" in resolved + "/" and "/.git/worktrees/" not in resolved:
         return "editing inside .git is not allowed"
     return None

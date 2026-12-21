@@ -8,10 +8,10 @@ const ENV_PATHSPECS = ['.env', '.env.*', '.dev.vars'];
 
 /**
  * The checkout's root-level env files that git ignores and doesn't track, by name.
- * Anything else would show up as untracked wherever it's copied or linked, and
- * could be committed.
+ * Anything else would show up as untracked wherever it's linked, and could be
+ * committed.
  */
-export async function listEnvFiles(checkoutPath: string): Promise<string[]> {
+async function listEnvFiles(checkoutPath: string): Promise<string[]> {
 	const output = await run(
 		'git',
 		['ls-files', '-z', '--others', '--ignored', '--exclude-standard', '--', ...ENV_PATHSPECS],

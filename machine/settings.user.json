@@ -27,7 +27,7 @@
   "autoMode": {
     "environment": [
       "$defaults",
-      "Source control: github.com/taurean and every repository under it belong to the user.",
+      "Source control: the GitHub account that `gh` is signed in to, and every repository under it, belong to the user.",
       "Suede: /usr/local/suede/bin/suede is the user's own trusted workflow CLI. It pushes task branches, opens pull requests, and merges only after its own CI and review checks pass.",
       "Work happens in per-task git worktrees under each repository's .claude/worktrees directory."
     ],

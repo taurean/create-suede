@@ -42,6 +42,12 @@ export function upgradeCommand(binaryPath: string): string {
 	return `npm install -g ${PACKAGE_NAME}@latest`;
 }
 
+function runningScript(): string {
+	const script = process.argv[1];
+	if (!script) throw new Error("process.argv[1] is empty, so the CLI can't locate its install.");
+	return realpathSync(script);
+}
+
 async function fetchNpmLatest(): Promise<string> {
 	const response = await fetch(REGISTRY_URL, { signal: AbortSignal.timeout(REGISTRY_TIMEOUT_MS) });
 	if (!response.ok) throw new Error(`HTTP ${response.status}`);
@@ -73,7 +79,7 @@ function driftNote(drift: Lookup<Drift>): string {
 	if (!drift.ok) return paint('yellow', `drift unavailable: ${drift.reason}`);
 	const { releases, days } = drift.value;
 	if (releases === 0) return paint('dim', 'the latest suede');
-	return `${paint('yellow', `${plural(releases, 'release')} and ${plural(days, 'day')} behind`)}  ${paint('dim', 'suede update brings it in')}`;
+	return paint('yellow', `${plural(releases, 'release')} and ${plural(days, 'day')} behind`);
 }
 
 export function formatVersionReport(report: VersionReport): string {
@@ -112,6 +118,26 @@ function derive<T, U>(result: Lookup<T>, read: (value: T) => U): Lookup<U> {
 	}
 }
 
+/**
+ * What to say after `suede update` when npm has a newer version than the one that just ran.
+ * Nothing when npm cannot be reached: the update itself did not need it.
+ */
+export function updateNotice(
+	installed: string,
+	npmLatest: Lookup<string>,
+	command: string
+): string | undefined {
+	if (!npmLatest.ok) return undefined;
+	const order = compareSemver(installed, npmLatest.value);
+	if (order === undefined || order >= 0) return undefined;
+	return `${PACKAGE_NAME} ${npmLatest.value} is out, and this was ${installed}. Run \`${command}\`, then \`suede update\` again.`;
+}
+
+export async function newerVersionNotice(): Promise<string | undefined> {
+	const npmLatest = await lookup('registry.npmjs.org', fetchNpmLatest);
+	return updateNotice(installedVersion(), npmLatest, upgradeCommand(runningScript()));
+}
+
 /** Prints the version report. Unreachable lookups are reported, never fatal. */
 export async function runVersion(): Promise<void> {
 	const [npmLatest, tags] = await Promise.all([
@@ -125,15 +151,13 @@ export async function runVersion(): Promise<void> {
 		from === undefined
 			? undefined
 			: { from, drift: derive(tags, (value) => measureDrift(from, value)) };
-	const script = process.argv[1];
-	if (!script) throw new Error("process.argv[1] is empty, so the CLI can't locate its install.");
 	console.log(
 		formatVersionReport({
 			installed: installedVersion(),
 			npmLatest,
 			suedeLatest,
 			project,
-			upgradeCommand: upgradeCommand(realpathSync(script))
+			upgradeCommand: upgradeCommand(runningScript())
 		})
 	);
 }

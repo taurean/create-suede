@@ -261,7 +261,7 @@ if __name__ == "__main__":
         sys.exit(list_tests(os.path.abspath(args.list)))
     if args.changed:
         sys.exit(run_tests(args.changed))
-    sys.dont_write_bytecode = True  # `suede install` refuses a checkout with __pycache__ under plugin/
+    sys.dont_write_bytecode = True
     sys.path.append(os.path.join(ROOT, "plugin", "scripts"))
     from suede import turn
     with turn.taken(turn.WAIT_SECONDS):

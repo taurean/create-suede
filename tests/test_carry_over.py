@@ -9,10 +9,13 @@ from tests import copies
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SCRIPT = os.path.join(".suede", "carry-over.py")
+CARRIED_FROM = os.path.join(".suede", "carried-from")
 NAMES = "harbour-log=field-notes\nharbour=meadow\n"
 HOME = {
-    "bin/suede": "#!/bin/sh\n",
+    "templates/pre-push": "#!/bin/sh\n",
     "plugin/scripts/cli.py": "# used by harbour-log\n",
+    "plugin/scripts/suede/guard.py": "# the harbour guard\n",
+    "tests/test_update.py": "# updates from a checkout\n",
     "policy/tiers.md": "Ask the harbour master.\n",
     "machine/user-claude.md": "I will not remember it.\n",
     "IMPOSSIBLE.md": "Nothing yet.\n",
@@ -43,6 +46,10 @@ def merge(home):
     git(home, "update-ref", "refs/remotes/origin/main", "HEAD")
 
 
+def head(root):
+    return subprocess.check_output(["git", "rev-parse", "HEAD"], cwd=root, universal_newlines=True).strip()
+
+
 def build(base):
     """A suede-home checkout, and a project that has just carried it over."""
     home, project = os.path.join(base, "home"), os.path.join(base, "project")
@@ -50,11 +57,14 @@ def build(base):
         git(base, "init", "--quiet", "--initial-branch=main", root)
     for path, text in HOME.items():
         write(home, path, text)
-    os.chmod(os.path.join(home, "bin", "suede"), 0o755)
+    os.chmod(os.path.join(home, "templates", "pre-push"), 0o755)
     merge(home)
     write(base, "names.txt", NAMES)
     write(project, "machine/user-claude.md", "State the position.\n")
-    os.mkdir(os.path.join(project, ".suede"))
+    write(project, "plugin/scripts/suede/guard.py", "# the guard of the package\n")
+    write(project, "plugin/scripts/suede/installation.py", "# only here\n")
+    write(project, "templates/at-home/suede.md", "neutral orchestrator rules\n")
+    write(project, CARRIED_FROM, head(home) + "\n")
     shutil.copy(os.path.join(ROOT, SCRIPT), os.path.join(project, SCRIPT))
     carry_over(base)
     commit(project)
@@ -98,10 +108,12 @@ class CarryOverTest(unittest.TestCase):
 
     def test_the_copy_holds_suedes_own_files_with_names_replaced_in_order(self):
         self.assertEqual(self.files_here(), [
-            SCRIPT, "IMPOSSIBLE.md", "bin/suede", "machine/user-claude.md", "plugin/scripts/cli.py", "policy/tiers.md"])
+            CARRIED_FROM, SCRIPT, "IMPOSSIBLE.md", "machine/user-claude.md", "plugin/scripts/cli.py",
+            "plugin/scripts/suede/guard.py", "plugin/scripts/suede/installation.py", "policy/tiers.md", "templates/at-home/suede.md",
+            "templates/pre-push"])
         self.assertEqual(self.here("plugin/scripts/cli.py"), "# used by field-notes\n")
         self.assertEqual(self.here("policy/tiers.md"), "Ask the meadow master.\n")
-        self.assertTrue(os.access(os.path.join(self.project, "bin", "suede"), os.X_OK))
+        self.assertTrue(os.access(os.path.join(self.project, "templates", "pre-push"), os.X_OK))
         self.assert_check()
 
     def test_the_owners_personal_text_is_neither_copied_nor_reported(self):
@@ -116,6 +128,14 @@ class CarryOverTest(unittest.TestCase):
         self.assertEqual(self.here("policy/tiers.md"), "Ask the meadow master twice.\n")
         self.assert_check()
 
+    def test_the_instructions_are_named_when_the_file_they_were_made_from_changes(self):
+        write(self.home, "CLAUDE.md", "better orchestrator rules\n")
+        merge(self.home)
+        self.assert_check("by hand  templates/at-home/suede.md")
+        carry_over(self.base)
+        self.assertEqual(self.here("templates/at-home/suede.md"), "neutral orchestrator rules\n")
+        self.assert_check()
+
     def test_a_file_added_or_deleted_in_suede_home_is_named_until_it_is_carried_over(self):
         write(self.home, "templates/harbour.md", "new\n")
         os.remove(os.path.join(self.home, "IMPOSSIBLE.md"))
@@ -125,9 +145,23 @@ class CarryOverTest(unittest.TestCase):
         self.assertNotIn("IMPOSSIBLE.md", self.files_here())
         self.assertEqual(self.here("templates/meadow.md"), "new\n")
 
+    def test_a_file_changed_here_is_never_overwritten_and_its_fix_is_named_until_the_carry_over(self):
+        write(self.home, "plugin/scripts/suede/guard.py", "# the harbour guard, fixed\n")
+        os.remove(os.path.join(self.home, "tests", "test_update.py"))
+        write(self.home, "policy/tiers.md", "Ask the harbour master twice.\n")
+        merge(self.home)
+        by_hand = ["by hand  plugin/scripts/suede/guard.py", "by hand  tests/test_update.py"]
+        self.assert_check("differs  policy/tiers.md", *by_hand)
+        proc = carry_over(self.base)
+        self.assertEqual((proc.returncode, proc.stdout.splitlines()[:-1]), (1, ["copied   policy/tiers.md"] + by_hand))
+        self.assertEqual(self.here("plugin/scripts/suede/guard.py"), "# the guard of the package\n")
+        self.assertEqual(self.here("plugin/scripts/suede/installation.py"), "# only here\n")
+        self.assertEqual(self.here(CARRIED_FROM), head(self.home) + "\n")
+        self.assert_check()
+
     def test_a_script_that_lost_its_executable_bit_is_named(self):
-        os.chmod(os.path.join(self.project, "bin", "suede"), 0o644)
-        self.assert_check("differs  bin/suede")
+        os.chmod(os.path.join(self.project, "templates", "pre-push"), 0o644)
+        self.assert_check("differs  templates/pre-push")
 
     def test_an_extra_file_git_does_not_track_is_named_and_kept(self):
         write(self.project, "tests/test_draft.py", "unsaved work\n")

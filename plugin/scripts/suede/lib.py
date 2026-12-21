@@ -10,14 +10,110 @@ import sys
 import time
 from typing import List, Optional, Tuple
 
-HOME = os.path.expanduser("~")
-STATE_DIR = os.environ.get("SUEDE_STATE_DIR") or os.path.join(HOME, ".suede")
+LOCKED_COPY = "/usr/local/suede"
+SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+SOURCE_ROOT = os.path.dirname(SCRIPTS)
+if os.path.basename(SOURCE_ROOT) == "plugin":
+    SOURCE_ROOT = os.path.dirname(SOURCE_ROOT)
+IS_LOCKED_COPY = SOURCE_ROOT.endswith(LOCKED_COPY)
 CONTRACT_FILE = "suede.json"
 DEFAULT_PROTECTED = ["main", "master"]
 OUTPUT_TAIL_LINES = 40
 OUTPUT_TAIL_CHARS = 4000
 TIMED_OUT = 124
+ROOT_MARKER = ".suede-root"
+OTHER_HOMES = ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+GITHUB_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 REMOTE_REPOSITORY = re.compile(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).*?([^/:]+?)(?:\.git)?/?")
+
+
+def set_root(root: str) -> None:
+    """Makes `root` stand in for the disk: "" for the machine itself. The other modules read these paths when they are
+    imported."""
+    global ROOT, HOME, STATE_DIR, AT_HOME
+    ROOT = root
+    HOME = root + "/home" if root else os.path.expanduser("~")
+    AT_HOME = os.path.join(HOME, "Developer", "@home")
+    STATE_DIR = os.environ.get("SUEDE_STATE_DIR") or os.path.join(HOME, ".suede")
+
+
+# A locked copy knows its root from where it lies, so nothing in the environment can point the guard elsewhere.
+set_root(SOURCE_ROOT[:-len(LOCKED_COPY)] if IS_LOCKED_COPY else "")
+
+
+def scratch_root(path: str) -> str:
+    """The folder that `--root` names, made when it is new. One that holds files Suede did not put there is refused."""
+    root = os.path.realpath(path)
+    marker = os.path.join(root, ROOT_MARKER)
+    if not path or (os.path.exists(root) and os.path.samefile(root, "/")):
+        sys.exit("suede: --root needs a folder that stands in for the disk, not %s" % (path or "an empty name"))
+    if os.path.exists(root) and not os.path.isfile(marker) and (not os.path.isdir(root) or os.listdir(root)):
+        sys.exit("suede: --root %s is not empty and Suede did not make it. Nothing was changed. Name a new or an empty "
+                 "folder." % path)
+    os.makedirs(os.path.join(root, "home"), exist_ok=True)
+    with open(marker, "a"):
+        pass
+    return root
+
+
+def enter_root(args: List[str]) -> List[str]:
+    """Takes a leading `--root <dir>` off `args` and acts in it, as do `claude`, `gh` and every other program that is
+    started from here. Call it before importing the other modules."""
+    if args[:1] == ["--root"]:
+        if IS_LOCKED_COPY:
+            sys.exit("suede: the copy in %s acts only where it lies; give --root to the npm package's `suede`"
+                     % SOURCE_ROOT)
+        set_root(scratch_root("".join(args[1:2])))
+        args = args[2:]
+    if ROOT:
+        os.environ["HOME"] = HOME
+        for name in OTHER_HOMES + GITHUB_TOKENS:
+            os.environ.pop(name, None)
+    return args
+
+
+def shown(path: str) -> str:
+    """`path` as a person would type it."""
+    return "~" + path[len(HOME):] if not ROOT and path.startswith(HOME + os.sep) else path
+
+
+def read_if_there(path: str) -> Optional[str]:
+    """The text of a person's file, exactly as it is, or None when there is no such file. One that cannot be read is
+    not an empty one, so it stops the command."""
+    try:
+        with open(path, encoding="utf-8", errors="surrogateescape", newline="") as handle:
+            return handle.read()
+    except FileNotFoundError:
+        return None
+    except OSError as error:
+        sys.exit("suede: cannot read %s (%s). Fix that, then run this again." % (path, error.strerror))
+
+
+def read_json(path: str) -> dict:
+    text = read_if_there(path)
+    if text is None:
+        return {}
+    try:
+        return json.loads(text)
+    except ValueError as error:
+        sys.exit("suede: %s is not valid JSON (%s). Fix it, then run this again." % (path, error))
+
+
+def replace_file(path: str, text: str) -> None:
+    """Writes a person's file by a rename, so that a run stopped here leaves the old text or the new. A link stays a
+    link, and the file keeps its mode."""
+    path = os.path.realpath(path)
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    staged = path + ".suede-new"
+    with open(staged, "w", encoding="utf-8", errors="surrogateescape", newline="") as handle:
+        handle.write(text)
+    if os.path.exists(path):
+        os.chmod(staged, stat.S_IMODE(os.stat(path).st_mode))
+    os.replace(staged, path)
+
+
+def json_text(data: dict) -> str:
+    return json.dumps(data, indent=2) + "\n"
 
 
 def read_event() -> dict:

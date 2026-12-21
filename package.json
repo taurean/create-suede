@@ -17,7 +17,14 @@
 		"suede": "./dist/suede.mjs"
 	},
 	"files": [
-		"dist"
+		"dist",
+		"bin",
+		"plugin",
+		"machine",
+		"policy",
+		"templates",
+		".claude-plugin",
+		"!**/__pycache__"
 	],
 	"scripts": {
 		"build": "tsdown",
@@ -25,7 +32,7 @@
 		"lint": "prettier --check .",
 		"format": "prettier --write .",
 		"test": "vitest --run --dir src",
-		"prepublishOnly": "pnpm build"
+		"prepack": "tsdown && node src/pack.ts"
 	},
 	"engines": {
 		"node": ">=22"

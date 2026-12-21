@@ -1,0 +1,135 @@
+#!/usr/bin/env python3
+"""A stand-in for `gh`, so that Suede's backup of `@home` can be tried without GitHub.
+
+Put its folder first on PATH, and name a folder of its own in STAND_IN_GH:
+
+  export PATH="<checkout>/tests/stand-ins:$PATH" STAND_IN_GH=<folder>
+  suede --root <scratch folder> setup --backup
+
+The person signed in is `someone`, whose account id is 100. Without STAND_IN_GH nobody is signed in.
+
+The folder stands for GitHub, and is made when it is new. It has at most one repository, so name another folder
+before you try `setup --backup <other name>`:
+
+  repository.git   the bare repository, which Suede pushes to
+  repository.json  its id, name, owner, privacy, and whether `someone` may push to it
+  offline          while there is a file of this name, GitHub cannot be reached
+  calls            every call that was made, one per line
+
+Look at what was backed up:
+
+  git --git-dir <folder>/repository.git log --stat main
+
+Change repository.json to change what GitHub says:
+
+  made public      "private": false, "visibility": "public"
+  renamed          another "name"
+  given away       another "id" and "login" under "owner"
+  deleted, with a new one of the same name     another "id"
+  deleted          remove repository.json and repository.git
+
+Another Mac that pushes to the same backup:
+
+  cd <folder>/repository.git
+  git update-ref refs/heads/main $(git -c user.name=other -c user.email=other@localhost \\
+      commit-tree 'main^{tree}' -p main -m "From another Mac")
+
+It answers only the calls that Suede's backup and `suede doctor` make, and fails on any other:
+
+  gh api user
+  gh api repos/<owner>/<name>
+  gh api repositories/<id>
+  gh api user/repos -f name=<name> -F private=true
+  gh auth status
+"""
+import json
+import os
+import subprocess
+import sys
+
+ACCOUNT = {"login": "someone", "id": 100}
+
+
+class Refused(Exception):
+    def __init__(self, said, code=1):
+        super().__init__(said)
+        self.code = code
+
+
+def not_found():
+    return Refused("gh: Not Found (HTTP 404)")
+
+
+def read(folder):
+    try:
+        with open(os.path.join(folder, "repository.json")) as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return None
+
+
+def shown(folder, repository):
+    return dict({key: value for key, value in repository.items() if key != "push"},
+                full_name="%s/%s" % (repository["owner"]["login"], repository["name"]),
+                clone_url=os.path.join(folder, "repository.git"), permissions={"push": repository["push"]})
+
+
+def create(folder, fields):
+    values = dict(field.split("=", 1) for field in fields[1::2])
+    if fields[::2] != ["-f", "-F"] or set(values) != {"name", "private"}:
+        raise Refused("stand-in gh: a repository is made with `-f name=<name> -F private=true`, not " + " ".join(fields))
+    if read(folder):
+        raise Refused("stand-in gh: this folder has its one repository; name another folder in STAND_IN_GH")
+    subprocess.run(["git", "init", "--quiet", "--bare", "--initial-branch=main",
+                    os.path.join(folder, "repository.git")], check=True)
+    private = values["private"] == "true"
+    repository = {"id": 501, "name": values["name"], "owner": ACCOUNT, "private": private,
+                  "visibility": "private" if private else "public", "push": True}
+    with open(os.path.join(folder, "repository.json"), "w") as handle:
+        json.dump(repository, handle, indent=2)
+        handle.write("\n")
+    return repository
+
+
+def answer(args, folder):
+    """What `gh <args>` prints as JSON, or `Refused`."""
+    if not folder:
+        raise Refused("To get started with GitHub CLI, please run:  gh auth login", 4)
+    folder = os.path.abspath(folder)
+    os.makedirs(folder, exist_ok=True)
+    with open(os.path.join(folder, "calls"), "a") as handle:
+        handle.write(" ".join(args) + "\n")
+    if os.path.exists(os.path.join(folder, "offline")):
+        raise Refused("error connecting to api.github.com")
+    if args == ["auth", "status"]:
+        return ACCOUNT
+    if args[:1] != ["api"] or len(args) < 2:
+        raise Refused("stand-in gh: Suede makes no call `gh %s`" % " ".join(args))
+    path, fields, repository = args[1], args[2:], read(folder)
+    if path == "user/repos":
+        return shown(folder, create(folder, fields))
+    if fields:
+        raise Refused("stand-in gh: Suede makes no call `gh %s`" % " ".join(args))
+    if path == "user":
+        return ACCOUNT
+    if repository and path in ("repositories/%d" % repository["id"],
+                               "repos/%s/%s" % (repository["owner"]["login"], repository["name"])):
+        return shown(folder, repository)
+    if path.startswith(("repositories/", "repos/")):
+        raise not_found()
+    raise Refused("stand-in gh: Suede makes no call `gh %s`" % " ".join(args))
+
+
+def main():
+    if sys.argv[1:] in ([], ["--help"], ["-h"]):
+        print(__doc__)
+        return
+    try:
+        print(json.dumps(answer(sys.argv[1:], os.environ.get("STAND_IN_GH"))))
+    except Refused as refused:
+        print(refused, file=sys.stderr)
+        sys.exit(refused.code)
+
+
+if __name__ == "__main__":
+    main()

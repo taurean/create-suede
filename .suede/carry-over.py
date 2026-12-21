@@ -4,6 +4,10 @@
 It reads the commit that the checkout has as origin/main, never the files lying in the checkout; run `git fetch`
 there first. Then it prints each path that differs, is missing here or is extra here, and exits 1 if there is any.
 With --check it only does that, and writes nothing.
+
+It never writes the files that were changed on purpose here. It names each of those whose fix in suede-home since the
+last carry-over is still to be made here "by hand". The last carry-over is the commit in .suede/carried-from, which a
+run without --check brings up to date.
 """
 import argparse
 import io
@@ -16,6 +20,45 @@ from typing import Dict, List, NamedTuple, NoReturn, Tuple
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CARRIED = ("bin/", "machine/", "plugin/", "policy/", "templates/", "tests/", ".claude-plugin/marketplace.json",
            "IMPOSSIBLE.md")
+CARRIED_FROM = os.path.join(ROOT, ".suede", "carried-from")
+FROM_THE_PACKAGE = "Suede is installed from the npm package here, and from a checkout there"
+CHANGED_HERE = {path: FROM_THE_PACKAGE for path in (
+    ".claude-plugin/marketplace.json",
+    "bin/suede",
+    "machine/gitleaks.toml",
+    "machine/settings.user.json",
+    "plugin/scripts/suede/answers.py",
+    "plugin/scripts/suede/backup.py",
+    "plugin/scripts/suede/cli.py",
+    "plugin/scripts/suede/guard.py",
+    "plugin/scripts/suede/home.py",
+    "plugin/scripts/suede/installation.py",
+    "plugin/scripts/suede/lib.py",
+    "plugin/scripts/suede/night.py",
+    "plugin/scripts/suede/secret_files.py",
+    "templates/at-home/CLAUDE.md",
+    "templates/at-home/gitignore",
+    "tests/__init__.py",
+    "tests/github.py",
+    "tests/machine.py",
+    "tests/run.py",
+    "tests/stand-ins/gh",
+    "tests/test_backup.py",
+    "tests/test_cli.py",
+    "tests/test_doctor.py",
+    "tests/test_gate_workflow.py",
+    "tests/test_guard.py",
+    "tests/test_installation.py",
+    "tests/test_lsp.py",
+    "tests/test_project_registry.py",
+    "tests/test_pull_project.py",
+    "tests/test_root.py",
+    "tests/test_sandboxed.py",
+    "tests/test_setup.py",
+    "tests/test_update.py",
+)}
+# Written here from a file there that has another path.
+MADE_FROM = {"templates/at-home/suede.md": "CLAUDE.md"}
 INVENTED_BRIEF = "covers the same cases with the invented brief"
 INTENDED_DIFFERENCES = {
     "machine/user-claude.md": "a neutral version of the owner's personal text",
@@ -67,7 +110,18 @@ def git(folder: str, *args: str) -> bytes:
 
 
 def is_carried(path: str) -> bool:
-    return path.startswith(CARRIED) and path not in INTENDED_DIFFERENCES
+    return path.startswith(CARRIED) and not any(path in listed for listed in (INTENDED_DIFFERENCES, CHANGED_HERE,
+                                                                              MADE_FROM))
+
+
+def to_carry_by_hand(home: str, commit: str) -> List[str]:
+    """The files changed here, or made from another file there, whose original has changed in suede-home since the last
+    carry-over."""
+    with open(CARRIED_FROM) as handle:
+        last = handle.read().strip()
+    originals = {**{path: path for path in CHANGED_HERE}, **{there: here for here, there in MADE_FROM.items()}}
+    changed = git(home, "diff", "--name-only", "--no-renames", "-z", last, commit, "--", *originals)
+    return sorted(originals[path] for path in changed.decode().split("\0") if path)
 
 
 def replaced(content: bytes, names: Names) -> bytes:
@@ -127,7 +181,11 @@ def main() -> int:
     parser = argparse.ArgumentParser(
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="intended differences, which it neither copies nor reports:\n" + "\n".join(
-            "  %s: %s" % item for item in INTENDED_DIFFERENCES.items()))
+            "  %s: %s" % item for item in INTENDED_DIFFERENCES.items())
+        + "\nchanged here, which it does not copy, and names when suede-home changes them:\n" + "\n".join(
+            "  %s: %s" % item for item in CHANGED_HERE.items())
+        + "\nmade from another file there, and treated the same:\n" + "\n".join(
+            "  %s: from %s" % item for item in MADE_FROM.items()))
     parser.add_argument("home", metavar="<suede-home checkout>")
     parser.add_argument("--names", metavar="<file>", required=True,
                         help="the private list of names to replace: one `old=new` per line, applied in order")
@@ -136,14 +194,19 @@ def main() -> int:
     names = read_names(args.names)
     commit = git(args.home, "rev-parse", "--verify", "origin/main^{commit}").decode().strip()
     wanted = files_at(args.home, commit, names)
+    by_hand = to_carry_by_hand(args.home, commit)
     if not args.check:
         copy(wanted)
+        with open(CARRIED_FROM, "w") as handle:
+            handle.write(commit + "\n")
     left = differences(wanted)
     for path, kind in sorted(left.items()):
         print("%-8s %s" % (kind, path))
+    for path in by_hand:
+        print("by hand  " + path)
     print("%d differences from suede-home's origin/main at %s, besides the intended ones that --help lists"
-          % (len(left), commit))
-    return 1 if left else 0
+          % (len(left) + len(by_hand), commit))
+    return 1 if left or by_hand else 0
 
 
 if __name__ == "__main__":

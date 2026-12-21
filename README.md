@@ -24,46 +24,25 @@ The name argument is optional; without it, the CLI asks. It asks every question 
 
 Then open Claude Code in the new directory and run `/suede-kickoff`.
 
-## Adding suede to an existing project
-
-```bash
-suede install [name]   # from inside the existing repository
-```
-
-Run it from any checkout of a repository that has a `package.json` and an `origin` whose default branch is `main`. It leaves that checkout as it is and builds suede's layout beside it:
-
-1. Clones `origin` into `~/Developer/<name>/main`. The name defaults to the repository's name from the `origin` URL; when that isn't a usable directory name, it asks. It stops if `~/Developer/<name>/main` already exists, unless that's the checkout you ran it from, in which case it skips the clone.
-2. Copies the root-level `.env`, `.env.*` and `.dev.vars` files the original checkout ignores into the new `main/`, and lists them: your secrets now live in both places. It stops rather than overwrite one `origin`'s `main` tracks.
-3. Creates a `chore/suede-install` worktree beside `main/` off `origin/main`, linking the env files in as `suede task` does.
-4. Writes suede's `task`, `review`, `project-plan` and `orient` skills and every agent into `.claude/`, suede's `CLAUDE.md` as `SUEDE_CLAUDE.md`, and `"suede": { "from": "<tag>", "versioning": "<scheme>" }` at the end of `package.json`, inferring the scheme from the version and asking when it can't. A skill or agent the project already had is replaced and listed. It won't write through a symlink the repository tracks.
-
-It doesn't commit, push or open a pull request. Before cloning, it lists uncommitted changes and branches that were never pushed or have commits `origin` lacks, since the clone won't have them, and asks before going on. It refuses a project that already has `suede.from`; use `suede update` there.
-
-For a SvelteKit project that installs with pnpm (`@sveltejs/kit` in `package.json`, and a `pnpm-lock.yaml` or a `packageManager` naming pnpm), it also asks, before cloning, whether to add suede-css. Yes writes suede's design and CSS skills, the `css` list in suede's `package.json#suedeInstall`, and runs `pnpm add @taurean/suede-css@<suede's range>` in the worktree. It doesn't import it: add `@import '@taurean/suede-css';` to your global stylesheet yourself. Any other project isn't asked, and one line says what it lacks.
-
-Merge what applies from `SUEDE_CLAUDE.md` into your `CLAUDE.md` and delete it: suede's skills read their rules from `CLAUDE.md`. `suede-kickoff` isn't installed, and neither are the design and CSS skills when suede-css wasn't added; `suede update` keeps every skill install left out, out.
-
 ## Checking the version
 
 ```bash
 suede --version          # or -v; create-suede --version prints the same
 ```
 
-Prints this CLI's version, the latest `create-suede` on npm, and the latest suede tag (resolved the same way `suede new` resolves it). When the installed CLI is behind npm, it names the upgrade command for how it was installed: `volta install`, `pnpm add -g`, or `npm install -g`. Inside a suede project it adds the project's `suede.from` and how far it's behind the latest suede tag, two ways: releases behind (every newer tag, each `.N` cut counting as one) and days behind (the gap between the two tags' dates), pointing at `suede update` when there's anything to bring in. The drift comes from the same `git ls-remote` as the latest tag, so it costs no extra call; when `suede.from` isn't a tag on suede, that row says why. If npm or GitHub can't be reached, that line says so and the rest still prints, exiting 0.
+Prints this CLI's version, the latest `create-suede` on npm, and the latest suede tag (resolved the same way `suede new` resolves it). When the installed CLI is behind npm, it names the upgrade command for how it was installed: `volta install`, `pnpm add -g`, or `npm install -g`. Inside a suede project it adds the project's `suede.from` and how far it's behind the latest suede tag, two ways: releases behind (every newer tag, each `.N` cut counting as one) and days behind (the gap between the two tags' dates). The drift comes from the same `git ls-remote` as the latest tag, so it costs no extra call; when `suede.from` isn't a tag on suede, that row says why. If npm or GitHub can't be reached, that line says so and the rest still prints, exiting 0.
 
 `~/Developer/<name>/` is a container: `main/` is the primary checkout, and task worktrees go beside it (`git worktree add ../<type>-<slug> -b <type>/<slug> origin/main`).
 
 ## Working in a project
 
-Run these from the project's `main/` checkout or from any task worktree. `suede task`, `suede done` and `suede status` need only git, not `suede.from`: they run in any git repository with task worktrees beside the main checkout, suede project or not, and stop with an error outside a git repository. `suede release` and `suede update` still need a suede project.
+Run these from the project's `main/` checkout or from any task worktree. `suede task` and `suede done` need only git, not `suede.from`: they run in any git repository with task worktrees beside the main checkout, suede project or not, and stop with an error outside a git repository. `suede release` still needs a suede project.
 
 ```bash
 suede task feat/login   # new worktree at ../feat-login on branch feat/login, off the latest main
 suede done              # remove worktrees whose branches are merged, then fast-forward main
 suede release [level]   # commit the version bump on this branch (level: patch|minor|major, semver only)
 suede release --tag     # after the merge: tag main's merge commit with its version and push the tag
-suede status            # each task worktree: uncommitted, merged and ready for done, its open PR
-suede update            # merge the latest suede's skills and agents into a new worktree, uncommitted
 ```
 
 `suede task` fetches `origin`, runs `git worktree add ../<type>-<slug> -b <type>/<slug> origin/main` (local `main` when there's no remote), symlinks the main checkout's env files into the new worktree, runs `pnpm install` there, and copies its `cd` command to your clipboard. It installs only with pnpm: when the main checkout has no `pnpm-lock.yaml` and no `packageManager` naming pnpm, it stops before creating anything.
@@ -76,15 +55,94 @@ The env files are the root-level `.env`, `.env.*` and `.dev.vars` files in the m
 
 `suede release --tag` fetches `origin`, reads the version from `origin/main`'s `package.json`, creates an annotated tag on that commit, and pushes only the tag. It refuses when the tag already exists.
 
-`suede status` fetches `origin` (without pruning) and lists each task worktree beside the main checkout: its branch and path, whether it has uncommitted changes, and whether it's merged into `origin/main` with commits of its own, the same test `suede done` uses to remove it. Next to each one it shows the open pull request on that branch from `gh pr list`: its number, draft or ready, and its checks, summarised as GitHub shows them (failing, pending, passing, or none). Open pull requests whose branch has no worktree here are listed after. When `gh` isn't installed or signed in, one line says so and the worktrees still print. It changes nothing in the project and says nothing about suede; `suede --version` shows the drift.
+## Suede on your machine
 
-`suede update` brings in what changed in suede between `suede.from` and the latest tag, and stops before committing anything so the update gets reviewed like any other change. It downloads both tags, creates a `chore/suede-update-<tag>` worktree beside the main checkout off the latest main (as `suede task` does), and writes into it:
+The package also carries the rest of Suede: the guard that every Claude Code session runs behind, the plugin with its agents and skills, the settings for both, and the instructions for the session you run them all from. `new`, `task`, `done` and `release` need none of it.
 
-- `.claude/skills/` and `.claude/agents/`, merged three ways per file with `git merge-file`: suede at `suede.from` is the base, suede at the latest tag is one side, the project is the other. Overlapping edits are left as conflict markers, never resolved for you. A file suede added is added. A file suede removed is deleted when the project hadn't edited it, and kept and listed when it had. A skill directory or agent file the project deleted stays deleted, and is listed when suede changed it since.
-- New files under `src/lib/components/` that suede added since `suede.from`. Components the project already has are never changed, and ones it deleted stay out.
-- `suede.from`, set to the latest tag, and `@taurean/suede-css`, set to suede's range when the project's is older (majors included), followed by `pnpm install`. Both are edited as text, so the diff is those lines.
+```bash
+npm install -g create-suede@latest
+suede setup    # set Suede up on this Mac
+suede doctor   # check that everything is in place
+```
 
-It prints the conflicts, everything it added, removed or left out, the changelog, and a GitHub compare link when suede's `CLAUDE.md` changed. It never touches `CLAUDE.md`: kickoff rewrites it in every project, so port what applies by hand. It doesn't commit, push or open a pull request; resolve the conflicts, review, and commit on the branch. At the latest tag it says so and creates nothing. It stops with an error when the update's branch or worktree already exists.
+It needs macOS, Apple's Command Line Tools (`xcode-select --install`) and [Claude Code](https://claude.com/product/claude-code).
+
+### Setting up
+
+`suede setup` prints what it will add and asks one question: whether to back up `@home`. Then it asks for your Mac password once, because the guard belongs to root so that Claude cannot edit it. It sets up:
+
+- the locked copy of Suede in `/usr/local/suede`;
+- Claude Code's managed settings, which start the guard. Rules that someone else put there stay;
+- your user settings and the plugin `suede@suede`. Auto mode becomes the default. What you had there stays, and what you change later stays too;
+- your user memory (`~/.claude/CLAUDE.md`): your preferences and Suede's mechanics, in a marked block;
+- `~/Developer/@home`, described below.
+
+| Option                          | What it does                                                                      |
+| ------------------------------- | --------------------------------------------------------------------------------- |
+| `suede setup --backup [<name>]` | Backs up `@home` to a private GitHub repository, `at-home` unless you name it     |
+| `suede setup --no-backup`       | No backup, or no more. Nothing on GitHub is deleted                               |
+| `suede setup --sign-commits`    | Has Claude's commits signed as your git signs yours. Without it they are unsigned |
+
+Run it again at any time to change an answer. If it is stopped half-way, the next `suede setup` or `suede update` finishes it and does not ask again.
+
+### `@home`
+
+`~/Developer/@home` is the folder you run Suede from: `cd ~/Developer/@home && claude`.
+
+| File             | What it is                                                                          |
+| ---------------- | ----------------------------------------------------------------------------------- |
+| `CLAUDE.md`      | Your own instructions. Its first line, `@suede.md`, brings in Suede's               |
+| `suede.md`       | Suede's instructions. Every update replaces it                                      |
+| `preferences.md` | How Claude writes to you, and the code you accept. `suede update` passes changes on |
+| `briefs/`        | What you asked for, one file per task                                               |
+| `projects.json`  | Where your projects are on this Mac. Suede keeps it, and it is not backed up        |
+| `.gitignore`     | What the backup leaves out                                                          |
+
+Suede writes `suede.md` and adds lines that are missing from `.gitignore`. It changes nothing else you have there. If you edited `suede.md`, your version is kept beside it as `suede.edited.md`: move your changes to `CLAUDE.md`.
+
+### Updating
+
+```bash
+npm install -g create-suede@latest && suede update
+```
+
+`suede update` prints the installed and the new version and everything that will change, and asks for your password only when the guard or its settings change. It also backs up what changed in `@home`, so run it when you want a backup now. When npm has a newer version, it prints the command that gets it.
+
+It changes nothing when the package is incomplete, when the new guard fails its check, or when a file changed after the list was shown. If a run is stopped half-way, Claude stays guarded or blocked, and the next `suede update` finishes it. It refuses a package older than the installed version, unless you add `--allow-older`.
+
+`setup` and `update` also refuse inside a Claude session, and on a machine whose locked copy came from a checkout and not from this package.
+
+Every command that this README does not describe goes to the locked copy. Without one, `suede` says to run `suede setup` and exits 1.
+
+### The backup
+
+The backup needs [`gh`](https://cli.github.com), signed in, and [`gitleaks`](https://github.com/gitleaks/gitleaks). Without them Suede is still set up, and says what to run; the next `suede update` then makes the backup.
+
+- **It stays private.** Before every push Suede asks GitHub whether the repository is still private and still yours. If not, or if GitHub cannot be reached, nothing leaves your Mac. It never forces a push.
+- **Secrets stay here.** `gitleaks` reads every change first. A file with a secret in it, a file named like one, and a file over 100 MB are held back and named; the rest is backed up. Nothing in `@home` can switch that off.
+- **It has nothing to do with a git repository of your own in `@home`.** The backup's git data is in `~/.suede/backup.git`.
+
+To restore it on a new Mac:
+
+```bash
+gh repo clone <account>/at-home ~/Developer/@home
+suede setup --backup
+```
+
+The backup then goes on from there. Two Macs cannot share one: give the second its own with `suede setup --backup <other name>`.
+
+To turn it off, run `suede setup --no-backup`. The repository stays on GitHub until you delete it.
+
+### Trying it out
+
+To try it without touching your machine, let a folder stand in for the disk:
+
+```bash
+suede --root /tmp/try-suede setup --no-backup
+suede --root /tmp/try-suede doctor
+```
+
+The locked copy then goes to `/tmp/try-suede/usr/local/suede`, the managed settings to `/tmp/try-suede/Library`, and `/tmp/try-suede/home` is the home folder. It needs no password. The folder must be new, empty, or one that `--root` made before. It has no sign-in to GitHub, not even one from `GH_TOKEN`.
 
 ## Development
 
@@ -93,8 +151,8 @@ pnpm install
 pnpm check   # tsc
 pnpm lint    # prettier
 pnpm test    # vitest
-pnpm build   # tsdown -> dist/index.mjs
+pnpm build   # tsdown -> dist/*.mjs
 node dist/suede.mjs --help
 ```
 
-Releases use semver. `pnpm publish` builds first via `prepublishOnly`.
+Releases use semver. Packing or publishing builds first, via `prepack`, which then stops and names the file if one that git does not track would ship.

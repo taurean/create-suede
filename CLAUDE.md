@@ -8,8 +8,10 @@ binaries:
 
 - `create-suede`, run as `pnpm create suede`, scaffolds a new project from
   suede's latest tag.
-- `suede` runs the commands inside a project: `new`, `install`, `task`, `done`,
-  `release`, `status`, `update`.
+- `suede` runs the commands inside a project: `new`, `task`, `done`, `release`.
+  It hands every other command to Suede's own program, described under "Suede's
+  own files" below: `setup`, `update` and `lock` to the package's `bin/suede`,
+  the rest to the root-owned locked copy that they make (`src/routing.ts`).
 
 Other projects depend on this tool, and the README is the user-facing contract
 for every command. A change in behaviour is a change to that contract: update
@@ -33,24 +35,22 @@ lint failures.
 `python3 tests/run.py` runs the tests of Suede's own files, described under
 "Suede's own files" below. `suede-ci` runs both suites.
 
-Claude's sandbox denies files named `.env` and `.dev.vars`, so three env-file
-tests (in `env-files`, `install-env` and `install-symlinks`) fail when run
-directly there. `/usr/local/suede/bin/suede check` runs the scoped tests outside
-it.
+Claude's sandbox denies files named `.env` and `.dev.vars`, so the test in
+`env-files` fails when run directly there. `/usr/local/suede/bin/suede check`
+runs the scoped tests outside it.
 
 ## Layout
 
 - `src/bin/create-suede.ts` and `src/bin/suede.ts` are the two entry points.
   Everything else in `src/` is a flat set of modules, with tests beside them as
   `*.test.ts`.
-- `dist/` is build output and the only thing published (`package.json#files`).
+- `dist/` is build output. It is published with Suede's own files
+  (`package.json#files`). `src/pack.ts` runs last in `prepack`: it stops when a
+  file that git does not track would ship, and writes `dist/suede-files.json`,
+  the list `suede update` copies by.
 - `package.json#suede` records which suede tag this repo's own setup came from
   (`from`) and its version scheme (`versioning`). The `suede` commands read
   this same field in the projects they manage.
-- Never run `suede update` in this repository. Because `package.json#suede`
-  marks it as a suede project, `suede update` would merge suede's
-  `.claude/skills/` and `.claude/agents/` back in (`MERGE_AREAS` in
-  `src/update.ts`).
 - The working directory is read in each command's `run*` entry function and
   passed down, e.g. `findProjectRoot(process.cwd())` in `src/release.ts`.
   Command-line arguments are parsed in the two bin entry files
@@ -66,11 +66,13 @@ it.
 `bin/`, `machine/`, `plugin/`, `policy/`, `templates/`, `tests/`,
 `.claude-plugin/marketplace.json` and `IMPOSSIBLE.md` are a copy of the code
 behind the other `suede`: the one at `/usr/local/suede/bin/suede` that runs
-tasks and guards sessions. They are not the npm package, which is built from
-`src/` alone. The copy in suede-home stays the live one until the cut-over.
+tasks and guards sessions. All but `tests/` and `IMPOSSIBLE.md` ship in the npm
+package. The copy in suede-home stays the live one until the cut-over: `setup`
+and `update` refuse a machine that was locked from there.
 
-- Do not fix or tidy these files here. A fix merges in suede-home first. Then
-  carry it over:
+- Do not fix or tidy these files here, unless `CHANGED_HERE` in
+  `.suede/carry-over.py` lists them: those are changed on purpose here. A fix to
+  any other merges in suede-home first. Then carry it over:
   1. Run `git fetch` in the suede-home checkout.
   2. Run `.suede/carry-over.py <suede-home checkout> --names <names file>`.
      The names file is private: never commit it, quote it, or say what a
@@ -78,12 +80,27 @@ tasks and guards sessions. They are not the npm package, which is built from
   3. Read the whole diff before you push, for private names that the names file
      does not have yet. A push here is public and permanent.
 - `.suede/carry-over.py … --check` writes nothing and names each path that is
-  out of step. `--help` lists the files that differ on purpose; carry a fix to
-  one of those over by hand.
-- Never run `./bin/suede` from here with `install`, `update`, `lock`, `init`,
-  `dispatch`, `night` or `merge`. They act on the real `~/.claude`, `~/.suede`
-  and projects. For any other command except `--help`, set `SUEDE_STATE_DIR`
-  and `SUEDE_PROJECTS` to scratch paths.
+  out of step. It never writes a file in `CHANGED_HERE`. When suede-home changed
+  one since the commit in `.suede/carried-from`, it says "by hand": make that fix
+  here yourself, in the same branch, because the next carry-over no longer names
+  it. A file you change here on purpose goes in that list.
+- `templates/at-home/` holds what `setup` puts in a person's `~/Developer/@home`.
+  `suede.md` there is suede-home's `CLAUDE.md` without what is only true of
+  suede-home, so `--check` names it "by hand" when that file changes
+  (`MADE_FROM`). npm drops files named `.gitignore`, so the starter is called
+  `gitignore`.
+- Whatever leaves a person's Mac goes through `send` in
+  `plugin/scripts/suede/backup.py`, which asks GitHub whether the repository is
+  still private and pushes to the address in that answer. Add no other push.
+- Never run `./bin/suede` from here with `init`, `dispatch`, `night` or `merge`,
+  nor `suede setup` or `suede update` without `--root`. They act on the real
+  `~/.claude`, `~/.suede` and projects. For any other command except `--help`,
+  set `SUEDE_STATE_DIR` and `SUEDE_PROJECTS` to scratch paths.
+- To see a change to `setup`, `update`, `lock`, `install` or `doctor` work, run
+  `npm pack`, install the tarball with `npm install -g --prefix <scratch>`, and
+  run its `suede --root <scratch folder> setup --no-backup`. For the backup, put
+  `tests/stand-ins` first on `PATH`; `tests/stand-ins/gh --help` says how it
+  stands in for GitHub. Never let a trial reach the real `gh`.
 - `.suede/test-scoped.py` sends each changed file to the suite that covers it.
   A new top-level folder of Suede's own files goes in its list, in `CARRIED` in
   `.suede/carry-over.py`, and in `.prettierignore`.

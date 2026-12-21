@@ -3,7 +3,6 @@ import subprocess
 import sys
 import tempfile
 
-# install and update refuse a checkout with __pycache__ under plugin/, which importing suede here would write.
 sys.dont_write_bytecode = True
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "plugin", "scripts"))
 

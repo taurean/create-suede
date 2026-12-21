@@ -6,7 +6,7 @@ import types
 import unittest
 from unittest import mock
 
-from suede import cli, lsp
+from suede import cli, installation, lsp
 from tests.test_increments import ScratchRepo, git, output_of
 
 PYRIGHT = {"pyright": {"command": "pyright-langserver", "args": ["--stdio"],
@@ -39,9 +39,10 @@ class PluginHome(unittest.TestCase):
         self.bin = os.path.join(self.home, "bin")
         os.makedirs(self.bin)
         self.write(self.marketplace_file, MARKETPLACE)
-        for name, value in (("INSTALLED_PLUGINS", self.installed_file), ("USER_SETTINGS", self.settings_file),
-                            ("OFFICIAL_MARKETPLACE", self.marketplace_file)):
-            patcher = mock.patch.object(cli, name, value)
+        for module, name, value in ((installation, "INSTALLED_PLUGINS", self.installed_file),
+                                    (installation, "USER_SETTINGS", self.settings_file),
+                                    (cli, "OFFICIAL_MARKETPLACE", self.marketplace_file)):
+            patcher = mock.patch.object(module, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
 
@@ -143,9 +144,9 @@ class DoctorLinesTest(PluginHome):
 class DoctorExitTest(PluginHome):
     def setUp(self):
         self.make_home()
-        for name, value in (("doctor_checks", lambda _root: [("all fine", True)]),
-                            ("stale", lambda _root: {"install": [], "lock": []})):
-            patcher = mock.patch.object(cli, name, value)
+        for name, value in (("doctor_checks", lambda: [("all fine", True)]),
+                            ("LOCK_ROOT", installation.SOURCE_ROOT)):
+            patcher = mock.patch.object(installation, name, value)
             patcher.start()
             self.addCleanup(patcher.stop)
         env = mock.patch.dict(os.environ, {"PATH": self.bin})
@@ -154,13 +155,13 @@ class DoctorExitTest(PluginHome):
 
     def test_a_missing_language_server_warns_without_failing_doctor(self):
         self.install("typescript-lsp@claude-plugins-official", TYPESCRIPT)
-        shown = output_of(cli.cmd_doctor, None)
+        shown = output_of(installation.cmd_doctor, None)
         self.assertIn("warn typescript-lsp: typescript-language-server not on PATH\n", shown)
 
     def test_malformed_lsp_files_do_not_fail_doctor(self):
         self.write(self.installed_file, "{not json")
         self.write(self.marketplace_file, "{not json")
-        shown = output_of(cli.cmd_doctor, None)
+        shown = output_of(installation.cmd_doctor, None)
         self.assertIn("ok   all fine", shown)
 
 

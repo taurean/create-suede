@@ -104,6 +104,16 @@ class InstalledWorkflowTest(unittest.TestCase):
         with open(TEMPLATE) as template, open(os.path.join(project, ".github", "workflows", "suede-gate.yml")) as got:
             self.assertEqual(got.read(), template.read())
 
+    def test_suede_init_for_cloud_sessions_finds_every_template_it_copies(self):
+        temp = tempfile.TemporaryDirectory()
+        self.addCleanup(temp.cleanup)
+        project = os.path.join(temp.name, "project")
+        git(temp.name, "init", "-q", project)
+        with mock.patch.object(cli, "register_project"):
+            output_of(cli.cmd_init, types.SimpleNamespace(path=project, cloud=True))
+        for path in (".github/workflows/suede-ci.yml", ".claude/settings.json"):
+            self.assertTrue(os.path.isfile(os.path.join(project, path)), path)
+
 
 if __name__ == "__main__":
     unittest.main()
