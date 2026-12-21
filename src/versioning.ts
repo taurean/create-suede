@@ -1,7 +1,18 @@
+import type { Choice } from './ask.ts';
 import { parseChronver, todayChronver } from './chronver.ts';
 
 export type Versioning = 'chronver' | 'semver';
 export type SemverLevel = 'patch' | 'minor' | 'major';
+
+/** The question of how versions work, for a new project and for one whose scheme cannot be told. */
+export const VERSIONING_CHOICES: Choice<Versioning>[] = [
+	{ value: 'chronver', label: 'By date (chronver)', hint: 'apps and sites' },
+	{
+		value: 'semver',
+		label: 'By size of change (semver)',
+		hint: 'libraries other projects use'
+	}
+];
 
 export const SEMVER_LEVELS: SemverLevel[] = ['patch', 'minor', 'major'];
 

@@ -1,20 +1,21 @@
-import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
-import { dirname, join } from 'node:path';
-import { run } from './exec.ts';
-import { commit, createBranch, initRepository, stageFiles } from './git.ts';
+import { readFile, stat, writeFile } from 'node:fs/promises';
+import { join } from 'node:path';
+import type { Context } from './context.ts';
+import { commitTemplate, initRepository, stageFiles } from './git.ts';
+import { install, installCommand } from './install.ts';
+import { askLocked, isUsable } from './locked-copy.ts';
 import {
 	applyToPackageJson,
 	applyToDemoPage,
 	applyToPackageLock,
+	applyToSuedeJson,
 	applyToWranglerConfig,
 	detectIndent,
 	type ProjectFields
 } from './manifest.ts';
 import { downloadTemplate, listFiles } from './template.ts';
 
-export const KICKOFF_BRANCH = 'chore/suede-kickoff';
-
-export interface BootstrapStep {
+interface BootstrapStep {
 	title: string;
 	run: () => Promise<void>;
 }
@@ -35,22 +36,35 @@ async function rewriteJson(
 	await writeFile(path, JSON.stringify(updated, null, detectIndent(source)) + '\n');
 }
 
-/** The ordered steps that turn an empty directory into a bootstrapped suede fork. */
+async function nameContract(path: string, name: string): Promise<void> {
+	await writeFile(path, applyToSuedeJson(await readFile(path, 'utf8'), name));
+}
+
+/** Git hooks, a place on the person's list, and the files for Suede that an older template lacks. */
+async function addSuede(context: Context, projectDir: string, name: string): Promise<void> {
+	const contract = join(projectDir, 'suede.json');
+	const hasContract = await pathExists(contract);
+	// The list takes the project's name from it.
+	if (hasContract) await nameContract(contract, name);
+	if (!isUsable(context)) return;
+	const what = hasContract ? '--hooks-only' : '--keep-existing';
+	await askLocked(context, ['init', what, '--', projectDir]);
+	if (!hasContract) await nameContract(contract, name);
+}
+
+/** The ordered steps that turn an empty directory into a new project. */
 export function bootstrapSteps(
+	context: Context,
 	projectDir: string,
 	fields: ProjectFields,
 	suedeCommit: string
 ): BootstrapStep[] {
-	let templateFiles: string[] = [];
+	let files: string[] = [];
 
 	return [
 		{
 			title: `Downloading suede ${fields.suedeTag}`,
-			run: async () => {
-				await mkdir(dirname(projectDir), { recursive: true });
-				await downloadTemplate(fields.suedeTag, projectDir);
-				templateFiles = await listFiles(projectDir);
-			}
+			run: () => downloadTemplate(context.template, fields.suedeTag, projectDir)
 		},
 		{
 			title: 'Initializing git',
@@ -79,24 +93,28 @@ export function bootstrapSteps(
 			}
 		},
 		{
-			title: 'Installing dependencies',
+			title: 'Adding Suede',
 			run: async () => {
-				await run('pnpm', ['install'], projectDir);
+				await addSuede(context, projectDir, fields.name);
+				files = await listFiles(projectDir);
 			}
 		},
 		{
-			title: 'Committing the bootstrap',
+			title: 'Installing dependencies',
 			run: async () => {
-				await stageFiles(projectDir, templateFiles);
-				await commit(
+				const command = installCommand(projectDir);
+				if (command) await install(command, projectDir);
+			}
+		},
+		{
+			title: 'Committing the template',
+			run: async () => {
+				await stageFiles(projectDir, files);
+				await commitTemplate(
 					projectDir,
 					`chore: bootstrap from suede ${fields.suedeTag}\n\nsuede commit: ${suedeCommit}`
 				);
 			}
-		},
-		{
-			title: `Creating ${KICKOFF_BRANCH}`,
-			run: () => createBranch(projectDir, KICKOFF_BRANCH)
 		}
 	];
 }

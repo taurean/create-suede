@@ -21,8 +21,9 @@ os.environ.update(
     SUEDE_PROJECTS=os.path.join(tempfile.mkdtemp(prefix="suede-test-projects-"), "projects.json"),
 )
 
-# The suite also runs inside dispatched workers, whose marker would make every session in a test a worker's.
-os.environ.pop("SUEDE_WORKER", None)
+# The suite also runs inside Claude sessions and dispatched workers, whose marks would make every test one of theirs.
+for mark in ("SUEDE_WORKER", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID"):
+    os.environ.pop(mark, None)
 
 # A test must never label or read the owner's live Rex; tests that need `rex` put a fake on PATH.
 os.environ.pop("REX_BIN_DIR", None)

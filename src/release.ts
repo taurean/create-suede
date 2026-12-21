@@ -3,7 +3,10 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import * as prompts from '@clack/prompts';
 import { nextChronver, todayChronver } from './chronver.ts';
+import type { Flags } from './args.ts';
+import type { Context } from './context.ts';
 import { run } from './exec.ts';
+import { hasOrigin, isDirty } from './git.ts';
 import { replaceVersionText } from './manifest.ts';
 import { findProjectRoot, NOT_A_PROJECT } from './project.ts';
 import { paint } from './style.ts';
@@ -14,9 +17,6 @@ import {
 	type SemverLevel,
 	type Versioning
 } from './versioning.ts';
-import { hasOrigin, isDirty } from './worktree.ts';
-
-export const RELEASE_USAGE = 'Commits the version bump on this branch. --tag tags merged main.';
 
 const RELEASE_SUBJECT_PREFIX = 'chore(release):';
 
@@ -88,8 +88,8 @@ async function chooseVersion(
 	return bumpSemver(current, level);
 }
 
-export async function runRelease(levelArgument: string | undefined): Promise<void> {
-	const root = findProjectRoot(process.cwd());
+async function cutRelease(cwd: string, levelArgument: string | undefined): Promise<void> {
+	const root = findProjectRoot(cwd);
 	if (!root) throw new Error(NOT_A_PROJECT);
 
 	const branch = (await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], root)).trim();
@@ -124,8 +124,8 @@ export async function runRelease(levelArgument: string | undefined): Promise<voi
 	);
 }
 
-export async function runReleaseTag(): Promise<void> {
-	const root = findProjectRoot(process.cwd());
+async function tagRelease(cwd: string): Promise<void> {
+	const root = findProjectRoot(cwd);
 	if (!root) throw new Error(NOT_A_PROJECT);
 
 	const remote = await hasOrigin(root);
@@ -143,4 +143,8 @@ export async function runReleaseTag(): Promise<void> {
 		`Tagged ${paint('bold', version)} on ${paint('cyan', commit.slice(0, 7))} ${paint('dim', subject)}`
 	);
 	if (!remote) prompts.log.message(paint('dim', 'No origin remote, so the tag stays local.'));
+}
+
+export async function runRelease({ cwd }: Context, [level]: string[], flags: Flags): Promise<void> {
+	await (flags.tag ? tagRelease(cwd) : cutRelease(cwd, level));
 }

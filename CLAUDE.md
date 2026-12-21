@@ -2,16 +2,23 @@
 
 ## What this is
 
-create-suede is the command-line tool for
-[suede](https://github.com/taurean/suede), a project template. It ships two
-binaries:
+create-suede is Suede's command line, and the way to start a project from its
+template, [suede](https://github.com/taurean/suede). It ships two binaries:
 
 - `create-suede`, run as `pnpm create suede`, scaffolds a new project from
-  suede's latest tag.
-- `suede` runs the commands inside a project: `new`, `task`, `done`, `release`.
-  It hands every other command to Suede's own program, described under "Suede's
-  own files" below: `setup`, `update` and `lock` to the package's `bin/suede`,
-  the rest to the root-owned locked copy that they make (`src/routing.ts`).
+  the template's latest tag.
+- `suede` runs a person's day: `src/commands.ts` lists its commands. It hands
+  every other command to Suede's own program, described under "Suede's own
+  files" below: `setup`, `update` and `lock` to the package's `bin/suede`, the
+  rest to the root-owned locked copy that they make.
+
+The two programs share the work by what is at stake. The Python in the locked
+copy does whatever Claude may run, and whatever reads `~/.suede`, deletes,
+closes or merges. It takes complete arguments and never asks.
+Claude's sandbox lets every command of it out, so each one refuses by itself
+what Claude may not do (`person_only`, `needs_a_yes`). The TypeScript asks,
+shows, moves the terminal and builds a person's worktree. Its menus get their
+data from `suede list --json`.
 
 Other projects depend on this tool, and the README is the user-facing contract
 for every command. A change in behaviour is a change to that contract: update
@@ -19,8 +26,8 @@ the README with it.
 
 ## Stack
 
-Node 22 or later, TypeScript, pnpm. Runtime dependencies are `@bomb.sh/args`,
-`@clack/prompts`, and `giget`.
+Node 22 or later, TypeScript, pnpm. The one runtime dependency is
+`@clack/prompts`.
 
 | Command      | What it does                                     |
 | ------------ | ------------------------------------------------ |
@@ -51,15 +58,14 @@ runs the scoped tests outside it.
 - `package.json#suede` records which suede tag this repo's own setup came from
   (`from`) and its version scheme (`versioning`). The `suede` commands read
   this same field in the projects they manage.
-- The working directory is read in each command's `run*` entry function and
-  passed down, e.g. `findProjectRoot(process.cwd())` in `src/release.ts`.
-  Command-line arguments are parsed in the two bin entry files
-  (`src/bin/suede.ts`, `src/bin/create-suede.ts`) and passed to `run*` as
-  values. The one exception is `runVersion()`, which reads `process.argv[1]`
-  itself to find where the CLI is installed. Helpers do not read the working
-  directory, arguments, or environment variables; they take them as arguments.
-  They may read the platform, the home directory, and what the terminal
-  supports.
+- The two bin entry files read the arguments, the working directory and the
+  environment, and pass them to each command's `run*` as values: a `Context`
+  (`src/context.ts`), the words and the flags. The one exception is
+  `runVersion()`, which reads `process.argv[1]` and the working directory
+  itself. Helpers take them as arguments. They may read the platform, the home
+  directory, and what the terminal supports.
+- A command that needs an answer asks through `src/ask.ts`, which stops and
+  names what is missing where nobody can answer.
 
 ## Suede's own files
 
@@ -96,6 +102,9 @@ and `update` refuse a machine that was locked from there.
   nor `suede setup` or `suede update` without `--root`. They act on the real
   `~/.claude`, `~/.suede` and projects. For any other command except `--help`,
   set `SUEDE_STATE_DIR` and `SUEDE_PROJECTS` to scratch paths.
+- To see a command work, put `tests/stand-ins` first on `PATH` and use `--root`.
+  `tests/stand-ins/terminal --help` runs one in a simulated terminal and prints
+  each screen; `tests/stand-ins/gh` stands in for GitHub.
 - To see a change to `setup`, `update`, `lock`, `install` or `doctor` work, run
   `npm pack`, install the tarball with `npm install -g --prefix <scratch>`, and
   run its `suede --root <scratch folder> setup --no-backup`. For the backup, put

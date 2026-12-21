@@ -22,7 +22,8 @@ OUTPUT_TAIL_LINES = 40
 OUTPUT_TAIL_CHARS = 4000
 TIMED_OUT = 124
 ROOT_MARKER = ".suede-root"
-OTHER_HOMES = ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
+# `src/scratch-root.ts` takes the same names out of the npm package's own environment.
+OTHER_HOMES = ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "ZDOTDIR")
 GITHUB_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
 REMOTE_REPOSITORY = re.compile(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).*?([^/:]+?)(?:\.git)?/?")
 
@@ -70,6 +71,11 @@ def enter_root(args: List[str]) -> List[str]:
         for name in OTHER_HOMES + GITHUB_TOKENS:
             os.environ.pop(name, None)
     return args
+
+
+def in_claude_session() -> bool:
+    """Whether Claude runs this. With `--root`, a session counts as a person who tries Suede out."""
+    return not ROOT and bool(os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDECODE"))
 
 
 def shown(path: str) -> str:
@@ -128,26 +134,38 @@ def block(message: str) -> None:
     sys.exit(2)
 
 
-def run(cmd, cwd: Optional[str] = None, timeout: int = 600, shell: bool = False) -> Tuple[int, str]:
+def run(cmd, cwd: Optional[str] = None, timeout: int = 600, shell: bool = False,
+        errors: Optional[List[str]] = None) -> Tuple[int, str]:
+    """The exit code and all that the command printed, to show to a person. `read` is for output that is parsed."""
     try:
         proc = subprocess.run(
             cmd,
             cwd=cwd,
             shell=shell,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.STDOUT if errors is None else subprocess.PIPE,
             timeout=timeout,
             universal_newlines=True,
         )
+        if errors is not None:
+            errors.append(proc.stderr)
         return proc.returncode, proc.stdout
     except subprocess.TimeoutExpired as exc:
-        return TIMED_OUT, "%s\ntimed out after %ss" % (exc.stdout or "", timeout)
+        return TIMED_OUT, "%s%s\ntimed out after %ss" % (exc.stdout or "", exc.stderr or "", timeout)
     except OSError as exc:
         return 127, str(exc)
 
 
+def read(cmd: List[str], cwd: Optional[str] = None, timeout: int = 600) -> Tuple[int, str, str]:
+    """The exit code, stdout and stderr. A tool may warn on stderr while it succeeds."""
+    errors: List[str] = []
+    code, out = run(cmd, cwd=cwd, timeout=timeout, errors=errors)
+    return code, out, "".join(errors)
+
+
 def git(args: List[str], cwd: str, timeout: int = 30) -> Tuple[int, str]:
-    code, out = run(["git"] + args, cwd=cwd, timeout=timeout)
+    """The exit code and stdout. Where a failure is shown to a person, use `run` or `read`, which have git's reason."""
+    code, out, _ = read(["git"] + args, cwd=cwd, timeout=timeout)
     return code, out.strip()
 
 
@@ -263,17 +281,22 @@ def task_name(path: str) -> str:
 def changed_files(root: str, base: str) -> List[str]:
     code, merge_base = git(["merge-base", base, "HEAD"], root)
     start = merge_base if code == 0 and merge_base else base
-    _, tracked = git(["diff", "--name-only", start], root)
-    _, untracked = git(["ls-files", "--others", "--exclude-standard"], root)
-    return sorted(set(filter(None, tracked.splitlines() + untracked.splitlines())))
+    names = []
+    for question in (["diff", "--name-only", start], ["ls-files", "--others", "--exclude-standard"]):
+        code, listed, errors = read(["git"] + question, cwd=root, timeout=30)
+        if code != 0:
+            raise RuntimeError("cannot list the changed files in %s: %s" % (root, tail(listed + errors)))
+        names += listed.splitlines()
+    return sorted(set(names))
 
 
 def fingerprint(root: str) -> str:
     """Identifies what is in the working tree: the path, mode and content of every tracked file, and of every untracked
     file that is not ignored. Staging and committing keep it, so a test run counts for the commit made after it."""
-    code, listed = run(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root, timeout=30)
+    code, listed, errors = read(["git", "ls-files", "-z", "--cached", "--others", "--exclude-standard"], cwd=root,
+                                timeout=30)
     if code != 0:
-        raise RuntimeError("cannot list the files in %s: %s" % (root, tail(listed)))
+        raise RuntimeError("cannot list the files in %s: %s" % (root, tail(listed + errors)))
     digest = hashlib.sha1()
     for name in sorted(set(filter(None, listed.split("\0")))):
         try:

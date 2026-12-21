@@ -76,7 +76,7 @@ class LocationTest(unittest.TestCase):
         kettle = make_repo(os.path.join(self.base, "kettle"), "kettle")
         with mock.patch("sys.stdout"), mock.patch.object(cli, "SOURCE_ROOT", lib.SOURCE_ROOT), \
                 mock.patch.object(installation, "LOCK_ROOT", lib.SOURCE_ROOT):
-            cli.cmd_init(argparse.Namespace(path=kettle, cloud=False))
+            cli.cmd_init(argparse.Namespace(path=kettle, cloud=False, keep_existing=False, hooks_only=False))
         with open(os.path.join(self.at_home, "projects.json")) as handle:
             self.assertEqual(json.load(handle), {"kettle": kettle})
         self.assertEqual(cli.project_repo("kettle"), kettle)
@@ -267,7 +267,7 @@ class SeedTest(RegistryTest):
 class RegisterTest(RegistryTest):
     def init(self, path):
         with mock.patch("sys.stdout"):
-            cli.cmd_init(argparse.Namespace(path=path, cloud=False))
+            cli.cmd_init(argparse.Namespace(path=path, cloud=False, keep_existing=False, hooks_only=False))
 
     def test_a_new_project_registers_on_init_and_is_rekeyed_once_named(self):
         app = self.repo("new-app")

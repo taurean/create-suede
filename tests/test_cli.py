@@ -2,13 +2,14 @@ import contextlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import types
 import unittest
 from unittest import mock
 
-from suede import attestation, cli, lib, session
+from suede import attestation, cli, guard, lib, session
 
 WORKER_SETTINGS = {"env": {"SUEDE_WORKER": "1"}}
 
@@ -175,6 +176,64 @@ class TierArgumentTest(unittest.TestCase):
             self.assertEqual(parser.parse_args(["pr", "--tier", tier, "--title", "t", "--body-file", "b"]).tier, tier)
 
 
+class ToolWarningTest(unittest.TestCase):
+    """`git` and `claude` warn on stderr each time they are called, and do their work. In `demo`, `list.txt` differs
+    between main and `task`, and `new.txt` is untracked."""
+
+    @classmethod
+    def setUpClass(cls):
+        base = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(base.cleanup)
+        cls.repo = os.path.join(os.path.realpath(base.name), "demo")
+        cls.tools = os.path.join(base.name, "bin")
+        git(base.name, "init", "-q", "-b", "main", cls.repo)
+        cls.write(".git/config", "[user]\n\temail = test@example.com\n\tname = Test\n"
+                                 "[remote \"origin\"]\n\turl = https://github.com/o/recipes.git\n")
+        cls.write("list.txt", "one\n")
+        git(cls.repo, "add", "list.txt")
+        git(cls.repo, "commit", "-q", "-m", "one")
+        git(cls.repo, "switch", "-q", "-c", "task")
+        cls.write("list.txt", "task\n", "w")
+        git(cls.repo, "commit", "-q", "-a", "-m", "task")
+        git(cls.repo, "switch", "-q", "main")
+        cls.write("list.txt", "main\n", "w")
+        git(cls.repo, "commit", "-q", "-a", "-m", "main")
+        git(cls.repo, "update-ref", "refs/remotes/origin/main", "main")
+        cls.write("new.txt", "")
+        os.mkdir(cls.tools)
+        for name, does in (("git", 'exec "%s" "$@"' % shutil.which("git")),
+                           ("claude", "echo '[{\"id\": \"1a2b\"}]'")):
+            path = os.path.join(cls.tools, name)
+            cls.write(path, "#!/bin/sh\necho 'warning: the cache is read-only' >&2\n%s\n" % does)
+            os.chmod(path, 0o755)
+
+    @classmethod
+    def write(cls, name, text, mode="a"):
+        with open(os.path.join(cls.repo, name), mode) as handle:
+            handle.write(text)
+
+    def setUp(self):
+        path = mock.patch.dict(os.environ, {"PATH": self.tools + os.pathsep + os.environ["PATH"]})
+        path.start()
+        self.addCleanup(path.stop)
+
+    def test_what_suede_reads_from_git_is_without_the_warning(self):
+        self.assertEqual((lib.repo_root(self.repo), lib.current_branch(self.repo), lib.project_name(self.repo)),
+                         (self.repo, "main", "recipes"))
+        self.assertEqual(lib.changed_files(self.repo, "main"), ["new.txt"])
+        self.assertRegex(cli.must(["git", "rev-parse", "HEAD"], cwd=self.repo), "^[0-9a-f]{40}$")
+
+    def test_the_guard_still_sees_that_a_commit_is_on_main(self):
+        reason = guard.check_command("git commit -m x", guard.Scope(self.repo))
+        self.assertIn("committing on `main` is not allowed", reason or "allowed")
+
+    def test_a_conflict_names_only_the_file(self):
+        self.assertEqual(cli.conflicted_files(self.repo, "main", "task"), ["list.txt"])
+
+    def test_the_sessions_claude_lists_are_read(self):
+        self.assertEqual(cli.listed_sessions(self.repo), ([{"id": "1a2b"}], ""))
+
+
 class DispatchTest(unittest.TestCase):
     """`suede dispatch` against a repository `demo` with `claude` stubbed, so the command it builds is visible."""
 
@@ -259,7 +318,7 @@ class DispatchTest(unittest.TestCase):
                     (cli.cmd_work, types.SimpleNamespace(repo=self.repo, task="fonts"), "work"))
         for handler, args, name in commands:
             with mock.patch.object(os, "getcwd", return_value=reviewer), mock.patch.object(os, "execvp") as started, \
-                    self.assertRaises(SystemExit) as refused:
+                    mock.patch.dict(os.environ, {"CLAUDECODE": "1"}), self.assertRaises(SystemExit) as refused:
                 handler(args)
             self.assertIn("`suede %s` is the orchestrator's" % name, str(refused.exception))
             started.assert_not_called()

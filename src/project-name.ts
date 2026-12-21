@@ -13,7 +13,7 @@ export function validateProjectName(name: string | undefined): string | undefine
 	return undefined;
 }
 
-/** `~/Developer/<name>/main`: the project's main checkout, inside its container. */
+/** `~/Developer/<name>`, the project's main checkout. */
 export function projectDirFor(name: string): string {
-	return join(homedir(), 'Developer', name, 'main');
+	return join(homedir(), 'Developer', name);
 }

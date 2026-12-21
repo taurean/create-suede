@@ -94,3 +94,15 @@ export function replaceVersionText(
 		replaced++ < count ? `${key}${JSON.stringify(to)}` : match
 	);
 }
+
+/** What the owner of the template switched on for it, and nobody chose for the new project. */
+const OPT_INS = 'standard_automerge_since|ci_trusted|deploys_on_merge';
+
+/** Gives the template's `suede.json` the project's name, and takes out the opt-ins. Edited as text to keep its layout. */
+export function applyToSuedeJson(source: string, name: string): string {
+	const optIn = new RegExp(`\\s*"(?:${OPT_INS})"\\s*:\\s*(?:"[^"]*"|\\w+)\\s*?,?`, 'g');
+	return source
+		.replace(/("project"\s*:\s*)"[^"]*"/, `$1${JSON.stringify(name)}`)
+		.replace(optIn, '')
+		.replace(/,(\s*\}\s*)$/, '$1');
+}

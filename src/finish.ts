@@ -1,0 +1,121 @@
+import type { Flags } from './args.ts';
+import { askYesOrNo, choose } from './ask.ts';
+import { Exit, type Context } from './context.ts';
+import { askLocked, NeedsYes, runLocked } from './locked-copy.ts';
+import {
+	findProject,
+	findTask,
+	projectHere,
+	readOverview,
+	requireProject,
+	taskHere,
+	titleOf,
+	usable,
+	type Overview,
+	type Project,
+	type Task
+} from './projects.ts';
+import { whileWorking } from './style.ts';
+
+const NOT_SUBMITTED = 'Not submitted yet. Try suede pr first.';
+
+interface PullRequest {
+	checkout: string;
+	number: number;
+}
+
+function runOrExit(context: Context, args: string[]): void {
+	const code = runLocked(context, args);
+	if (code !== 0) throw new Exit(code);
+}
+
+/** The flags as the locked copy takes them, but for those in `left`. */
+function passedOn(flags: Flags, ...left: string[]): string[] {
+	return Object.entries(flags)
+		.filter(([name]) => !left.includes(name))
+		.flatMap(([name, value]) => (value === true ? [`--${name}`] : [`--${name}`, String(value)]));
+}
+
+export async function runTest(context: Context, _words: string[], flags: Flags): Promise<void> {
+	runOrExit(context, ['test', ...passedOn(flags)]);
+}
+
+export async function runPr(context: Context, _words: string[], flags: Flags): Promise<void> {
+	runOrExit(context, ['pr', ...passedOn(flags)]);
+}
+
+function pullRequestOf(project: Project, task: Task | undefined): PullRequest {
+	if (!task?.pr) throw new Error(NOT_SUBMITTED);
+	return { checkout: project.checkout, number: task.pr.number };
+}
+
+function readPullRequest(
+	overview: Overview,
+	first: string,
+	second?: string
+): PullRequest | Project {
+	const named = findProject(overview, first);
+	if (named && second === undefined) return named;
+	const project = second === undefined ? projectHere(overview) : requireProject(overview, first);
+	const wanted = second ?? first;
+	const task = project && findTask(project, wanted);
+	if (!project) throw new Error(`No project called ${first}. Try suede list.`);
+	if (!task) throw new Error(`${project.name} has no task called ${wanted}.`);
+	return pullRequestOf(project, task);
+}
+
+async function choosePullRequest(context: Context, projects: Project[]): Promise<PullRequest> {
+	const open = projects
+		.flatMap((project) => project.tasks.map((task) => ({ project, task })))
+		.filter(({ task }) => task.pr)
+		.sort(
+			(a, b) =>
+				Number(b.task.state === 'ready to merge') - Number(a.task.state === 'ready to merge')
+		);
+	if (open.length === 0) throw new Error('No pull requests are ready.');
+	const { project, task } = await choose(context, {
+		message: 'Which pull request?',
+		missing: `suede merge needs a task: ${open.map(({ project, task }) => `${project.name} ${task.label}`).join(', ')}`,
+		options: open.map((value) => ({
+			value,
+			label: titleOf(value.project, value.task),
+			hint: value.task.state
+		}))
+	});
+	return pullRequestOf(project, task);
+}
+
+async function findPullRequest(context: Context, [first, second]: string[]): Promise<PullRequest> {
+	const overview = await readOverview(context, { askGitHub: true });
+	if (overview.github) throw new Error(`${overview.github}. Nothing was merged.`);
+	const here = projectHere(overview);
+	if (first !== undefined) {
+		const found = readPullRequest(overview, first, second);
+		return 'number' in found ? found : choosePullRequest(context, [found]);
+	}
+	if (here && overview.here?.task) return pullRequestOf(here, taskHere(overview));
+	return choosePullRequest(context, here ? [here] : usable(overview));
+}
+
+export async function runMerge(context: Context, words: string[], flags: Flags): Promise<void> {
+	let args = ['merge', ...passedOn(flags)];
+	if (flags.pr === undefined) {
+		const { checkout, number } = await findPullRequest(context, words);
+		args = [
+			'merge',
+			...passedOn(flags, 'project', 'repo'),
+			...['--repo', checkout, '--pr', String(number)]
+		];
+	}
+	try {
+		console.log((await whileWorking('Merging', () => askLocked(context, args))).trimEnd());
+	} catch (error) {
+		if (!(error instanceof NeedsYes)) throw error;
+		const yes = await askYesOrNo(context, {
+			message: `${error.message} Merge it?`,
+			missing: `${error.message} Nothing was merged. Run this in a terminal to say yes.`
+		});
+		if (yes) runOrExit(context, [...args, '--without-review']);
+		else console.log('Nothing merged.');
+	}
+}

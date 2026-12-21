@@ -33,12 +33,12 @@ class GitHub:
         self.folder = folder
         self.signed_in = True
 
-    def run(self, args):
+    def run(self, args, cwd=None):
         try:
-            answer = stand_in.answer(args, self.folder if self.signed_in else None)
+            answer = stand_in.answer(args, self.folder if self.signed_in else None, cwd)
         except stand_in.Refused as refused:
             return subprocess.CompletedProcess(args, refused.code, "", str(refused) + "\n")
-        return subprocess.CompletedProcess(args, 0, json.dumps(answer), "")
+        return subprocess.CompletedProcess(args, 0, answer if isinstance(answer, str) else json.dumps(answer), "")
 
     def git(self, *args):
         return places.git_run(["git", "--git-dir", os.path.join(self.folder, "repository.git"), "-c", "user.name=other",

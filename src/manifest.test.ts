@@ -4,6 +4,7 @@ import {
 	applyToDemoPage,
 	applyToPackageLock,
 	applyToWranglerConfig,
+	applyToSuedeJson,
 	replaceVersionText,
 	detectIndent
 } from './manifest.ts';
@@ -144,6 +145,22 @@ describe('replaceVersionText', () => {
 	it('treats dots in the old version literally', () => {
 		expect(replaceVersionText('"version": "2026x9x30"', '2026.9.30', 'n', 1)).toBe(
 			'"version": "2026x9x30"'
+		);
+	});
+});
+
+describe('applyToSuedeJson', () => {
+	it("names the project and drops the template owner's opt-ins, wherever they are", () => {
+		const source = `{
+	"project": "suede",
+	"standard_automerge_since": "2026-10-01T00:00:00Z",
+	"protected_branches": ["main"],
+	"ci_trusted": true,
+	"deploys_on_merge": true
+}
+`;
+		expect(applyToSuedeJson(source, 'demo')).toBe(
+			'{\n\t"project": "demo",\n\t"protected_branches": ["main"]\n}\n'
 		);
 	});
 });

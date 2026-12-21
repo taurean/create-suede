@@ -26,7 +26,7 @@ export interface VersionReport {
 }
 
 /** The installed package's own version. The bundle sits in dist/, one level below package.json. */
-function installedVersion(): string {
+export function installedVersion(): string {
 	const manifest = JSON.parse(readFileSync(new URL('../package.json', import.meta.url), 'utf8'));
 	return (manifest as { version: string }).version;
 }

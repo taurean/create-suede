@@ -24,7 +24,7 @@ function write(root: string, path: string, content: string): void {
 }
 
 /**
- * A sibling layout like the one `suede task` builds: `main` is the
+ * A sibling layout like that of an older project: `main` is the
  * repository's main checkout, and `task` is a `git worktree add` of it.
  */
 describe('linkEnvFiles', () => {

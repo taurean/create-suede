@@ -144,7 +144,7 @@ class MergeInProjectTest(ProjectCheckout):
         write(self.checkout, PBXPROJ, "team = MINE\n")
         self.merge_on_github("Sources/App.swift")
         self.assertEqual(self.merge(), "merged https://github.com/o/r/pull/7 (on your say-so)\n"
-                                       "pulled %s to %s\n" % (self.checkout, self.head(self.dev)[:7]))
+                                       "pulled %s to %s\n\u2713 Merged x\n" % (self.checkout, self.head(self.dev)[:7]))
         self.assertEqual(read(self.checkout, PBXPROJ), "team = MINE\n")
 
     def test_a_merge_that_cannot_pull_still_reports_the_merge(self):

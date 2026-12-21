@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A stand-in for `gh`, so that Suede's backup of `@home` can be tried without GitHub.
+"""A stand-in for `gh`, so that Suede can be tried without GitHub.
 
 Put its folder first on PATH, and name a folder of its own in STAND_IN_GH:
 
@@ -8,13 +8,36 @@ Put its folder first on PATH, and name a folder of its own in STAND_IN_GH:
 
 The person signed in is `someone`, whose account id is 100. Without STAND_IN_GH nobody is signed in.
 
-The folder stands for GitHub, and is made when it is new. It has at most one repository, so name another folder
-before you try `setup --backup <other name>`:
+The folder stands for GitHub, and is made when it is new:
+
+  offline          while there is a file of this name, GitHub cannot be reached
+  slow             while there is one, every call takes as many seconds as it says
+  calls            every call that was made, one per line
+
+PROJECTS
+
+A project is on this GitHub when its `origin` is a bare repository of the name `<project>.git`, wherever that lies:
+
+  git init --bare --initial-branch=main <somewhere>/pantry.git
+  git -C <project> remote add origin <somewhere>/pantry.git
+
+`projects/<project>.json` holds the rest, and is made at the first call. Change it to change what GitHub says:
+
+  permission       ADMIN, WRITE or READ: what `someone` may do there
+  checks           what CI says of a commit that `commits` does not name: SUCCESS, FAILURE, PENDING, or null for no CI
+  commits          what CI says of single commits, as {"<sha>": "FAILURE"}
+  closes_issues    whether a merge closes the issues that the pull request names, as GitHub does
+  issues, prs      by number
+
+`gh pr merge <number> --squash`, run in a project's folder, merges as the page on GitHub does.
+`gh repo list` names every project of the folder, and `gh repo clone <project> <folder>` clones it.
+
+THE BACKUP OF @home
+
+It has at most one repository, so name another folder before you try `setup --backup <other name>`:
 
   repository.git   the bare repository, which Suede pushes to
   repository.json  its id, name, owner, privacy, and whether `someone` may push to it
-  offline          while there is a file of this name, GitHub cannot be reached
-  calls            every call that was made, one per line
 
 Look at what was backed up:
 
@@ -34,18 +57,16 @@ Another Mac that pushes to the same backup:
   git update-ref refs/heads/main $(git -c user.name=other -c user.email=other@localhost \\
       commit-tree 'main^{tree}' -p main -m "From another Mac")
 
-It answers only the calls that Suede's backup and `suede doctor` make, and fails on any other:
-
-  gh api user
-  gh api repos/<owner>/<name>
-  gh api repositories/<id>
-  gh api user/repos -f name=<name> -F private=true
-  gh auth status
+It answers only the calls that Suede makes, and fails on any other.
 """
+import argparse
 import json
 import os
+import re
 import subprocess
 import sys
+import threading
+import time
 
 ACCOUNT = {"login": "someone", "id": 100}
 
@@ -91,8 +112,284 @@ def create(folder, fields):
     return repository
 
 
-def answer(args, folder):
-    """What `gh <args>` prints as JSON, or `Refused`."""
+NEW_PROJECT = {"permission": "ADMIN", "checks": "SUCCESS", "commits": {}, "closes_issues": True, "issues": {}, "prs": {}}
+CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b", re.IGNORECASE)
+CONCLUSIONS = {"SUCCESS": "success", "FAILURE": "failure", "PENDING": None}
+STARTED, COMPLETED = "2026-12-16T10:00:00Z", "2026-12-16T10:02:00Z"
+
+
+def git(repository, *args):
+    proc = subprocess.run(["git", "--git-dir", repository, "-c", "user.name=GitHub", "-c", "user.email=noreply@localhost"]
+                          + list(args), stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+    if proc.returncode != 0:
+        raise Refused("stand-in gh: `git %s` said: %s" % (args[0], proc.stderr.strip()))
+    return proc.stdout.strip()
+
+
+class Project:
+    """A project on this GitHub: the bare repository that `origin` names, and what lies beside it in a JSON file."""
+
+    def __init__(self, folder, repository):
+        self.repository = repository
+        self.name = os.path.basename(repository)[:-len(".git")]
+        self.path = os.path.join(folder, "projects", self.name + ".json")
+        self.url = "https://github.com/someone/" + self.name
+        try:
+            with open(self.path) as handle:
+                self.data = json.load(handle)
+        except FileNotFoundError:
+            self.data = json.loads(json.dumps(dict(NEW_PROJECT, repository=repository)))
+            self.save()
+
+    def save(self):
+        os.makedirs(os.path.dirname(self.path), exist_ok=True)
+        staged = "%s.%d.%d" % (self.path, os.getpid(), threading.get_ident())
+        with open(staged, "w") as handle:
+            json.dump(self.data, handle, indent=2)
+            handle.write("\n")
+        os.replace(staged, self.path)
+
+    def next_number(self):
+        return max([0] + [int(number) for kind in ("issues", "prs") for number in self.data[kind]]) + 1
+
+    def head_of(self, pr):
+        """An open pull request follows its branch; a merged or closed one keeps the commit it had."""
+        return git(self.repository, "rev-parse", "refs/heads/" + pr["headRefName"]) if pr["state"] == "OPEN" \
+            else pr["headRefOid"]
+
+    def ci(self, commit):
+        return self.data["commits"].get(commit, self.data["checks"])
+
+    def issue(self, number):
+        return self.data["issues"].get(str(number)) or self.gone("issue", number)
+
+    def gone(self, kind, number):
+        raise Refused("GraphQL: Could not resolve to %s with the number of %s. (repository.%s)" % (
+            "an Issue" if kind == "issue" else "a PullRequest", number, kind))
+
+    def shown_issue(self, number):
+        return dict({"body": "", "labels": [], "milestone": None, "comments": [], "author": ACCOUNT,
+                     "createdAt": STARTED}, **dict(self.issue(number), number=int(number),
+                                                   url="%s/issues/%s" % (self.url, number)))
+
+    def shown_pr(self, number):
+        pr = self.data["prs"].get(str(number)) or self.gone("pullRequest", number)
+        head = self.head_of(pr)
+        state = self.ci(head)
+        conclusion = "" if state == "PENDING" else state
+        return dict(pr, number=int(number), url="%s/pull/%s" % (self.url, number), headRefOid=head,
+                    statusCheckRollup=[] if state is None else [
+                        {"__typename": "CheckRun", "name": "checks", "workflowName": "ci", "status": "COMPLETED",
+                         "conclusion": conclusion}],
+                    files=[{"path": path} for path in git(self.repository, "diff", "--name-only", "refs/heads/%s...%s"
+                                                          % (pr["baseRefName"], head)).splitlines()])
+
+    def find_pr(self, wanted, branch):
+        """The pull request that `gh pr <verb> [<number>|<url>|<branch>]` means."""
+        prs = self.data["prs"]
+        number = str(wanted).rsplit("/", 1)[-1] if wanted else ""
+        if number in prs:
+            return number
+        ours = [key for key, pr in prs.items() if pr["headRefName"] == (wanted or branch)]
+        if not ours:
+            raise Refused('no pull requests found for branch "%s"' % (wanted or branch))
+        return sorted(ours, key=lambda key: (prs[key]["state"] == "OPEN", int(key)))[-1]
+
+    def merge(self, number, expected):
+        pr = self.data["prs"][number]
+        head, base = self.head_of(pr), "refs/heads/" + pr["baseRefName"]
+        if expected not in (None, head):
+            raise Refused("GraphQL: Head branch was modified. Review and try the merge again. (mergePullRequest)")
+        tree = git(self.repository, "merge-tree", "--write-tree", base, head)
+        commit = git(self.repository, "commit-tree", tree, "-p", base, "-m",
+                     "%s (#%s)" % (pr["title"], number), "-m", pr["body"])
+        git(self.repository, "update-ref", base, commit)
+        git(self.repository, "update-ref", "refs/pull/%s/head" % number, head)
+        pr.update(state="MERGED", headRefOid=head, mergeCommit={"oid": commit})
+        if self.data["closes_issues"]:
+            for issue in CLOSING.findall(pr["body"]):
+                if issue in self.data["issues"]:
+                    self.data["issues"][issue]["state"] = "CLOSED"
+
+
+def words_and_flags(args, *switches):
+    """`args` as the words in it and its flags, of which `switches` take no value."""
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False, exit_on_error=False)
+    for name in switches:
+        parser.add_argument("--" + name, action="store_true")
+    for name in {arg[2:].split("=")[0] for arg in args if arg.startswith("--")} - set(switches):
+        parser.add_argument("--" + name)
+    flags, words = parser.parse_known_args(args)
+    return words, {name.replace("_", "-"): value for name, value in vars(flags).items() if value not in (None, False)}
+
+
+def fields_of(shown, flags):
+    return {field: shown[field] for field in flags["json"].split(",")}
+
+
+def read_file(path):
+    with open(path) as handle:
+        return handle.read()
+
+
+def about_issues(project, verb, words, flags):
+    issues = project.data["issues"]
+    if verb == "list":
+        state = flags.get("state", "open").upper()
+        return [fields_of(project.shown_issue(number), flags) for number in sorted(issues, key=int, reverse=True)
+                if state in ("ALL", issues[number]["state"])]
+    if verb == "view":
+        number = words[0]
+        if number in project.data["prs"]:
+            return fields_of(project.shown_pr(number), flags)
+        return fields_of(project.shown_issue(number), flags)
+    if verb == "create":
+        number = str(project.next_number())
+        issues[number] = {"title": flags["title"], "state": "OPEN", "body": read_file(flags["body-file"])}
+        project.save()
+        return "%s/issues/%s" % (project.url, number)
+    if verb == "close":
+        project.issue(words[0]).update(state="CLOSED", stateReason=flags.get("reason", "completed"))
+        project.save()
+        return ""
+    return None
+
+
+def about_prs(project, verb, words, flags, cwd):
+    prs = project.data["prs"]
+    if verb == "list":
+        shown = [project.shown_pr(number) for number in sorted(prs, key=int, reverse=True)
+                 if flags.get("state", "open").upper() in ("ALL", prs[number]["state"])
+                 and flags.get("head", prs[number]["headRefName"]) == prs[number]["headRefName"]]
+        return [fields_of(pr, flags) for pr in shown]
+    if verb == "create":
+        if flags["head"] in [pr["headRefName"] for pr in prs.values() if pr["state"] == "OPEN"]:
+            raise Refused("a pull request for branch %s already exists" % flags["head"])
+        number = str(project.next_number())
+        prs[number] = {"title": flags["title"], "body": read_file(flags["body-file"]), "state": "OPEN",
+                       "isDraft": "draft" in flags, "headRefName": flags["head"], "baseRefName": flags["base"],
+                       "comments": []}
+        project.save()
+        return "%s/pull/%s" % (project.url, number)
+    branch = subprocess.run(["git", "symbolic-ref", "--quiet", "--short", "HEAD"], cwd=cwd, stdout=subprocess.PIPE,
+                            universal_newlines=True).stdout.strip()
+    number = project.find_pr(words[0] if words else None, branch)
+    pr = prs[number]
+    if verb == "view":
+        return fields_of(project.shown_pr(number), flags)
+    if verb == "checks":
+        state = project.ci(project.head_of(pr))
+        if state is None:
+            raise Refused("no checks reported on the '%s' branch" % pr["headRefName"])
+        return [fields_of({"name": "checks", "workflow": "ci", "link": project.url + "/actions/runs/1/job/1",
+                           "bucket": {"SUCCESS": "pass", "FAILURE": "fail", "PENDING": "pending"}[state],
+                           "startedAt": STARTED, "completedAt": COMPLETED}, flags)]
+    if verb == "edit":
+        pr.update(title=flags.get("title", pr["title"]),
+                  body=read_file(flags["body-file"]) if "body-file" in flags else pr["body"])
+    elif verb == "ready":
+        pr["isDraft"] = "undo" in flags
+    elif verb == "comment":
+        pr["comments"].append({"body": read_file(flags["body-file"])})
+    elif verb == "merge" and "squash" in flags:
+        project.merge(number, flags.get("match-head-commit"))
+    elif verb == "close":
+        pr.update(headRefOid=project.head_of(pr), state="CLOSED")
+    else:
+        return None
+    project.save()
+    return ""
+
+
+def about_api(project, path, flags, method):
+    """`gh api repos/{owner}/{repo}/<path>`."""
+    if path.startswith("statuses/") and method == "POST":
+        return {}
+    if path.startswith("git/refs/heads/") and method == "DELETE":
+        git(project.repository, "update-ref", "-d", "refs/heads/" + path[len("git/refs/heads/"):])
+        return ""
+    if method != "GET":
+        return None
+    if path.startswith("actions/runs"):
+        runs = [{"path": ".github/workflows/ci.yml", "created_at": STARTED, "conclusion": CONCLUSIONS[state],
+                 "head_sha": sha, "html_url": project.url + "/actions/runs/1"}
+                for sha, state in project.data["commits"].items() if state]
+        return {"workflow_runs": runs}
+    if path.startswith("compare/"):
+        base, head = path[len("compare/"):].split("...")
+        return {"behind_by": int(git(project.repository, "rev-list", "--count", head + ".." + base))}
+    return None
+
+
+def project_at(folder, cwd):
+    proc = subprocess.run(["git", "remote", "get-url", "origin"], cwd=cwd, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, universal_newlines=True)
+    url = proc.stdout.strip()
+    if not url:
+        raise Refused("no git remotes found")
+    if not url.endswith(".git"):
+        raise Refused("none of the git remotes configured for this repository point to a known GitHub host. To tell gh "
+                      "about a new GitHub host, please use `gh auth login`")
+    return Project(folder, url)
+
+
+def named_project(folder, wanted):
+    """The project that a name, `<owner>/<name>` or an address on GitHub means."""
+    name = re.sub(r"\.git$", "", wanted.rstrip("/")).rsplit("/", 1)[-1]
+    path = os.path.join(folder, "projects", name + ".json")
+    if not os.path.exists(path):
+        raise Refused("GraphQL: Could not resolve to a Repository with the name '%s'. (repository)" % wanted)
+    with open(path) as handle:
+        return Project(folder, json.load(handle)["repository"])
+
+
+def about_repositories(folder, verb, words, flags, cwd):
+    if verb == "list":
+        names = sorted(name[:-len(".json")] for name in os.listdir(os.path.join(folder, "projects"))
+                       if name.endswith(".json")) if os.path.isdir(os.path.join(folder, "projects")) else []
+        return [fields_of({"name": name, "nameWithOwner": "someone/" + name, "description": "",
+                           "url": "https://github.com/someone/" + name}, flags) for name in names]
+    if verb == "clone":
+        project = named_project(folder, words[0])
+        subprocess.run(["git", "clone", "--quiet", project.repository] + words[1:], cwd=cwd, check=True)
+        return ""
+    if verb == "create":
+        repository = os.path.join(folder, "repositories", words[0] + ".git")
+        subprocess.run(["git", "init", "--quiet", "--bare", "--initial-branch=main", repository], check=True)
+        subprocess.run(["git", "remote", "add", flags["remote"], repository], cwd=flags["source"], check=True)
+        return Project(folder, repository).url
+    if verb == "view":
+        project = named_project(folder, words[0]) if words else project_at(folder, cwd)
+        shown = {"viewerPermission": project.data["permission"], "nameWithOwner": "someone/" + project.name,
+                 "name": project.name, "url": project.url}
+        return project.url if flags.get("jq") == ".url" else fields_of(shown, flags)
+    return None
+
+
+def about_projects(args, folder, cwd):
+    """The answer to a call about a project, or None when it is no such call that Suede makes."""
+    words, flags = words_and_flags(args, "draft", "undo", "squash", "private", "public")
+    if args[0] == "api":
+        method = args[args.index("-X") + 1] if "-X" in args else "GET"
+        path = next(arg for arg in args[1:] if arg.startswith("repos/"))[len("repos/{owner}/{repo}/"):]
+        return about_api(project_at(folder, cwd), path, flags, method)
+    if len(words) < 2:
+        return None
+    kind, verb, rest = words[0], words[1], words[2:]
+    if kind == "repo":
+        return about_repositories(folder, verb, rest, flags, cwd)
+    if kind == "issue":
+        return about_issues(project_at(folder, cwd), verb, rest, flags)
+    return about_prs(project_at(folder, cwd), verb, rest, flags, cwd) if kind == "pr" else None
+
+
+def is_about_a_project(args):
+    return args[:1] in (["issue"], ["pr"], ["repo"]) \
+        or args[:1] == ["api"] and any(arg.startswith("repos/{owner}/{repo}/") for arg in args)
+
+
+def answer(args, folder, cwd=None):
+    """What `gh <args>` prints, as text or as data for JSON, or `Refused`."""
     if not folder:
         raise Refused("To get started with GitHub CLI, please run:  gh auth login", 4)
     folder = os.path.abspath(folder)
@@ -101,6 +398,13 @@ def answer(args, folder):
         handle.write(" ".join(args) + "\n")
     if os.path.exists(os.path.join(folder, "offline")):
         raise Refused("error connecting to api.github.com")
+    if os.path.exists(os.path.join(folder, "slow")):
+        time.sleep(float(read_file(os.path.join(folder, "slow"))))
+    if is_about_a_project(args):
+        found = about_projects(args, folder, cwd)
+        if found is None:
+            raise Refused("stand-in gh: Suede makes no call `gh %s`" % " ".join(args))
+        return found
     if args == ["auth", "status"]:
         return ACCOUNT
     if args[:1] != ["api"] or len(args) < 2:
@@ -125,7 +429,8 @@ def main():
         print(__doc__)
         return
     try:
-        print(json.dumps(answer(sys.argv[1:], os.environ.get("STAND_IN_GH"))))
+        said = answer(sys.argv[1:], os.environ.get("STAND_IN_GH"), os.getcwd())
+        print(said if isinstance(said, str) else json.dumps(said))
     except Refused as refused:
         print(refused, file=sys.stderr)
         sys.exit(refused.code)

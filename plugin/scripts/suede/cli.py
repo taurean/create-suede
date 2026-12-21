@@ -12,9 +12,10 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Dict, List, Optional, TextIO, Tuple
+from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
-from . import attestation, backup, checks, clock, gate, home, installation, ledger, lib, lsp, night, session, sim, turn, verify
+from . import attestation, backup, checks, clock, finish, gate, home, installation, ledger, lib, lsp, night, notes, \
+    overview, projects, session, sim, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -60,6 +61,7 @@ GATE_CONTEXT = "suede/gate"
 GATE_WORKFLOW = "suede-gate"
 GATE_WAITING = "Merge with `suede merge`; a merge from this page skips Suede's gate"
 GATE_PASSED = "Suede's gate passed for this commit"
+GATE_WAIVED = "Merged by a person, without a review"
 CLOSING_KEYWORD = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#%d\b"
 CLOSES_LINE = ("This task is GitHub issue #%d. End `## What` in the PR description with the line `Closes #%d`, so "
                "that the merge closes the issue.")
@@ -70,9 +72,9 @@ SOURCE_ROOT = lib.SOURCE_ROOT
 
 
 def must(cmd: List[str], cwd: Optional[str] = None) -> str:
-    code, output = lib.run(cmd, cwd=cwd)
+    code, output, errors = lib.read(cmd, cwd=cwd)
     if code != 0:
-        fail("`%s` failed:\n%s" % (" ".join(cmd[:4]), lib.tail(output)))
+        fail("`%s` failed:\n%s" % (" ".join(cmd[:4]), lib.tail(output + errors)))
     return output.strip()
 
 
@@ -189,6 +191,25 @@ def refuse_in_worker(command: str) -> None:
     if lib.in_task_worktree(os.getcwd()):
         fail("`suede %s` is the orchestrator's: run it from the repository's main checkout, not from the task "
              "worktree %s" % (command, os.getcwd()))
+
+
+def person_only(command: str) -> None:
+    """Every command of the locked copy leaves Claude's sandbox without a prompt, so each one that Claude may not run
+    says so itself."""
+    if lib.in_claude_session():
+        fail("`suede %s` is for the person only. Nothing was changed. Ask them to run it in their own terminal."
+             % command)
+
+
+# On this exit code the npm package's `suede` asks what the last line says, and on a yes gives the flag.
+NEEDS_A_YES = 3
+
+
+def needs_a_yes(why: str, flag: str) -> NoReturn:
+    if lib.in_claude_session():
+        fail("%s Nothing was changed. Ask the person: only they can say yes." % why)
+    print("suede: nothing was changed. `%s` says yes to this:\n%s" % (flag, why), file=sys.stderr)
+    sys.exit(NEEDS_A_YES)
 
 
 def claude_session() -> Optional[str]:
@@ -448,9 +469,10 @@ def started_session(output: str, repo: str) -> Tuple[Optional[str], str]:
 
 def listed_sessions(cwd: str, *flags: str) -> Tuple[Optional[List[dict]], str]:
     """What `claude agents --json` lists, or None and why it cannot be read."""
-    code, listed = lib.run(["claude", "agents", "--json"] + list(flags), cwd=cwd, timeout=30)
+    code, listed, errors = lib.read(["claude", "agents", "--json"] + list(flags), cwd=cwd, timeout=30)
     if code != 0:
-        return None, "`claude agents --json` failed: %s" % (listed.strip().splitlines() or ["exit %d" % code])[0]
+        reason = (listed + errors).strip().splitlines() or ["exit %d" % code]
+        return None, "`claude agents --json` failed: %s" % reason[0]
     try:
         agents = json.loads(listed)
     except ValueError:
@@ -571,10 +593,10 @@ def restore_worktree(repo: str, branch: str, worktree: str) -> None:
 def start_worktree_from_origin(repo: str, branch: str, worktree: str) -> None:
     """Create a new task's worktree at the base branch as it is on origin, not as the local checkout last pulled it."""
     base = lib.protected_branches(lib.load_contract(repo))[0]
-    code, output = lib.git(["fetch", "origin", base], repo, timeout=120)
+    code, output = lib.run(["git", "fetch", "origin", base], cwd=repo, timeout=120)
     if code != 0:
         fail("could not fetch %s from origin, so no worker started: %s"
-             % (base, (output.splitlines() or ["`git fetch` exited %d" % code])[0]))
+             % (base, (output.strip().splitlines() or ["`git fetch` exited %d" % code])[0]))
     must(["git", "worktree", "add", worktree, "-b", branch, "origin/" + base], cwd=repo)
 
 
@@ -610,7 +632,7 @@ def cmd_update_branch(args) -> None:
     if is_ancestor(worktree, base, "HEAD"):
         print("%s already has %s; nothing to merge" % (branch, base))
         return
-    code, output = lib.git(["merge", "--no-edit", base], worktree, timeout=120)
+    code, output = lib.run(["git", "merge", "--no-edit", base], cwd=worktree, timeout=120)
     if code != 0:
         conflicted = must(["git", "diff", "--name-only", "--diff-filter=U"], cwd=worktree)
         if not conflicted:
@@ -625,9 +647,9 @@ def cmd_update_branch(args) -> None:
 
 
 def is_ancestor(root: str, commit: str, descendant: str) -> bool:
-    code, output = lib.git(["merge-base", "--is-ancestor", commit, descendant], root)
+    code, output = lib.run(["git", "merge-base", "--is-ancestor", commit, descendant], cwd=root, timeout=30)
     if code not in (0, 1):
-        fail("cannot tell whether %s is in %s:\n%s" % (commit, descendant, output))
+        fail("cannot tell whether %s is in %s:\n%s" % (commit, descendant, lib.tail(output)))
     return code == 0
 
 
@@ -757,13 +779,14 @@ def loose_label(label: str) -> str:
 
 
 def run_rex(rex: str, *args: str) -> str:
-    code, output = lib.run([rex, "--autostart=false", "--timeout=" + REX_TIMEOUT] + list(args), timeout=REX_RUN_SECONDS)
+    code, output, errors = lib.read([rex, "--autostart=false", "--timeout=" + REX_TIMEOUT] + list(args),
+                                    timeout=REX_RUN_SECONDS)
     if code == lib.TIMED_OUT:
         raise RexError("timed out")
-    if code != 0 and "connecting to Rex server" in output:
+    if code != 0 and "connecting to Rex server" in output + errors:
         raise RexError("not running")
     if code != 0:
-        first = (output.strip().splitlines() or ["exit %d" % code])[0]
+        first = ((output + errors).strip().splitlines() or ["exit %d" % code])[0]
         raise RexError("`rex %s` failed: %s" % (" ".join(args[:2]), first))
     return output
 
@@ -884,9 +907,9 @@ def matches_git_merge(root: str, merge: str, parents: List[str]) -> bool:
 
     The tree, not an empty `--remerge-diff`: a repository's diff settings can hide a change from a diff.
     """
-    code, output = lib.git(["merge-tree", "--write-tree"] + parents, root)
+    code, output, errors = lib.read(["git", "merge-tree", "--write-tree"] + parents, cwd=root, timeout=30)
     if code not in (0, 1):
-        fail("`git merge-tree` of %s's parents failed:\n%s" % (merge[:8], output))
+        fail("`git merge-tree` of %s's parents failed:\n%s" % (merge[:8], lib.tail(output + errors)))
     return code == 0 and output.split()[0] == must(["git", "rev-parse", merge + "^{tree}"], cwd=root)
 
 
@@ -978,12 +1001,11 @@ def cmd_show(args) -> None:
         print(merge_note(root, merge))
 
 
-def cmd_close(args) -> None:
-    update_task(args.task_id, status="closed")
-
-
 def cmd_fetch(_args) -> None:
-    print(must(["git", "fetch", "--prune", "origin"], cwd=repo_here()) or "fetched")
+    code, output = lib.run(["git", "fetch", "--prune", "origin"], cwd=repo_here())
+    if code != 0:
+        fail("`git fetch --prune origin` failed:\n%s" % lib.tail(output))
+    print(output.strip() or "fetched")
 
 
 def cmd_tier(args) -> None:
@@ -1098,28 +1120,44 @@ def with_closing_keyword(body: str, issue: int) -> str:
 
 
 def cmd_pr(args) -> None:
+    by_person = not lib.in_claude_session()
+    if not by_person and not (args.title and args.body_file):
+        fail("`suede pr` needs --title and --body-file; only a person can leave them out")
     root = repo_here()
     contract = lib.load_contract(lib.main_checkout(root))
     branch = lib.current_branch(root)
     protected = lib.protected_branches(contract)
     if not branch or branch in protected:
-        fail("open PRs from a task branch, not from `%s`" % (branch or "a detached HEAD"))
-    project, task = lib.project_name(root), lib.task_name(root)
-    body = read_text(args.body_file)
-    issue = next((record["issue"] for _, record in build_records(project, task) if record.get("issue")), None)
+        fail("Run suede pr from inside a task. Try suede go." if by_person else
+             "open PRs from a task branch, not from `%s`" % (branch or "a detached HEAD"))
+    project, task, base = lib.project_name(root), lib.task_name(root), lib.base_ref(root, contract)
+    without_flags = not (args.title or args.body_file)
+    earlier = gh_json(["pr", "view", "--json", "number,url,isDraft,state,headRefOid"], root) if without_flags else None
+    # A person may have edited the title and description of an open one on GitHub.
+    keeps_words = earlier and earlier["state"] == "OPEN"
+    if keeps_words and earlier["isDraft"] == args.draft and earlier["headRefOid"] == must(["git", "rev-parse", "HEAD"],
+                                                                                          cwd=root):
+        fail("This one already has a pull request. Try suede merge.\n%s" % earlier["url"])
+    issue = next((record["issue"] for _, record in build_records(project, task) if record.get("issue")),
+                 finish.branch_issue(root, branch))
+    if not (args.title and args.body_file) and not must(["git", "rev-list", "--no-merges", base + "..HEAD"], cwd=root):
+        fail("nothing to review: `%s` has no commits ahead of %s" % (branch, base))
+    title = args.title or finish.default_title(root, base, issue)
+    body = read_text(args.body_file) if args.body_file else finish.default_body(root, base, args.draft)
     if issue:
         body = with_closing_keyword(body, issue)
     problems = checks.lint_pr_body(body)
     if problems:
         fail("PR description does not meet the format:\n  " + "\n  ".join(problems))
     task_id = lib.find_task(project, task)
-    base = lib.base_ref(root, contract)
     if lib.git(["rev-list", "--count", base + "..HEAD"], root)[1] == "0":
         if not args.draft:
             fail("nothing to review: `%s` has no commits ahead of %s" % (branch, base))
         must(["git", "commit", "--allow-empty", "-m", "Stop: %s" % task], cwd=root)
     if not args.draft:
         test_before_push(root)
+        if without_flags and verify.scoped_command(root, lib.load_contract(root)):
+            print("\u2713 Tests passed")
     declared = args.tier or gate.current_tier((load_tasks().get(task_id) or {}).get("tier"))
     floor = gate.tier_floor(lib.changed_files(root, base), contract)
     tier = gate.effective_tier(declared, floor)
@@ -1128,16 +1166,19 @@ def cmd_pr(args) -> None:
     head = must(["git", "rev-parse", "HEAD"], cwd=root)
     with tempfile.NamedTemporaryFile("w", suffix=".md", delete=False) as handle:
         handle.write(body)
-    existing = gh_json(["pr", "view", "--json", "number,url,isDraft"], root)
+    existing = None if earlier and not keeps_words else gh_json(["pr", "view", "--json", "number,url,isDraft"], root)
     if existing:
-        must(["gh", "pr", "edit", str(existing["number"]), "--title", args.title, "--body-file", handle.name], cwd=root)
+        if not keeps_words:
+            must(["gh", "pr", "edit", str(existing["number"]), "--title", title, "--body-file", handle.name], cwd=root)
         if existing["isDraft"] != args.draft:
             must(["gh", "pr", "ready", str(existing["number"])] + (["--undo"] if args.draft else []), cwd=root)
         url = existing["url"]
     else:
-        must(["gh", "pr", "create", "--title", args.title, "--body-file", handle.name,
+        must(["gh", "pr", "create", "--title", title, "--body-file", handle.name,
               "--base", protected[0], "--head", branch] + (["--draft"] if args.draft else []), cwd=root)
         url = (gh_json(["pr", "view", "--json", "url"], root) or fail("the PR was not created"))["url"]
+    if without_flags:
+        print("\u2713 %s the pull request" % ("Updated" if existing else "Opened"))
     os.unlink(handle.name)
     mark_gate(root, head, "pending", GATE_WAITING)
     update_task(task_id, status="pr_open", pr_url=url, pr_opened=int(time.time()), tier=tier, draft=args.draft)
@@ -1523,8 +1564,31 @@ def cmd_issue_close(args) -> None:
     print("closed #%d %s: %s" % (args.issue, said, issue["url"]))
 
 
-def merge(args, automatic: bool) -> None:
-    refuse_in_worker("automerge" if automatic else "merge")
+def at_a_terminal() -> bool:
+    return sys.stdin.isatty() and sys.stdout.isatty()
+
+
+def built_by_claude(project: str, task: str, events: List[dict]) -> bool:
+    """Whether a worker was ever started to build the task."""
+    return bool(build_records(project, task)) or any(
+        event.get("event") == "task_dispatched" and event.get("project") == project and event.get("task") == task
+        and event.get("role", "build") == "build" for event in events)
+
+
+def refuse_unreviewed(pr: dict) -> None:
+    """A person says yes at their own terminal; the flag alone is not a yes."""
+    if not at_a_terminal():
+        fail("not merged: --without-review works only at a terminal, where a person can type it")
+    note("merging #%d without a review" % pr["number"])
+
+
+def merge(args, automatic: bool) -> Tuple[str, dict]:
+    """Merges the pull request and returns the checkout with what GitHub said of it."""
+    without_review = getattr(args, "without_review", False)
+    if without_review:
+        person_only("merge --without-review")
+    if automatic or lib.in_claude_session():
+        refuse_in_worker("automerge" if automatic else "merge")
     tonight = night_here()
     root = repo_here(args)
     contract = lib.load_contract(lib.main_checkout(root))
@@ -1533,14 +1597,19 @@ def merge(args, automatic: bool) -> None:
     check_rows = ci_checks(args.pr, root)
     files = [entry["path"] for entry in pr["files"]]
     project, comments, events = lib.project_name(root), comment_bodies(pr), ledger.read_events()
-    review, test, posted_review, posted_test = standings(root, pr, [
-        ledger.attested_results(events, "review_verdict", pr["url"]),
-        ledger.attested_results(events, "test_verdict", pr["url"]),
-        gate.results(gate.VERDICT_MARKER, comments), gate.results(gate.TEST_RESULT_MARKER, comments)])
+    results = [ledger.attested_results(events, "review_verdict", pr["url"]),
+               ledger.attested_results(events, "test_verdict", pr["url"]),
+               gate.results(gate.VERDICT_MARKER, comments), gate.results(gate.TEST_RESULT_MARKER, comments)]
+    review, test, posted_review, posted_test = standings(root, pr, results)
     recorded = gate.Recorded(pr_task(pr), ledger.dispatched_tier(events, project, pr_task(pr)),
                              ledger.raised(events, pr["url"]) or gate.raised_in(comments))
     tier = gate.merge_tier(files, contract, pr["body"], recorded)
-    blockers = gate.merge_blockers(pr, [row["bucket"] for row in check_rows], review, posted_review)
+    buckets = [row["bucket"] for row in check_rows]
+    blockers = gate.merge_blockers(pr, buckets, review, posted_review)
+    unreviewed = blockers and not automatic and not lib.in_claude_session() \
+        and gate.may_go_unreviewed(built_by_claude(project, recorded.task, events), recorded.raised, results)
+    if unreviewed:
+        blockers = gate.pr_blockers(pr, buckets)
     if pr["state"] == "OPEN":
         blockers += base_blockers(root, pr, tier)
     base_sha = None
@@ -1550,7 +1619,7 @@ def merge(args, automatic: bool) -> None:
         blockers += gate.automerge_blockers(pr, files, contract, recorded, held)
         if tonight:
             blockers += night_merge_blockers(root, contract, pr, tonight)
-    else:
+    elif not unreviewed:
         blockers += gate.hands_on_blockers(tier, test, args.without_test, posted_test)
     carried = "".join("\n" + carried_note(label, standing, pr["headRefOid"], pr["baseRefName"])
                       for label, standing in (("Review", review), ("Hands-on test", None if automatic else test))
@@ -1559,7 +1628,11 @@ def merge(args, automatic: bool) -> None:
         if tonight:
             lib.log_event("night_merge_refused", night=tonight["id"], url=pr["url"], blockers=blockers)
         fail("not merged: %s\n  - %s%s" % (pr["url"], "\n  - ".join(blockers), carried))
-    mark_gate(root, pr["headRefOid"], "success", GATE_PASSED)
+    if unreviewed and not without_review:
+        needs_a_yes("Pull request #%d had no review." % pr["number"], "--without-review")
+    if unreviewed:
+        refuse_unreviewed(pr)
+    mark_gate(root, pr["headRefOid"], "success", GATE_WAIVED if unreviewed else GATE_PASSED)
     must(["gh", "pr", "merge", str(args.pr), "--squash", "--match-head-commit", pr["headRefOid"]], cwd=root)
     lib.run(["gh", "api", "-X", "DELETE", "repos/{owner}/{repo}/git/refs/heads/" + pr["headRefName"]], cwd=root)
     for key, value in load_tasks().items():
@@ -1571,11 +1644,14 @@ def merge(args, automatic: bool) -> None:
     how = "automatically, " + tier if automatic else "on your say-so"
     if not automatic and args.without_test:
         how += ", without a hands-on test"
+    if unreviewed:
+        how += ", without a review"
     print("merged %s (%s)%s" % (pr["url"], how, carried))
     if automatic and tier == gate.STANDARD:
         print("revert: " + revert_command(root, pr))
         print(drift_line(root, project, pr["baseRefName"]))
     print(pull_project(lib.main_checkout(root), pr["baseRefName"]))
+    return root, pr
 
 
 def night_merge_blockers(root: str, contract: Optional[dict], pr: dict, tonight: dict) -> List[str]:
@@ -1620,12 +1696,14 @@ def conflicted_files(root: str, base: str, head: str) -> List[str]:
 
     `git merge-tree` exits 1 for a conflict and for a commit it cannot read; only a conflict prints a tree id first.
     """
-    code, output = lib.git(["merge-tree", "--write-tree", "--name-only", "--no-messages", "origin/" + base, head], root)
+    code, output, errors = lib.read(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                                     "origin/" + base, head], cwd=root, timeout=30)
     if code == 0:
         return []
     tree, *files = output.splitlines() or [""]
     if code != 1 or not TREE_ID.match(tree):
-        fail("not merged: cannot tell whether %s conflicts with %s:\n%s" % (head[:8], base, lib.tail(output)))
+        fail("not merged: cannot tell whether %s conflicts with %s:\n%s"
+             % (head[:8], base, lib.tail(output + errors)))
     return files
 
 
@@ -1636,14 +1714,14 @@ def pull_project(checkout: str, base: str) -> str:
     if branch != base:
         return "not pulled: %s is on %s, not %s\n  run: git -C %s switch %s && git -C %s pull --ff-only" % (
             checkout, branch or "a detached HEAD", base, checkout, base, checkout)
-    code, output = lib.git(["fetch", "origin", base], checkout, timeout=120)
+    code, output = lib.run(["git", "fetch", "origin", base], cwd=checkout, timeout=120)
     if code != 0:
         return "not pulled: `git fetch origin %s` failed:\n%s" % (base, lib.tail(output))
     code, _ = lib.git(["merge-base", "--is-ancestor", "HEAD", "origin/" + base], checkout)
     if code != 0:
         return "not pulled: %s has diverged from origin/%s\n  run: git -C %s pull --rebase" % (checkout, base,
                                                                                                checkout)
-    code, output = lib.git(["merge", "--ff-only", "origin/" + base], checkout, timeout=120)
+    code, output = lib.run(["git", "merge", "--ff-only", "origin/" + base], cwd=checkout, timeout=120)
     if code != 0:
         overwritten = local_changes_in_the_way(output)
         if overwritten:
@@ -1962,7 +2040,7 @@ def write_night_report(tonight: dict) -> None:
 
 
 def cmd_merge(args) -> None:
-    merge(args, automatic=False)
+    finish.after_merge(*merge(args, automatic=False))
 
 
 def cmd_automerge(args) -> None:
@@ -2010,7 +2088,7 @@ def reverted_on_main() -> dict:
     reverted = {}
     for project, repo in {value["project"]: value["repo"] for value in load_tasks().values()}.items():
         main = lib.protected_branches(lib.load_contract(repo))[0]
-        code, output = lib.run(["git", "log", "--format=%s", main], cwd=repo)
+        code, output = lib.git(["log", "--format=%s", main], repo)
         if code != 0:
             print("reverts not read for %s: `git log %s` failed in %s" % (project, main, repo))
             continue
@@ -2028,22 +2106,47 @@ def install_file(source: str, target: str, mode: int = 0o644, overwrite: bool = 
     print("wrote %s" % target)
 
 
+def pull_request_template(root: str) -> Optional[str]:
+    """The project's own, in any of the places and spellings that GitHub reads."""
+    for folder in (".github", "", "docs"):
+        path = os.path.join(root, folder)
+        for name in sorted(os.listdir(path)) if os.path.isdir(path) else []:
+            if os.path.splitext(name.lower())[0] == "pull_request_template":
+                return os.path.join(path, name)
+    return None
+
+
+def install_hooks(root: str, overwrite: bool) -> None:
+    code, elsewhere = lib.git(["config", "core.hooksPath"], root)
+    if code == 0 and not overwrite:
+        print("kept existing git hooks, which this project has in %s: Suede's own are not used" % elsewhere)
+        return
+    common = must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root)
+    for hook in ("pre-commit", "pre-push"):
+        install_file(os.path.join(SOURCE_ROOT, "templates", hook), os.path.join(common, "hooks", hook), mode=0o755,
+                     overwrite=overwrite)
+
+
 def cmd_init(args) -> None:
     root = lib.repo_root(os.path.realpath(os.path.expanduser(args.path)))
     if not root:
         fail("%s is not a git repository" % args.path)
-    templates = os.path.join(SOURCE_ROOT, "templates")
-    scripts = lib.SCRIPTS
+    if args.hooks_only:
+        install_hooks(root, overwrite=True)
+        register_project(lib.main_checkout(root))
+        return
+    templates, overwrite = os.path.join(SOURCE_ROOT, "templates"), not args.keep_existing
+    scripts, workflows = lib.SCRIPTS, os.path.join(root, ".github", "workflows")
     install_file(os.path.join(templates, "suede.json"), os.path.join(root, "suede.json"), overwrite=False)
-    install_file(os.path.join(templates, "ci.yml"), os.path.join(root, ".github", "workflows", "suede-ci.yml"))
-    install_file(os.path.join(templates, "suede-gate.yml"),
-                 os.path.join(root, ".github", "workflows", "suede-gate.yml"))
+    install_file(os.path.join(templates, "ci.yml"), os.path.join(workflows, "suede-ci.yml"), overwrite=overwrite)
+    install_file(os.path.join(templates, "suede-gate.yml"), os.path.join(workflows, "suede-gate.yml"),
+                 overwrite=overwrite)
+    own_template = None if overwrite else pull_request_template(root)
     install_file(os.path.join(templates, "pull_request_template.md"),
-                 os.path.join(root, ".github", "pull_request_template.md"))
-    install_file(os.path.join(scripts, "suede", "checks.py"), os.path.join(root, ".suede", "checks.py"))
-    common = must(["git", "rev-parse", "--path-format=absolute", "--git-common-dir"], cwd=root)
-    for hook in ("pre-commit", "pre-push"):
-        install_file(os.path.join(templates, hook), os.path.join(common, "hooks", hook), mode=0o755)
+                 own_template or os.path.join(root, ".github", "pull_request_template.md"), overwrite=overwrite)
+    install_file(os.path.join(scripts, "suede", "checks.py"), os.path.join(root, ".suede", "checks.py"),
+                 overwrite=overwrite)
+    install_hooks(root, overwrite)
     ignore = os.path.join(root, ".gitignore")
     lines = read_text(ignore).splitlines() if os.path.isfile(ignore) else []
     if ".claude/worktrees/" not in lines:
@@ -2116,10 +2219,13 @@ def build_parser() -> argparse.ArgumentParser:
     commands = parser.add_subparsers(dest="command")
     commands.required = True
 
-    def add(name: str, handler, summary: str):
-        sub = commands.add_parser(name, help=summary)
+    def add(name: str, handler, summary: str, *aliases: str):
+        sub = commands.add_parser(name, help=summary, aliases=aliases)
         sub.set_defaults(handler=handler)
         return sub
+
+    for module in (finish, notes, overview, projects, terminal):
+        module.register(add)
 
     dispatch = add("dispatch", cmd_dispatch, "start a worker session in its own worktree")
     add_repo_choice(dispatch, required=True)
@@ -2153,7 +2259,6 @@ def build_parser() -> argparse.ArgumentParser:
     rex_label.add_argument("--task", required=True, help="the task or goal slug; the tab's label")
 
     add("status", cmd_status, "list open tasks")
-    add("close", cmd_close, "mark a task closed").add_argument("task_id")
     add("fetch", cmd_fetch, "fetch origin for the current repository")
 
     estimate = add("estimate", cmd_estimate, "estimate a task from logged agent durations")
@@ -2208,8 +2313,8 @@ def build_parser() -> argparse.ArgumentParser:
     body.add_argument("--comment", action="store_true")
 
     pr = add("pr", cmd_pr, "run the scoped tests, push the task branch, and open or update its PR")
-    pr.add_argument("--title", required=True)
-    pr.add_argument("--body-file", required=True)
+    pr.add_argument("--title", help="a person may leave it out: it is then the title of the issue")
+    pr.add_argument("--body-file", help="a person may leave it out: it is then made from the commits")
     pr.add_argument("--tier", type=tier_argument, choices=gate.TIERS)
     pr.add_argument("--draft", action="store_true",
                     help="open the PR as a draft, or turn it back into one, with no test run; without it the PR is "
@@ -2244,6 +2349,8 @@ def build_parser() -> argparse.ArgumentParser:
         if handler is cmd_merge:
             sub.add_argument("--without-test", action="store_true",
                              help="merge an R0 PR whose hands-on test was blocked on the head commit")
+            sub.add_argument("--without-review", action="store_true",
+                             help="merge a PR that no worker built and nobody reviewed; for the person, at a terminal")
     drift = add("drift", cmd_drift, "print the commits automatic R1 merges brought in since the last drift check")
     add_repo_choice(drift, required=True)
     drift.add_argument("--checked", action="store_true", help="record that the drift review of those commits is done")
@@ -2265,6 +2372,10 @@ def build_parser() -> argparse.ArgumentParser:
     init = add("init", cmd_init, "add the Suede contract, CI, and git hooks to a project")
     init.add_argument("path", nargs="?", default=".")
     init.add_argument("--cloud", action="store_true", help="also vendor hooks for cloud sessions")
+    init.add_argument("--keep-existing", action="store_true",
+                      help="leave each git hook, workflow and pull request template that the project has")
+    init.add_argument("--hooks-only", action="store_true",
+                      help="only the git hooks, for a project that has the files, such as one from the template")
     return parser
 
 
