@@ -1,12 +1,18 @@
 import { askText, askYesOrNo } from './ask.ts';
 import type { Context } from './context.ts';
 import { askLocked, NeedsYes } from './locked-copy.ts';
-import { projectHere, readOverview, taskHere, titleOf, type Project } from './projects.ts';
+import {
+	projectHere,
+	readOverview,
+	taskHere,
+	titleOf,
+	type Project,
+	type Reference
+} from './projects.ts';
 import { sayDone } from './style.ts';
 import { readTarget } from './target.ts';
 
-interface FiledIssue {
-	number: number;
+interface FiledIssue extends Reference {
 	url: string;
 	/** False when an open issue already had the title. */
 	filed: boolean;
@@ -34,8 +40,8 @@ export async function fileIssue(
 		});
 		return yes ? file(context, project, title, '--visible-to-others') : undefined;
 	});
-	if (issue?.filed) sayDone(`Filed ${project.name} issue #${issue.number}: ${title}`);
-	else if (issue) console.log(`${project.name} issue #${issue.number} already has that title.`);
+	if (issue?.filed) sayDone(`Filed ${project.name} issue ${issue.shown}: ${title}`);
+	else if (issue) console.log(`${project.name} issue ${issue.shown} already has that title.`);
 	return issue;
 }
 
@@ -47,8 +53,10 @@ export async function runIssue(context: Context, words: string[]): Promise<void>
 		return;
 	}
 	const { project, subject } = target;
-	if (subject && 'issue' in subject) {
-		throw new Error(`#${subject.issue} is a number. suede issue takes a title for a new issue.`);
+	if (subject && 'issueNumber' in subject) {
+		throw new Error(
+			`#${subject.issueNumber} is a number. suede issue takes a title for a new issue.`
+		);
 	}
 	const given = words.at(-1);
 	const title =

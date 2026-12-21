@@ -7,12 +7,14 @@ import {
 	findProject,
 	findTask,
 	issueNumber,
+	numberIn,
 	projectHere,
 	readOverview,
 	requireProject,
 	taskHere,
 	type Overview,
-	type Project
+	type Project,
+	type Reference
 } from './projects.ts';
 import { paint, whileWorking } from './style.ts';
 import { withGitHub } from './target.ts';
@@ -31,10 +33,9 @@ interface Candidate {
 	digest: string;
 }
 
-interface Closing {
-	number: number;
+interface Closing extends Reference {
 	title: string;
-	prs: number[];
+	prs: Reference[];
 	worktrees: Candidate[];
 	digest: string;
 }
@@ -116,36 +117,39 @@ async function chooseIssue(
 	context: Context,
 	overview: Overview,
 	project: Project
-): Promise<number> {
+): Promise<string> {
 	const { name, issues } = await withGitHub(context, project, 'Nothing closed.');
 	if (!issues) throw new Error(`${name} has no GitHub remote, so it has no issues.`);
 	const here = project === projectHere(overview) ? taskHere(overview)?.issue : undefined;
 	if (issues.length === 0) throw new Error(`${name} has no open issues.`);
-	return choose(context, {
+	const { id } = await choose(context, {
 		message: 'Close which issue?',
-		missing: `suede close needs an issue of ${name}: ${issues.map(({ number }) => number).join(', ')}`,
+		missing: `suede close needs an issue of ${name}: ${issues.map(({ shown }) => numberIn(shown)).join(', ')}`,
 		options: issues
-			.sort((a, b) => Number(b.number === here) - Number(a.number === here))
-			.map(({ number, title }) => ({
-				value: number,
-				label: `#${number} ${title}`,
-				hint: number === here ? "you're here" : undefined
+			.sort((a, b) => Number(b.id === here) - Number(a.id === here))
+			.map((value) => ({
+				value,
+				label: `${value.shown} ${value.title}`,
+				hint: value.id === here ? "you're here" : undefined
 			}))
 	});
+	return String(id);
 }
 
-/** An issue by its number, or by the task that was started for it. */
-function readIssue(project: Project, text: string): number {
-	const issue = issueNumber(text) ?? findTask(project, text)?.issue;
-	if (!issue) throw new Error(`${project.name} has no task called ${text} that has an issue.`);
-	return issue;
+/** The id of an issue, or the number typed for one that no task here was started for. */
+function readIssue(project: Project, text: string): string {
+	const issue = findTask(project, text)?.issue ?? issueNumber(text);
+	if (issue === undefined) {
+		throw new Error(`${project.name} has no task called ${text} that has an issue.`);
+	}
+	return String(issue);
 }
 
 /** The issue to close, or undefined for one word that names no project, issue or task. */
 async function readClosing(
 	context: Context,
 	[first, second]: string[]
-): Promise<{ project: string; issue: number } | undefined> {
+): Promise<{ project: string; issue: string } | undefined> {
 	const overview = await readOverview(context);
 	const named = first === undefined ? undefined : findProject(overview, first);
 	if (first !== undefined && second !== undefined) {
@@ -179,7 +183,7 @@ async function chooseReason(context: Context, flags: Flags): Promise<string> {
 	});
 }
 
-function closingQuestion({ number, title, prs, worktrees }: Closing): string {
+function closingQuestion({ shown, title, prs, worktrees }: Closing): string {
 	const going = worktrees.filter(({ keep }) => keep === null);
 	const parts = [];
 	if (going.some(({ merged }) => !merged)) {
@@ -189,7 +193,7 @@ function closingQuestion({ number, title, prs, worktrees }: Closing): string {
 	}
 	if (prs.length > 0)
 		parts.push(parts.length ? 'its pull request closed' : 'Its pull request will be closed');
-	return `Close #${number} ${title}?${parts.length ? ` ${parts.join(', and ')}.` : ''}`;
+	return `Close ${shown} ${title}?${parts.length ? ` ${parts.join(', and ')}.` : ''}`;
 }
 
 export async function runClose(context: Context, words: string[], flags: Flags): Promise<void> {
@@ -204,7 +208,7 @@ export async function runClose(context: Context, words: string[], flags: Flags):
 	}
 	const { project, issue } = closing;
 	const reason = await chooseReason(context, flags);
-	const args = ['close', project, String(issue), '--reason', reason];
+	const args = ['close', project, issue, '--reason', reason];
 	if (flags.yes) {
 		runOrExit(context, [...args, '--yes']);
 		return;

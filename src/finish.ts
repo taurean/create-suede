@@ -13,6 +13,7 @@ import {
 	usable,
 	type Overview,
 	type Project,
+	type Reference,
 	type Task
 } from './projects.ts';
 import { whileWorking } from './style.ts';
@@ -21,7 +22,7 @@ const NOT_SUBMITTED = 'Not submitted yet. Try suede pr first.';
 
 interface PullRequest {
 	checkout: string;
-	number: number;
+	id: Reference['id'];
 }
 
 function runOrExit(context: Context, args: string[]): void {
@@ -46,7 +47,7 @@ export async function runPr(context: Context, _words: string[], flags: Flags): P
 
 function pullRequestOf(project: Project, task: Task | undefined): PullRequest {
 	if (!task?.pr) throw new Error(NOT_SUBMITTED);
-	return { checkout: project.checkout, number: task.pr.number };
+	return { checkout: project.checkout, id: task.pr.id };
 }
 
 function readPullRequest(
@@ -91,7 +92,7 @@ async function findPullRequest(context: Context, [first, second]: string[]): Pro
 	const here = projectHere(overview);
 	if (first !== undefined) {
 		const found = readPullRequest(overview, first, second);
-		return 'number' in found ? found : choosePullRequest(context, [found]);
+		return 'id' in found ? found : choosePullRequest(context, [found]);
 	}
 	if (here && overview.here?.task) return pullRequestOf(here, taskHere(overview));
 	return choosePullRequest(context, here ? [here] : usable(overview));
@@ -100,11 +101,11 @@ async function findPullRequest(context: Context, [first, second]: string[]): Pro
 export async function runMerge(context: Context, words: string[], flags: Flags): Promise<void> {
 	let args = ['merge', ...passedOn(flags)];
 	if (flags.pr === undefined) {
-		const { checkout, number } = await findPullRequest(context, words);
+		const { checkout, id } = await findPullRequest(context, words);
 		args = [
 			'merge',
 			...passedOn(flags, 'project', 'repo'),
-			...['--repo', checkout, '--pr', String(number)]
+			...['--repo', checkout, '--pr', String(id)]
 		];
 	}
 	try {

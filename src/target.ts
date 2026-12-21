@@ -6,6 +6,7 @@ import {
 	findTask,
 	inProgress,
 	issueNumber,
+	numberIn,
 	projectHere,
 	readOverview,
 	requireProject,
@@ -15,7 +16,7 @@ import {
 } from './projects.ts';
 
 /** What someone wants to work on. A title has no issue yet. */
-export type Subject = { task: Task } | { issue: number } | { title: string };
+export type Subject = { task: Task } | { issueNumber: string } | { title: string };
 
 interface Target {
 	project: Project;
@@ -28,8 +29,8 @@ interface Target {
 function readSubject(project: Project, text: string): Subject {
 	const task = findTask(project, text);
 	if (task?.folder) return { task };
-	const issue = issueNumber(text);
-	return issue === undefined ? { title: text } : { issue };
+	const number = issueNumber(text);
+	return number === undefined ? { title: text } : { issueNumber: number };
 }
 
 /**
@@ -108,19 +109,19 @@ export async function chooseIssue(
 ): Promise<Subject> {
 	const started = new Set(inProgress(project).map(({ issue }) => issue));
 	const missing = `suede ${command} needs an issue of ${project.name}, by number, or a title for a new one`;
-	const issue = await choose<number | undefined>(context, {
+	const issue = await choose<(typeof issues)[number] | undefined>(context, {
 		message: 'What are you working on?',
 		missing,
 		options: [
 			{ value: undefined, label: 'New issue' },
-			...issues.map(({ number, title }) => ({
-				value: number,
-				label: `#${number} ${title}`,
-				hint: started.has(number) ? 'in progress' : undefined
+			...issues.map((value) => ({
+				value,
+				label: `${value.shown} ${value.title}`,
+				hint: started.has(value.id) ? 'in progress' : undefined
 			}))
 		]
 	});
 	if (issue === undefined) return { title: await askTitle(context, missing) };
-	const task = project.tasks.find((candidate) => candidate.issue === issue && candidate.folder);
-	return task ? { task } : { issue };
+	const task = project.tasks.find((candidate) => candidate.issue === issue.id && candidate.folder);
+	return task ? { task } : { issueNumber: numberIn(issue.shown) };
 }

@@ -3,8 +3,16 @@ import type { Context } from './context.ts';
 import { askLocked } from './locked-copy.ts';
 import type { Versioning } from './versioning.ts';
 
-interface Issue {
-	number: number;
+/** What the git host calls an issue or a pull request. Only the locked copy may read anything in it. */
+type Id = number | string;
+
+export interface Reference {
+	id: Id;
+	/** How a person reads it, such as `#12`. */
+	shown: string;
+}
+
+interface Issue extends Reference {
 	title: string;
 }
 
@@ -23,14 +31,16 @@ export interface Task {
 	label: string;
 	branch: string | null;
 	folder: string | null;
-	issue: number | null;
+	/** The id of its issue, and how a person reads that. */
+	issue: Id | null;
+	issue_shown: string | null;
 	state: TaskState;
 	/** Null when a squash merge is possible and GitHub could not be asked. */
 	merged: boolean | null;
 	/** Whether a Claude worker is at work in this very worktree. */
 	worker_running: boolean;
 	made_by_claude: boolean;
-	pr: { number: number; title: string; url: string } | null;
+	pr: (Reference & { title: string; url: string }) | null;
 }
 
 export interface Project {
@@ -173,14 +183,27 @@ export function findTask({ tasks }: Pick<Project, 'tasks'>, wanted: string): Tas
 	const matches = (task: Task) =>
 		number === undefined
 			? [task.name, task.label, task.branch].includes(wanted)
-			: task.issue === number;
+			: isForIssue(task, number);
 	const found = tasks.filter(matches);
 	return found.find(({ folder }) => folder !== null) ?? found[0];
 }
 
-export function issueNumber(text: string): number | undefined {
-	const found = /^#?(\d+)$/.exec(text.trim());
-	return found ? Number(found[1]) : undefined;
+/** The `12` that a person means with `12` or `#12`. */
+export function issueNumber(text: string): string | undefined {
+	return /^#?(\d+)$/.exec(text.trim())?.[1];
+}
+
+/** What a person types for an issue that they see as `#12`. */
+export function numberIn(shown: string): string {
+	return shown.replace(/^#/, '');
+}
+
+export function isForIssue({ issue_shown }: Task, number: string): boolean {
+	return issue_shown !== null && numberIn(issue_shown) === number;
+}
+
+export function issueOf({ issue, issue_shown }: Task): Reference | undefined {
+	return issue === null || issue_shown === null ? undefined : { id: issue, shown: issue_shown };
 }
 
 export function taskHere(overview: Overview): Task | undefined {
