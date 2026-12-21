@@ -1,28 +1,84 @@
 # create-suede
 
-Start a new project from [suede](https://github.com/taurean/suede).
+Suede runs your day on your projects from one command: see what needs you, start work or hand it to Claude, finish it, clean up, and release it.
 
 ```bash
-pnpm create suede <name>
-# or, installed globally (npm i -g create-suede):
-suede new <name>
+npm install -g create-suede@latest
+suede setup    # once per Mac
+suede          # what needs you now
 ```
 
-The name argument is optional; without it, the CLI asks. It asks every question before doing any work — a one-line purpose, the versioning scheme (chronver starts at today's date, semver at `0.1.0`), and, if `gh` is installed, whether to create a private or public GitHub repository — then runs the rest unattended. When it finishes, the `cd` command for the new project is on your clipboard.
+You never have to remember arguments: leave one out and `suede` asks with a menu. Escape or Ctrl-C leaves without changing anything.
 
-## What it does
+To only start a project from the [suede template](https://github.com/taurean/suede), without setting Suede up: `pnpm create suede`.
 
-1. Checks that `git`, `node`, and `pnpm` are installed. It stops before asking anything if one is missing.
-2. Resolves the latest suede chronver tag with `git ls-remote`, without cloning.
-3. Downloads that tag's tarball into `~/Developer/<name>/main`. The tarball holds only suede's tracked files, so there is no `.git` history or `node_modules` to clean up.
-4. Runs `git init` on `main`.
-5. Sets `name`, `version`, `description`, and `"suede": { "from": "<tag>", "versioning": "<scheme>" }` in `package.json`, the matching root fields in `package-lock.json`, the Worker `name` in `wrangler.jsonc`, and the demo page's heading and tagline.
-6. Runs `pnpm install`.
-7. Commits the template files, staged by name. The commit message records the suede commit hash.
-8. Creates the `chore/suede-kickoff` branch.
-9. Creates the GitHub repository and pushes `main`, if you chose one.
+## A day with Suede
 
-Then open Claude Code in the new directory and run `/suede-kickoff`.
+```bash
+suede                     # what needs you: PRs to merge, Claude tasks that stopped, failing checks, your own work
+suede start pantry 42     # a worktree for issue 42, with env files and dependencies, and your terminal in it
+suede test                # the quick tests
+suede pr                  # test, push and open the pull request
+suede merge               # merge it, close the issue, remove the worktree
+suede release pantry      # tag what has merged since the last release
+suede publish pantry      # put it out
+```
+
+`suede help` lists every command, `suede help <command>` explains one, and `suede help claude` lists the ones Claude uses.
+
+### Tasks
+
+| Command                                     | What it does                                                                               |
+| ------------------------------------------- | ------------------------------------------------------------------------------------------ |
+| `suede`                                     | Shows what needs you, most urgent first, and does the one you pick                         |
+| `suede start [project] [issue or title]`    | Makes a worktree for an issue and moves your terminal there. A title files the issue first |
+| `suede delegate [project] [issue or title]` | Opens Claude in `@home` with the project and the issue                                     |
+| `suede issue [project] [title]`             | Files an issue, and leaves you where you are                                               |
+| `suede go [project or home] [task]`         | Moves your terminal to a project, one of its tasks, or `@home`                             |
+| `suede test [--all]`                        | Runs the project's quick tests; `--all` runs the slow ones too                             |
+| `suede pr`                                  | Tests, pushes, and opens a pull request that closes the issue                              |
+| `suede merge [project] [task]`              | Merges the pull request, closes the issue and removes the worktree                         |
+| `suede close [project] [issue]`             | Closes an issue you will not finish, with its pull request and worktree                    |
+| `suede prune [project]`                     | Removes worktrees whose work has merged                                                    |
+
+**Starting.** A number or `#12` is an issue; any other text is the title of a new one. A single word that names no project is asked about before it becomes an issue. The worktree goes in `.claude/worktrees/<number>-<title>` of the main checkout, on a branch from the latest base branch on GitHub (`main`, unless the project's `suede.json` names another). Env files are the `.env`, `.env.*` and `.dev.vars` files at the top of the main checkout that git ignores; they are linked, so a secret you rotate is new everywhere. Dependencies are installed with the package manager whose lockfile is there. If the issue has a worktree already, `start` takes you there and adds what is missing, so it also finishes an install that was stopped. A task that Claude is working on is left alone.
+
+**Moving your terminal.** No program can change the folder of the shell it runs in. So the first `start` or `go` asks whether to add one line to your zsh or bash startup file, which loads a small function that does. Say no and `suede` prints the `cd` command and copies it. `suede config terminal on` or `off` changes your mind; `off` removes exactly that line.
+
+**Removing.** `prune` and `close` name what would be lost before they ask, and Enter removes nothing: uncommitted files, commits that are nowhere on GitHub, and ignored files such as an env file that is not a link. A worktree that someone works in is never removed, nor is a branch on GitHub. For each branch that goes, `suede` prints the command that brings it back. `prune --yes` removes only merged worktrees that hold nothing else, and `prune --dry-run` only says what it would remove. A squash merge counts as merged when the pull request had your last commit.
+
+**Merging.** `merge` holds a pull request to its checks, and one that Claude built to its review as well. For work you did yourself without a review, it says so and asks.
+
+### Projects
+
+| Command                          | What it does                                                                   |
+| -------------------------------- | ------------------------------------------------------------------------------ |
+| `suede list [--json]`            | Each project's version, open issues and work in progress                       |
+| `suede new [name]`               | Creates a project from the template                                            |
+| `suede clone [url]`              | Downloads a project to `~/Developer/<name>`, from a URL or from your GitHub    |
+| `suede add [folder]`             | Puts a project you already have on your list                                   |
+| `suede config [setting] [value]` | Changes the terminal, the backup, signed commits, or how a project is released |
+| `suede remove [project]`         | Takes a project off your list. Its files stay                                  |
+
+`suede new` asks for the name, a one-line purpose, how versions work and whether to create a GitHub repository. Then it copies the template's latest tag to `~/Developer/<name>`, installs, commits, adds the git hooks, and puts the project on your list. `pnpm create suede` does the same; without Suede set up on the Mac it leaves out the last two.
+
+`suede add` offers Suede's own files (`suede.json`, the CI workflows, the git hooks and the pull request template) for a project you can push to, on a new branch. Hooks, workflows and templates you have already are kept and named.
+
+### Releases
+
+| Command                                         | What it does                                                 |
+| ----------------------------------------------- | ------------------------------------------------------------ |
+| `suede notes [project]`                         | One line for each change merged since the last release       |
+| `suede release [project] [patch\|minor\|major]` | Tags what is on the base branch on GitHub with a new version |
+| `suede publish [project]`                       | Runs the project's publish command on the release            |
+
+Versions follow the date (chronver: `2026.12.21`, then `2026.12.21.1`) or the size of the change (semver). `release` puts the new version in `package.json` in a commit of its own that only the tag points to: your checkout and the base branch stay as they are. The notes are the tag's message. It refuses when nothing has merged, when a check on that commit is not green, and when the tag exists. `--dry-run` shows the version and the notes and changes nothing; `--yes` answers its question.
+
+`publish` asks once how a project is published: with a command, by CI on each tag, or by hand. It saves the answer in `~/.suede`, never in the project, because the command runs as you. It shows the command, asks, and runs it in a temporary checkout of the release. If it fails, run it again.
+
+### What Claude may not do
+
+A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`, `remove`, `config`, `close`, `release` and `publish` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. A command that would have to ask where nobody can answer exits 1 and names what is missing.
 
 ## Checking the version
 
@@ -30,40 +86,11 @@ Then open Claude Code in the new directory and run `/suede-kickoff`.
 suede --version          # or -v; create-suede --version prints the same
 ```
 
-Prints this CLI's version, the latest `create-suede` on npm, and the latest suede tag (resolved the same way `suede new` resolves it). When the installed CLI is behind npm, it names the upgrade command for how it was installed: `volta install`, `pnpm add -g`, or `npm install -g`. Inside a suede project it adds the project's `suede.from` and how far it's behind the latest suede tag, two ways: releases behind (every newer tag, each `.N` cut counting as one) and days behind (the gap between the two tags' dates). The drift comes from the same `git ls-remote` as the latest tag, so it costs no extra call; when `suede.from` isn't a tag on suede, that row says why. If npm or GitHub can't be reached, that line says so and the rest still prints, exiting 0.
-
-`~/Developer/<name>/` is a container: `main/` is the primary checkout, and task worktrees go beside it (`git worktree add ../<type>-<slug> -b <type>/<slug> origin/main`).
-
-## Working in a project
-
-Run these from the project's `main/` checkout or from any task worktree. `suede task` and `suede done` need only git, not `suede.from`: they run in any git repository with task worktrees beside the main checkout, suede project or not, and stop with an error outside a git repository. `suede release` still needs a suede project.
-
-```bash
-suede task feat/login   # new worktree at ../feat-login on branch feat/login, off the latest main
-suede done              # remove worktrees whose branches are merged, then fast-forward main
-suede release [level]   # commit the version bump on this branch (level: patch|minor|major, semver only)
-suede release --tag     # after the merge: tag main's merge commit with its version and push the tag
-```
-
-`suede task` fetches `origin`, runs `git worktree add ../<type>-<slug> -b <type>/<slug> origin/main` (local `main` when there's no remote), symlinks the main checkout's env files into the new worktree, runs `pnpm install` there, and copies its `cd` command to your clipboard. It installs only with pnpm: when the main checkout has no `pnpm-lock.yaml` and no `packageManager` naming pnpm, it stops before creating anything.
-
-The env files are the root-level `.env`, `.env.*` and `.dev.vars` files in the main checkout that git ignores and doesn't track; suede's `.gitignore` keeps `.env.example` and `.env.test` out of that. Each link is relative (`../main/.env`), so a secret rotated in `main/` reaches every worktree, and editing one in a worktree edits it in `main/`. Nothing git doesn't ignore is linked, so a link can't be committed by accident, and `suede done` removes the links with the worktree.
-
-`suede done` fetches and prunes `origin`, then removes each task worktree whose branch has its own commits and is merged into `origin/main`, deleting the local branch with `git branch -D`, since the merged check against `origin/main` is what decides, not the branch's upstream. If one removal fails, it reports the error, carries on with the rest, and exits non-zero. It keeps a worktree with uncommitted changes, the one you're standing in, and any branch that hasn't moved since it was created. Then it fast-forwards `main/` when it's on `main` and clean. Merges are detected by ancestry, so squash-merged branches aren't recognised.
-
-`suede release` runs on the branch you're about to merge, with a clean tree. It reads the scheme from `suede.versioning` (or infers it from the version for older projects). Chronver uses today's date, adding `.N` when a tag or `main` already used it; semver asks for patch, minor or major unless you pass one. It rewrites only the version fields in `package.json` and `package-lock.json`, commits them as `chore(release): cut <version>`, and doesn't push. It refuses on `main` or when the branch's last commit is already a release commit.
-
-`suede release --tag` fetches `origin`, reads the version from `origin/main`'s `package.json`, creates an annotated tag on that commit, and pushes only the tag. It refuses when the tag already exists.
+Prints this CLI's version, the latest `create-suede` on npm, and the template's latest tag. When the installed CLI is behind npm, it names the upgrade command for how it was installed: `volta install`, `pnpm add -g`, or `npm install -g`. Inside a project made from the template it adds the tag the project came from and how far that is behind, in releases and in days. If npm or GitHub can't be reached, that line says so and the rest still prints, exiting 0.
 
 ## Suede on your machine
 
-The package also carries the rest of Suede: the guard that every Claude Code session runs behind, the plugin with its agents and skills, the settings for both, and the instructions for the session you run them all from. `new`, `task`, `done` and `release` need none of it.
-
-```bash
-npm install -g create-suede@latest
-suede setup    # set Suede up on this Mac
-suede doctor   # check that everything is in place
-```
+`suede setup` puts the rest of Suede in place: the guard that every Claude Code session runs behind, the plugin with its agents and skills, the settings for both, and the instructions for the session you run them all from. Everything but `new` needs it. `suede doctor` checks that it is in place, and says for each failure what clears it. A default mode that you changed yourself is a note, not a failure.
 
 It needs macOS, Apple's Command Line Tools (`xcode-select --install`) and [Claude Code](https://claude.com/product/claude-code).
 
@@ -112,7 +139,7 @@ It changes nothing when the package is incomplete, when the new guard fails its 
 
 `setup` and `update` also refuse inside a Claude session, and on a machine whose locked copy came from a checkout and not from this package.
 
-Every command that this README does not describe goes to the locked copy. Without one, `suede` says to run `suede setup` and exits 1.
+The commands above need the locked copy to be from the same version as the package, and say to run `suede update` when it is not. Without a locked copy, `suede` says to run `suede setup` and exits 1.
 
 ### The backup
 
