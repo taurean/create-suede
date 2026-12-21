@@ -2,13 +2,12 @@ import { existsSync } from 'node:fs';
 import { askText, choose } from './ask.ts';
 import { bootstrapSteps } from './bootstrap.ts';
 import type { Context } from './context.ts';
-import { isInstalled } from './exec.ts';
 import { isUsable } from './locked-copy.ts';
 import { moveTo } from './move.ts';
 import { findMissingTools, REQUIRED_TOOLS } from './preflight.ts';
 import { projectDirFor, validateProjectName } from './project-name.ts';
 import { readOverview } from './projects.ts';
-import { createRemote, type Visibility } from './remote.ts';
+import { canCreateRemote, createRemote, type Visibility } from './remote.ts';
 import { paint, sayDone, tildify, whileWorking, wordmark } from './style.ts';
 import { resolveLatestTag } from './template.ts';
 import { defaultVersion, VERSIONING_CHOICES } from './versioning.ts';
@@ -28,7 +27,7 @@ function validateDestination(name: string): string | undefined {
 }
 
 async function askRemote(context: Context): Promise<RemoteChoice> {
-	if (!(await isInstalled('gh'))) {
+	if (!(await canCreateRemote())) {
 		console.log('gh is not installed, so no GitHub repository will be created.');
 		return 'none';
 	}
