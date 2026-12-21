@@ -55,6 +55,35 @@ The env files are the root-level `.env`, `.env.*` and `.dev.vars` files in the m
 
 `suede release --tag` fetches `origin`, reads the version from `origin/main`'s `package.json`, creates an annotated tag on that commit, and pushes only the tag. It refuses when the tag already exists.
 
+## Suede on your machine
+
+The package also carries the rest of Suede: the guard that every Claude Code session runs behind, the plugin with its agents and skills, and the settings for both. `new`, `task`, `done` and `release` need none of it.
+
+```bash
+npm install -g create-suede@latest
+suede update   # set Suede up on this machine, or bring it to the installed package's version
+suede doctor   # check that everything is in place
+```
+
+`suede update` prints the installed and the new version and each file that will change. Then it asks for your Mac password once, because the guard belongs to root so that Claude cannot edit it. When nothing changed it says so and does not ask. It sets up:
+
+- the locked copy of Suede in `/usr/local/suede`;
+- Claude Code's managed settings, which start the guard. Rules that someone else put there stay;
+- your user settings, your user memory (`~/.claude/CLAUDE.md`) and the plugin `suede@suede`. What you wrote there stays.
+
+It changes nothing when the package is incomplete, when the new guard fails its check, or when a file changed after the list was shown. If a run is stopped half-way, Claude stays guarded or blocked, and the next `suede update` finishes it. It refuses a package older than the installed version, unless you add `--allow-older`. It also refuses inside a Claude session, and on a machine whose locked copy came from a checkout and not from this package.
+
+Every command that this README does not describe goes to the locked copy. Without one, `suede` says that Suede is not set up and exits 1.
+
+To try it without touching your machine, let a folder stand in for the disk:
+
+```bash
+suede --root /tmp/try-suede update
+suede --root /tmp/try-suede doctor
+```
+
+The locked copy then goes to `/tmp/try-suede/usr/local/suede`, the managed settings to `/tmp/try-suede/Library`, and `/tmp/try-suede/home` is the home folder. It needs no password. The folder must be new, empty, or one that `--root` made before.
+
 ## Development
 
 ```bash
@@ -62,8 +91,8 @@ pnpm install
 pnpm check   # tsc
 pnpm lint    # prettier
 pnpm test    # vitest
-pnpm build   # tsdown -> dist/index.mjs
+pnpm build   # tsdown -> dist/*.mjs
 node dist/suede.mjs --help
 ```
 
-Releases use semver. `pnpm publish` builds first via `prepublishOnly`.
+Releases use semver. Packing or publishing builds first, via `prepack`, which then stops and names the file if one that git does not track would ship.
