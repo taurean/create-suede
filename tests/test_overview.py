@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest import mock
 
-from suede import gate, host, lib, versions
+from suede import gate, github, host, lib, versions
 from tests.mac import Mac, add_task, commit, git
 
 
@@ -34,7 +34,7 @@ class ListTest(Mac):
             "GitHub could not be reached, so this is what this Mac knows.\n", 0))
 
     def test_one_project_that_github_will_not_show_leaves_the_others_as_they_are(self):
-        with mock.patch.object(host, "run_gh", side_effect=host.NoAccess("no access to pantry")):
+        with mock.patch.object(github, "run_gh", side_effect=host.NoAccess("no access to pantry")):
             self.assertIn("no access to pantry, 1 in progress", self.suede("list")[0])
 
     def test_a_task_is_merged_only_when_its_last_commit_was(self):

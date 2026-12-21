@@ -1,6 +1,6 @@
 /**
  * The host of a person's repositories, which is GitHub. Only this module knows the commands of `gh`,
- * its answers and GitHub's links. `plugin/scripts/suede/host.py` is the same for the locked copy.
+ * its answers and GitHub's links. `plugin/scripts/suede/github.py` is the same for the locked copy.
  */
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';

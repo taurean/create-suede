@@ -2,7 +2,7 @@ import os
 import types
 from unittest import mock
 
-from suede import cli, host, lib
+from suede import cli, github, lib
 from tests import fake_github
 from tests.test_increments import PR_URL, ScratchRepo, ci_check, git, output_of, verdict
 from tests.test_tester import tested
@@ -167,7 +167,7 @@ class ResultsRefusalTest(ResultsTest):
         with self.assertRaises(SystemExit) as stopped:
             self.results(cwd=self.worktree_for("tester-list"))
         self.assertIn("tester-list", str(stopped.exception))
-        host.run_gh.assert_not_called()
+        github.run_gh.assert_not_called()
 
     def test_a_reviewer_sees_the_review_and_ci_but_not_the_hands_on_test(self):
         head = self.head()

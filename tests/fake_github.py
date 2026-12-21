@@ -3,7 +3,7 @@ import json
 import subprocess
 from unittest import mock
 
-from suede import host
+from suede import github
 
 PULL_REQUEST = {"number": 7, "url": "https://github.com/o/demo/pull/7", "title": "Add list", "state": "OPEN",
                 "isDraft": False, "body": "Adds a list.", "headRefName": "worktree-list", "headRefOid": "abc123",
@@ -13,7 +13,7 @@ CHANGES = (["pr", "create"], ["pr", "edit"], ["pr", "ready"], ["pr", "comment"],
            ["api", "-X"], ["issue", "create"], ["issue", "close"])
 NONE_FOUND = {"view": 'no pull requests found for branch "x"', "checks": "no checks reported on the 'x' branch"}
 FROM_THE_PROGRAM = object()
-real_run_gh = host.run_gh
+real_run_gh = github.run_gh
 
 
 def says(answer=None, changes=None):
@@ -33,7 +33,7 @@ def says(answer=None, changes=None):
         if args[:2] == ["pr", "view"]:
             said = dict(PULL_REQUEST, **said)
         return printed(args, json.dumps(said))
-    return mock.patch.object(host, "run_gh", side_effect=run_gh)
+    return mock.patch.object(github, "run_gh", side_effect=run_gh)
 
 
 def printed(args, text):

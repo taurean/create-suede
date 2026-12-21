@@ -92,7 +92,7 @@ def is_in(checkout: str, commit: str, pr: host.PullRequest) -> bool:
         return True
     if lib.git(["cat-file", "-e", pr.head + "^{commit}"], checkout)[0] != 0:
         try:
-            git_access.run(["fetch", "origin", host.head_ref(pr)], checkout)
+            git_access.run(["fetch", "origin", host.head_ref(checkout, pr)], checkout)
         except git_access.Failure:
             return False
     return lib.git(["merge-base", "--is-ancestor", commit, pr.head], checkout)[0] == 0

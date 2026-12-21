@@ -9,7 +9,7 @@ import types
 import unittest
 from unittest import mock
 
-from suede import attestation, cli, guard, host, lib, session
+from suede import attestation, cli, github, guard, host, lib, session
 from tests import fake_github
 
 WORKER_SETTINGS = {"env": {"SUEDE_WORKER": "1"}}
@@ -322,7 +322,7 @@ class DispatchTest(unittest.TestCase):
                 handler(args)
             self.assertIn("`suede %s` is the orchestrator's" % name, str(refused.exception))
             started.assert_not_called()
-            host.run_gh.assert_not_called()
+            github.run_gh.assert_not_called()
 
     def model_and_effort(self, command):
         effort = command[command.index("--effort") + 1] if "--effort" in command else None

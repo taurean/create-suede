@@ -1,14 +1,14 @@
-"""What `host.py` makes of the ways `gh` answers, or does not."""
+"""What `github.py` makes of the ways `gh` answers, or does not."""
 import json
 import unittest
 from unittest import mock
 
-from suede import host
+from suede import github, host
 from tests import fake_github
 
 
 def failing(said, code=1):
-    return mock.patch.object(host, "run_gh", return_value=host.subprocess.CompletedProcess([], code, "", said))
+    return mock.patch.object(github, "run_gh", return_value=github.subprocess.CompletedProcess([], code, "", said))
 
 
 class FailureTest(unittest.TestCase):
@@ -36,15 +36,15 @@ class FailureTest(unittest.TestCase):
                             "a pull request for branch \"worktree-connection-refused\" already exists")
 
     def test_a_call_that_takes_too_long_is_offline_and_a_missing_program_is_named(self):
-        for error, kind in ((host.subprocess.TimeoutExpired("gh", 3), host.Offline),
+        for error, kind in ((github.subprocess.TimeoutExpired("gh", 3), host.Offline),
                             (FileNotFoundError("gh"), host.NotInstalled)):
             with mock.patch("subprocess.run", side_effect=error), self.assertRaises(kind):
                 host.open_issues(".")
 
     def test_an_answer_that_is_no_json_or_lacks_a_field_is_unreadable(self):
         for printed in ("", "<html>", '[{"number": 5, "title": "Dates"}]'):
-            answer = host.subprocess.CompletedProcess([], 0, printed, "")
-            with self.subTest(printed=printed), mock.patch.object(host, "run_gh", return_value=answer), \
+            answer = github.subprocess.CompletedProcess([], 0, printed, "")
+            with self.subTest(printed=printed), mock.patch.object(github, "run_gh", return_value=answer), \
                     self.assertRaises(host.Unreadable) as raised:
                 host.open_issues(".")
             self.assertIn("GitHub's answer cannot be read", str(raised.exception))
@@ -68,8 +68,8 @@ class NoneFoundTest(unittest.TestCase):
     def test_checks_that_failed_are_read_although_gh_exits_with_an_error(self):
         row = {"name": "test", "bucket": "fail", "workflow": "ci", "link": "", "startedAt": "2026-12-16T10:00:00Z",
                "completedAt": "2026-12-16T10:02:00Z"}
-        answer = host.subprocess.CompletedProcess([], 1, json.dumps([row]), "")
-        with mock.patch.object(host, "run_gh", return_value=answer):
+        answer = github.subprocess.CompletedProcess([], 1, json.dumps([row]), "")
+        with mock.patch.object(github, "run_gh", return_value=answer):
             (check,) = host.checks(".", host.PullRequest(7, "#7"))
         self.assertEqual((check.name, check.bucket, check.completed - check.started), ("test", "fail", 120))
 

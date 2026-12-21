@@ -1701,7 +1701,7 @@ def standard_hold(root: str, contract: dict, project: str, base: str, events: Li
     subjects = must(["git", "log", "--format=%s", "origin/" + base], cwd=root).splitlines()
     merges = [(ledger.pr_of(event)[0], datetime.date.fromtimestamp(event["ts"]))
               for event in ledger.automatic_standard_merges(events, project)]
-    return gate.standard_hold(start, datetime.date.today(), merges, host.reverted(subjects),
+    return gate.standard_hold(start, datetime.date.today(), merges, host.reverted(root, subjects),
                               ledger.fix_tasks(events, project))
 
 
@@ -2027,7 +2027,7 @@ def reverted_on_main() -> dict:
         if code != 0:
             print("reverts not read for %s: `git log %s` failed in %s" % (project, main, repo))
             continue
-        reverted[project] = host.reverted(output.splitlines())
+        reverted[project] = host.reverted(repo, output.splitlines())
     return reverted
 
 
