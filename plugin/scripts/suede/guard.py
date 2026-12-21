@@ -377,7 +377,7 @@ def suede_subcommand(name: str, args: List[str]) -> Optional[str]:
         args = args[scripts[0] + 1:]
     elif name not in SUEDE_PROGRAMS:
         return None
-    words = non_flags(args)
+    words = non_flags(args[2:] if args[:1] == ["--root"] else args)
     return words[0] if words else None
 
 

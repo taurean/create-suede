@@ -90,6 +90,13 @@ describe('suede, away from the commands create-suede has itself', () => {
 		expect(suede('--root', root, 'status')).toMatchObject({ stdout: '', status: 1 });
 	});
 
+	it("runs `update` from the package, which refuses a folder that holds someone's files", () => {
+		const { stderr, status } = suede('--root', project, 'update');
+		expect(stderr).toContain(`suede: --root ${project}`);
+		expect(status).toBe(1);
+		expect(readdirSync(project)).toEqual(['package.json']);
+	});
+
 	it('refuses --root for a command that works on a project', () => {
 		const { stderr, status } = suede('--root', root, 'release', '--tag');
 		expect(stderr).toBe(

@@ -422,6 +422,7 @@ class WorkerSessionTest(SessionsTest):
         for command in [dispatch,
                         "cd %s && %s" % (self.main, dispatch),
                         dispatch.replace("suede", "./bin/suede", 1),
+                        dispatch.replace("suede", "suede --root /tmp/disk", 1),
                         dispatch.replace("suede", "/usr/local/suede/bin/suede", 1),
                         dispatch.replace("suede", "python3 /usr/local/suede/bin/suede", 1),
                         dispatch.replace("suede", "/usr/bin/python3 -W ignore ./bin/suede", 1),

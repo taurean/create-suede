@@ -1,5 +1,6 @@
 import { execFileSync, spawnSync } from 'node:child_process';
 import {
+	chmodSync,
 	cpSync,
 	existsSync,
 	mkdirSync,
@@ -27,6 +28,20 @@ const PRIVATE = [
 const PUBLIC =
 	/(?:github\.com[/:])?taurean\/(?:create-)?suede(?![\w-])|"owner":\s*\{\s*"name": "taurean"\s*\}/g;
 
+/** Does to Claude Code's own files what `claude plugin` does for a marketplace that is a folder. */
+const CLAUDE = `#!/bin/sh
+mkdir -p "$HOME/.claude/plugins" && cd "$HOME/.claude/plugins" || exit 1
+case "$2 $3" in
+"marketplace add")
+	echo "$4" > from
+	echo "{\\"suede\\": {\\"source\\": {\\"path\\": \\"$4\\"}}}" > known_marketplaces.json ;;
+install*)
+	cp -R "$(cat from)/plugin" cache
+	echo "{\\"plugins\\": {\\"$3\\": [{\\"installPath\\": \\"$PWD/cache\\"}]}}" > installed_plugins.json ;;
+list*) echo "  > suede@suede" ;;
+esac
+`;
+
 function git(cwd: string, ...args: string[]): string {
 	return execFileSync(
 		'git',
@@ -51,6 +66,7 @@ function privateParts(text: string): string[] {
 describe('the packed npm package', { tags: ['slow'] }, () => {
 	let scratch: string;
 	let checkout: string;
+	let packed: string;
 
 	beforeAll(() => {
 		scratch = realpathSync(mkdtempSync(join(tmpdir(), 'suede-pack-')));
@@ -65,6 +81,14 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 		git(checkout, 'add', '--all');
 		git(checkout, 'commit', '--quiet', '-m', 'packed');
 		symlinkSync(join(REPOSITORY, 'node_modules'), join(checkout, 'node_modules'));
+		mkdirSync(join(checkout, 'plugin/scripts/suede/__pycache__'));
+		writeFileSync(join(checkout, 'plugin/scripts/suede/__pycache__/cli.cpython-39.pyc'), '');
+
+		const { status, output } = pack();
+		if (status !== 0) throw new Error(`npm pack failed:\n${output}`);
+		const tarball = readdirSync(scratch).find((name) => name.endsWith('.tgz'));
+		execFileSync('tar', ['-xzf', join(scratch, tarball ?? ''), '-C', scratch]);
+		packed = join(scratch, 'package');
 	});
 
 	afterAll(() => rmSync(scratch, { recursive: true, force: true }));
@@ -79,14 +103,6 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 	}
 
 	it('ships Suede and the built commands, and nothing that names a person or a machine', () => {
-		mkdirSync(join(checkout, 'plugin/scripts/suede/__pycache__'));
-		writeFileSync(join(checkout, 'plugin/scripts/suede/__pycache__/cli.cpython-39.pyc'), '');
-		const { status, output } = pack();
-		expect(status, output).toBe(0);
-		const tarball = readdirSync(scratch).find((name) => name.endsWith('.tgz'));
-		execFileSync('tar', ['-xzf', join(scratch, tarball ?? ''), '-C', scratch]);
-
-		const packed = join(scratch, 'package');
 		const files = filesUnder(packed);
 		const tracked = git(checkout, 'ls-files', '--', ...FOLDERS)
 			.trim()
@@ -108,6 +124,52 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 			privateParts(readFileSync(join(packed, path), 'utf8')).map((part) => `${path}: ${part}`)
 		);
 		expect(found).toEqual([]);
+	});
+
+	it('sets up a Suede on a scratch disk that passes its own checks and guards that disk', () => {
+		symlinkSync(join(REPOSITORY, 'node_modules'), join(packed, 'node_modules'));
+		const programs = join(scratch, 'programs');
+		mkdirSync(programs);
+		writeFileSync(join(programs, 'claude'), CLAUDE);
+		writeFileSync(join(programs, 'gitleaks'), '#!/bin/sh\n');
+		for (const name of ['claude', 'gitleaks']) chmodSync(join(programs, name), 0o755);
+
+		const disk = join(scratch, 'disk');
+		const lockedCopy = join(disk, 'usr/local/suede');
+		const elsewhere = join(scratch, 'elsewhere');
+		const env = {
+			...process.env,
+			PATH: `${programs}:${process.env.PATH}`,
+			HOME: elsewhere,
+			CLAUDE_CONFIG_DIR: elsewhere,
+			SUEDE_ROOT: elsewhere,
+			PYTHONDONTWRITEBYTECODE: '1'
+		};
+		const suede = (command: string) => {
+			const args = [join(packed, 'dist/suede.mjs'), '--root', disk, command];
+			const { status, stdout, stderr } = spawnSync('node', args, { env, encoding: 'utf8' });
+			return { status, output: stdout + stderr };
+		};
+		const guard = (tool: string, input: object) => {
+			const event = JSON.stringify({ tool_name: tool, tool_input: input, cwd: scratch });
+			const hook = [join(lockedCopy, 'scripts/hook.py'), 'guard'];
+			return spawnSync('/usr/bin/python3', hook, { env, input: event }).status;
+		};
+
+		const update = suede('update');
+		expect(update.status, update.output).toBe(0);
+		const doctor = suede('doctor');
+		expect(doctor.status, doctor.output).toBe(0);
+		expect(suede('update').output).toContain('nothing to do');
+
+		const settings = join(disk, 'Library/Application Support/ClaudeCode/managed-settings.json');
+		expect(guard('Bash', { command: 'git push origin main' })).toBe(2);
+		expect(guard('Bash', { command: 'ls' })).toBe(0);
+		expect(guard('Edit', { file_path: join(lockedCopy, 'scripts/hook.py') })).toBe(2);
+		expect(guard('Edit', { file_path: settings })).toBe(2);
+		expect(guard('Edit', { file_path: join(scratch, 'notes.md') })).toBe(0);
+		expect(existsSync(join(disk, 'home/.claude/CLAUDE.md'))).toBe(true);
+		expect(existsSync(elsewhere)).toBe(false);
 	});
 
 	it('is not packed while a file git does not track would ship, and the file is named', () => {

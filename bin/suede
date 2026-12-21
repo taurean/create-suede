@@ -2,8 +2,7 @@
 import os
 import sys
 
-# `install` and `update` refuse a checkout with __pycache__ under plugin/, and `sudo ./bin/suede lock` would
-# leave it root-owned.
+# `sudo` runs this from the npm package, where bytecode would stay behind as root's.
 sys.dont_write_bytecode = True
 
 here = os.path.dirname(os.path.dirname(os.path.realpath(__file__)))
@@ -12,6 +11,10 @@ for candidate in (os.path.join(here, "scripts"), os.path.join(here, "plugin", "s
         sys.path.insert(0, candidate)
         break
 
+from suede import lib  # noqa: E402
+
+arguments = lib.enter_root(sys.argv[1:])
+
 from suede.cli import main  # noqa: E402
 
-main()
+main(arguments)

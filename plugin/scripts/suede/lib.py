@@ -21,6 +21,8 @@ DEFAULT_PROTECTED = ["main", "master"]
 OUTPUT_TAIL_LINES = 40
 OUTPUT_TAIL_CHARS = 4000
 TIMED_OUT = 124
+ROOT_MARKER = ".suede-root"
+OTHER_HOMES = ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME")
 REMOTE_REPOSITORY = re.compile(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).*?([^/:]+?)(?:\.git)?/?")
 
 
@@ -35,6 +37,37 @@ def set_root(root: str) -> None:
 
 # A locked copy knows its root from where it lies, so nothing in the environment can point the guard elsewhere.
 set_root(SOURCE_ROOT[:-len(LOCKED_COPY)] if IS_LOCKED_COPY else "")
+
+
+def scratch_root(path: str) -> str:
+    """The folder that `--root` names, made when it is new. One that holds files Suede did not put there is refused."""
+    root = os.path.realpath(path)
+    marker = os.path.join(root, ROOT_MARKER)
+    if not path or (os.path.exists(root) and os.path.samefile(root, "/")):
+        sys.exit("suede: --root needs a folder that stands in for the disk, not %s" % (path or "an empty name"))
+    if os.path.exists(root) and not os.path.isfile(marker) and (not os.path.isdir(root) or os.listdir(root)):
+        sys.exit("suede: --root %s is not empty and Suede did not make it. Nothing was changed. Name a new or an empty "
+                 "folder." % path)
+    os.makedirs(os.path.join(root, "home"), exist_ok=True)
+    with open(marker, "a"):
+        pass
+    return root
+
+
+def enter_root(args: List[str]) -> List[str]:
+    """Takes a leading `--root <dir>` off `args` and acts in it, as do `claude`, `gh` and every other program that is
+    started from here. Call it before importing the other modules."""
+    if args[:1] == ["--root"]:
+        if IS_LOCKED_COPY:
+            sys.exit("suede: the copy in %s acts only where it lies; give --root to the npm package's `suede`"
+                     % SOURCE_ROOT)
+        set_root(scratch_root("".join(args[1:2])))
+        args = args[2:]
+    if ROOT:
+        os.environ["HOME"] = HOME
+        for name in OTHER_HOMES:
+            os.environ.pop(name, None)
+    return args
 
 
 def read_event() -> dict:
