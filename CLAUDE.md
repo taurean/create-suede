@@ -30,6 +30,11 @@ Node 22 or later, TypeScript, pnpm. Runtime dependencies are `@bomb.sh/args`,
 CI runs these four on every pull request and on `main`. `pnpm format` fixes
 lint failures.
 
+Claude's sandbox denies files named `.env` and `.dev.vars`, so three env-file
+tests (in `env-files`, `install-env` and `install-symlinks`) fail when run
+directly there. `/usr/local/suede/bin/suede check` runs the scoped tests outside
+it.
+
 ## Layout
 
 - `src/bin/create-suede.ts` and `src/bin/suede.ts` are the two entry points.
