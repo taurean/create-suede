@@ -14,7 +14,7 @@ import tempfile
 import time
 from typing import Dict, List, Optional, TextIO, Tuple
 
-from . import attestation, checks, clock, gate, installation, ledger, lib, lsp, night, session, sim, turn, verify
+from . import attestation, backup, checks, clock, gate, home, installation, ledger, lib, lsp, night, session, sim, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -95,17 +95,19 @@ def mark_gate(root: str, sha: str, state: str, description: str) -> None:
 
 
 def projects_file() -> str:
-    """projects.json at the root of the suede-home checkout: the per-machine map from project name to main checkout."""
+    """projects.json in the orchestrator's folder: the per-machine map from project name to main checkout."""
     if os.environ.get("SUEDE_PROJECTS"):
         return os.environ["SUEDE_PROJECTS"]
-    checkout = home_checkout() or fail("cannot find the project registry: %s names no suede-home checkout; pass "
-                                       "--repo <path>" % installation.LOCK_ROOT)
-    return os.path.join(checkout, PROJECTS_FILE)
+    return os.path.join(home_checkout(), PROJECTS_FILE)
 
 
-def home_checkout() -> Optional[str]:
-    """The suede-home checkout: the one this code runs from, or the one the locked copy was made from."""
-    return installation.recorded_checkout() if SOURCE_ROOT == installation.LOCK_ROOT else SOURCE_ROOT
+def home_checkout() -> str:
+    """The orchestrator's folder: the checkout that this code runs from, or for the locked copy `~/Developer/@home`."""
+    if SOURCE_ROOT != installation.LOCK_ROOT:
+        return SOURCE_ROOT
+    if not home.exists():
+        fail("%s is missing. Ask the person to run `suede setup`, which makes it." % lib.AT_HOME)
+    return lib.AT_HOME
 
 
 def names_project(repo: str, name: str) -> bool:
@@ -1790,20 +1792,20 @@ def start_keeper(tonight: dict, place: TextIO) -> None:
 def start_night_session(tonight: dict, why: str) -> Optional[str]:
     """Starts a fresh session and makes it the one that runs the night, or returns why none started. Hold
     `night.one_at_a_time` around it: the session can dispatch only once its id is recorded."""
-    home = home_checkout()
+    folder = home_checkout()
     # Claude Code moves a background session into a worktree before its first edit, where `suede dispatch` refuses.
     settings = {"env": {lib.NIGHT_MARKER: "1"}, "worktree": {"bgIsolation": "none"}}
     code, output = lib.run(["claude", "--bg", "-n", "night · " + tonight["id"][:10], "--model", NIGHT_MODEL,
                             "--permission-mode", "auto", "--settings", json.dumps(settings),
-                            night.session_prompt(tonight)], cwd=home, timeout=START_SECONDS)
+                            night.session_prompt(tonight)], cwd=folder, timeout=START_SECONDS)
     if code == 0:
-        started, trouble = started_session(output, home)
+        started, trouble = started_session(output, folder)
     else:
         started, trouble = None, (output.strip().splitlines() or ["`claude` exited %d" % code])[-1]
     if not started:
         unknown = BACKGROUNDED.search(output)
         if unknown:
-            stop_background_session(unknown.group(1), home)
+            stop_background_session(unknown.group(1), folder)
         lib.log_event("night_session_failed", night=tonight["id"], error=trouble)
         return trouble
     night.hand_to(started)
@@ -2249,6 +2251,14 @@ def build_parser() -> argparse.ArgumentParser:
     add("install", installation.cmd_install, "install user settings, user memory, and the plugin from the locked copy")
     lock = add("lock", installation.cmd_lock, "replace the root-owned copy; a step of `update`, not for use by hand")
     lock.add_argument("--digest", help="of the package, as `update` showed it")
+    setup = add("setup", installation.cmd_setup, "set Suede up on this Mac, and choose whether @home is backed up")
+    whether = setup.add_mutually_exclusive_group()
+    whether.add_argument("--backup", nargs="?", const="", metavar="NAME",
+                         help="back up @home to a private GitHub repository, called %s unless you name it"
+                              % backup.DEFAULT_NAME)
+    whether.add_argument("--no-backup", action="store_true",
+                         help="do not back it up, or stop doing so; nothing on GitHub is deleted")
+    setup.add_argument("--sign-commits", action="store_true", help="have Claude's commits signed, as your git signs yours")
     update = add("update", installation.cmd_update, "bring this machine to the npm package's version of Suede")
     update.add_argument("--allow-older", action="store_true", help="also when that version is older")
     add("doctor", installation.cmd_doctor, "check the installation")
@@ -2275,7 +2285,7 @@ def main(argv: Optional[List[str]] = None) -> None:
     if args.command == "work" and bool(args.repo) == bool(args.project):
         parser.error("work takes <repo> <task> or --project <name> <task>")
     at_night = night.is_night_session(claude_session())
-    if args.command in ("update", "lock") and not at_night:
+    if args.command in ("setup", "update", "lock") and not at_night:
         installation.refuse_in_a_claude_session(args.command)
     refuse_when_sandboxed()
     if not at_night:

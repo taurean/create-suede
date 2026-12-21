@@ -1,5 +1,6 @@
 """Suede on this machine: the root-owned copy that guards every session, the managed settings that start its guard, and
-the user settings, memory and plugin. `suede update` makes or refreshes all of it from the npm package."""
+the user settings, memory and plugin. `suede setup` makes all of it from the npm package, with `@home` and its backup,
+and `suede update` keeps it current."""
 import hashlib
 import json
 import os
@@ -9,7 +10,8 @@ import sys
 import time
 from typing import Dict, List, NamedTuple, NoReturn, Optional, Tuple
 
-from . import lib, lsp
+from . import answers, backup, home, lib, lsp
+from .lib import read_json
 
 PACKAGE_NAME = "create-suede"
 PYTHON = "/usr/bin/python3"
@@ -29,6 +31,7 @@ OTHER_RULES = "managed-settings.others.json"
 SOURCE = "SOURCE"
 # What managed-settings.json calls, whichever folder stands in for the disk.
 GUARD_HOOK = lib.LOCKED_COPY + "/scripts/hook.py"
+ESCAPE = "\x1b"
 EXECUTABLE = ("bin/suede", "plugin/scripts/hook.py")
 
 SOURCE_ROOT = lib.SOURCE_ROOT
@@ -48,20 +51,10 @@ def read_text(path: str) -> str:
         return handle.read()
 
 
-def read_json(path: str) -> dict:
-    try:
-        return json.loads(read_text(path))
-    except OSError:
-        return {}
-    except ValueError as error:
-        fail("%s is not valid JSON (%s). Fix it, then run this again." % (path, error))
-
-
 def write_json(path: str, data: dict) -> None:
     os.makedirs(os.path.dirname(path), exist_ok=True)
     with open(path, "w") as handle:
-        json.dump(data, handle, indent=2)
-        handle.write("\n")
+        handle.write(lib.json_text(data))
 
 
 def deep_merge(base, extra):
@@ -124,12 +117,6 @@ def locked_from() -> Optional[str]:
 def locked_version() -> Optional[str]:
     source = locked_from()
     return source[len(PACKAGE_NAME) + 1:] if source and source.startswith(PACKAGE_NAME + " ") else None
-
-
-def recorded_checkout() -> Optional[str]:
-    """The suede-home checkout that the locked copy was made from, if it was."""
-    source = locked_from()
-    return source.split(" at ", 1)[0] if source and source.startswith(os.sep) else None
 
 
 def version_order(version: str) -> tuple:
@@ -220,7 +207,71 @@ def write_managed_settings(rules: dict) -> None:
     os.replace(staged, MANAGED_SETTINGS)
 
 
-# What `update` finds to do
+# The user settings, which the person changes too
+
+
+def shipped_user_settings(source: str, sign_commits: bool) -> dict:
+    settings = read_json(os.path.join(source, "machine", "settings.user.json"))
+    if sign_commits:
+        del settings["env"]
+    return settings
+
+
+def overlap(ours, theirs):
+    """What both hold, or None."""
+    if isinstance(ours, dict) and isinstance(theirs, dict):
+        shared = {key: overlap(value, theirs.get(key)) for key, value in ours.items()}
+        return {key: value for key, value in shared.items() if value is not None} or None
+    if isinstance(ours, list) and isinstance(theirs, list):
+        return [item for item in ours if item in theirs] or None
+    return ours if ours == theirs else None
+
+
+def brought_up_to_date(current, before, own, ships):
+    """`current` settings with what Suede `ships` now in place of what it shipped `before`. What the person changed or
+    removed since stays so, as does what was already their `own` when Suede came with the same. None stands for a
+    setting that is not there."""
+    if ships == before:
+        return current
+    kinds = [value for value in (current, before, ships) if value is not None]
+    if all(isinstance(value, dict) for value in kinds):
+        current, before, own, ships = current or {}, before or {}, own or {}, ships or {}
+        settings = {key: brought_up_to_date(current.get(key), before.get(key), own.get(key), ships.get(key))
+                    for key in list(current) + [key for key in ships if key not in current]}
+        return {key: value for key, value in settings.items() if value is not None} or None
+    if all(isinstance(value, list) for value in kinds):
+        current, before, own, ships = current or [], before or [], own or [], ships or []
+        return ([item for item in current if item not in before or item in ships or item in own]
+                + [item for item in ships if item not in before and item not in current]) or None
+    if before is not None and current != before:
+        return current
+    return own if ships is None else ships
+
+
+def settings_record() -> str:
+    """What Suede last shipped of the user settings, and which of that the person had already."""
+    return os.path.join(lib.STATE_DIR, "user-settings.json")
+
+
+def new_user_settings(source: str, sign_commits: bool) -> dict:
+    record = read_json(settings_record())
+    return brought_up_to_date(read_json(USER_SETTINGS), record.get("shipped"), record.get("own"),
+                              shipped_user_settings(source, sign_commits)) or {}
+
+
+def write_user_settings(source: str, sign_commits: bool) -> None:
+    current, record = read_json(USER_SETTINGS), read_json(settings_record())
+    settings, ships = new_user_settings(source, sign_commits), shipped_user_settings(source, sign_commits)
+    if settings != current:
+        if current:
+            shutil.copy(USER_SETTINGS, "%s.before-suede-%d" % (USER_SETTINGS, int(time.time())))
+        lib.replace_file(USER_SETTINGS, lib.json_text(settings))
+    added = without(ships, record.get("shipped"), {})
+    own = deep_merge(overlap(record.get("own"), ships) or {}, overlap(added, current) or {})
+    lib.replace_file(settings_record(), lib.json_text({"shipped": ships, "own": own}))
+
+
+# What `setup` and `update` find to do
 
 
 def lock_changes(package: Package) -> List[str]:
@@ -242,16 +293,11 @@ def lock_changes(package: Package) -> List[str]:
 
 
 def memory_block(source: str) -> str:
-    return "%s\n%s\n%s" % (MEMORY_BEGIN, read_text(os.path.join(source, "machine", "user-claude.md")).strip(),
-                           MEMORY_END)
+    return "%s\n%s\n%s" % (MEMORY_BEGIN, home.memory(source), MEMORY_END)
 
 
 def user_memory() -> str:
-    return read_text(USER_MEMORY) if os.path.isfile(USER_MEMORY) else ""
-
-
-def merged_user_settings(source: str) -> dict:
-    return deep_merge(read_json(USER_SETTINGS), read_json(os.path.join(source, "machine", "settings.user.json")))
+    return lib.read_if_there(USER_MEMORY) or ""
 
 
 def marketplace_is_ours() -> bool:
@@ -276,9 +322,9 @@ def plugin_changes(shipped: Dict[str, str]) -> List[str]:
     return differing(ours, {path: digest for path, digest in theirs.items() if path in ours or path[0] != "."})
 
 
-def install_changes(package: Package) -> List[str]:
+def install_changes(package: Package, sign_commits: bool) -> List[str]:
     changes = []
-    if merged_user_settings(SOURCE_ROOT) != read_json(USER_SETTINGS):
+    if new_user_settings(SOURCE_ROOT, sign_commits) != read_json(USER_SETTINGS):
         changes.append(USER_SETTINGS)
     if memory_block(SOURCE_ROOT) not in user_memory():
         changes.append(USER_MEMORY)
@@ -291,13 +337,20 @@ def install_changes(package: Package) -> List[str]:
 def refuse_in_a_claude_session(command: str) -> None:
     if not lib.ROOT and (os.environ.get("CLAUDE_CODE_SESSION_ID") or os.environ.get("CLAUDECODE")):
         fail("`suede %s` replaces the guard on Claude, so Claude cannot run it. Nothing was changed. Ask the person to "
-             "run `suede update` in their own terminal." % command)
+             "run `suede %s` in their own terminal." % (command, "update" if command == "lock" else command))
 
 
 def refuse_a_copy_from_a_checkout() -> None:
     if standing_copy() and not locked_version():
         fail("%s was not locked from the npm package but from %s. This package leaves it alone: nothing was changed."
              % (standing_copy(), locked_from() or "a suede-home checkout"))
+
+
+def refuse_a_suede_home_checkout() -> None:
+    if home.is_suede_home_checkout():
+        fail("%s is a suede-home checkout, which this package leaves alone. Nothing was changed." % lib.AT_HOME)
+    if os.path.lexists(lib.AT_HOME) and not home.exists():
+        fail("%s is not a folder. Nothing was changed. Move it away, then run this again." % lib.AT_HOME)
 
 
 def refuse_outside_the_locked_copy(command: str) -> None:
@@ -324,32 +377,207 @@ def lock_command(digest: str) -> List[str]:
     return (suede + ["--root", lib.ROOT] if lib.ROOT else ["sudo"] + suede) + ["lock", "--digest", digest]
 
 
-def cmd_update(args) -> None:
+class Work(NamedTuple):
+    """What there is to do, as a list of what will change for each step."""
+    lock: List[str]
+    install: List[str]
+    home: Dict[str, str]
+    briefs: bool
+    backup: List[str]
+
+
+def find_work(package: Package, chosen: dict, setting_up: bool) -> Work:
+    return Work(lock_changes(package), install_changes(package, chosen["sign_commits"]),
+                home.changes(SOURCE_ROOT, setting_up), home.needs_briefs(setting_up),
+                backup_changes(chosen) if chosen.get("backup") else [])
+
+
+def backup_changes(chosen: dict) -> List[str]:
+    try:
+        return backup.pending(chosen) if home.exists() else ["(new)"]
+    except backup.Problem as problem:
+        return [str(problem)]
+
+
+def package_to_apply(command: str, allow_older: bool = False) -> Package:
+    """The npm package that this runs from, once nothing speaks against putting it in place."""
     if SOURCE_ROOT == LOCK_ROOT:
-        fail("update is a command of the npm package: `npm install -g %s@latest`, then `suede update`." % PACKAGE_NAME)
+        fail("%s is a command of the npm package: `npm install -g %s@latest`, then `suede %s`."
+             % (command, PACKAGE_NAME, command))
     if os.geteuid() == 0 and not lib.ROOT:
-        fail("run update as yourself, without sudo; it asks for your password when it needs it")
+        fail("run %s as yourself, without sudo; it asks for your password when it needs it" % command)
     refuse_a_copy_from_a_checkout()
+    refuse_a_suede_home_checkout()
     package, installed = read_package(), locked_version()
-    if installed and version_order(package.version) < version_order(installed) and not args.allow_older:
+    if installed and version_order(package.version) < version_order(installed) and not allow_older:
         fail("this package is %s %s, older than the installed %s. Nothing was changed. Get the newest with `npm install "
              "-g %s@latest`, or go back on purpose with `suede update --allow-older`."
              % (PACKAGE_NAME, package.version, installed, PACKAGE_NAME))
-    to_lock, to_install = lock_changes(package), install_changes(package)
-    print("installed: %s\nnew:       %s" % (installed or "nothing yet", package.version))
-    if not to_lock and not to_install:
-        print("nothing to do")
-        return
-    print("will change:\n" + "\n".join("  " + change for change in to_lock + to_install), flush=True)
-    if to_lock:
+    return package
+
+
+def put_in_place(package: Package, work: Work, chosen: dict) -> None:
+    """Does the work, step by step, and says so after each. A run that is stopped in here is finished by the next."""
+    if work.lock:
         check_guard()
         if not lib.ROOT:
-            print("Your password is needed once, to replace the root-owned files.", flush=True)
+            print("Your password is needed once, so that Claude cannot change the guard.", flush=True)
         if subprocess.call(lock_command(package_digest(package))) != 0:
             fail("the lock step did not finish. Run `suede update` again.")
-    if to_install and subprocess.call([os.path.join(LOCK_ROOT, "bin", "suede"), "install"]) != 0:
+    if work.install and subprocess.call([os.path.join(LOCK_ROOT, "bin", "suede"), "install"]) != 0:
         sys.exit(1)
+    if work.home or work.briefs:
+        done = "Updated" if home.exists() else "Made"
+        home.write(work.home, work.briefs)
+        print("\u2713 %s %s" % (done, lib.shown(lib.AT_HOME)))
+        for name in work.home:
+            if name.startswith("suede.edited"):
+                print("You had changed suede.md, which Suede replaces. Your version is now %s: move your changes to "
+                      "CLAUDE.md, which Suede never replaces." % lib.shown(home.path_of(name)))
+    chosen["finished"] = True
+    if chosen != answers.read():
+        answers.write(chosen)
+    if chosen["backup"]:
+        back_up(chosen)
+
+
+def back_up(chosen: dict) -> None:
+    """A backup that cannot be made says why, and stops nothing."""
+    try:
+        saved = backup.save(chosen, SOURCE_ROOT, answers.write)
+    except backup.Problem as problem:
+        print("\u2717 Not backed up: %s.\n  Everything else is in place, and the next `suede update` tries the backup "
+              "again." % problem)
+        return
+    if saved.where:
+        print("\u2713 Backed up to %s (private)" % saved.where)
+    if saved.held_back:
+        print("Held back from the backup, which only this Mac has now:\n" + "\n".join(
+            "  %s: %s" % item for item in sorted(saved.held_back.items())))
+
+
+def cmd_update(args) -> None:
+    package = package_to_apply("update", args.allow_older)
+    chosen, installed = answers.read(), locked_version()
+    if not chosen:
+        fail("Suede is not set up in %s. Run `suede --root %s setup` to set it up." % (lib.ROOT, lib.ROOT) if lib.ROOT
+             else "Suede is not set up on this machine. Run `suede setup` to set it up.")
+    if chosen["finished"] and not home.exists():
+        fail("%s is gone. Nothing was changed. Put it back, or run `suede setup` to make a new one." % lib.AT_HOME)
+    work = find_work(package, chosen, setting_up=not chosen["finished"])
+    print("installed: %s\nnew:       %s" % (installed or "nothing yet", package.version))
+    if not any(work) and chosen["finished"]:
+        print("nothing to do")
+        return
+    at_home = list(work.home) + (["briefs/"] if work.briefs else [])
+    changes = (work.lock + work.install + ["%s: %s" % (lib.shown(lib.AT_HOME), name) for name in at_home]
+               + ["the backup: " + change for change in work.backup])
+    if changes:
+        print("will change:\n" + "\n".join("  " + change for change in changes), flush=True)
+    put_in_place(package, work, chosen)
     print("Suede %s is in place. `suede doctor` checks it." % package.version)
+
+
+def refuse_what_setup_cannot_use() -> None:
+    if not lib.ROOT and sys.platform != "darwin":
+        fail("Suede guards Claude Code on macOS only, and this is not a Mac. Nothing was changed.")
+    if not shutil.which("claude"):
+        fail("Claude Code is not installed: there is no `claude` on your PATH. Nothing was changed. Install it with "
+             "`curl -fsSL https://claude.ai/install.sh | bash`, then run `suede setup` again.")
+
+
+def choices(saved: dict, args) -> dict:
+    """The saved answers with those that the flags give. `backup` is missing while nobody has answered it."""
+    chosen = {"sign_commits": False, "finished": False, **saved}
+    if args.sign_commits:
+        chosen["sign_commits"] = True
+    if args.no_backup:
+        chosen["backup"] = False
+    elif args.backup is not None:
+        chosen["backup"] = True
+        name = args.backup or saved.get("repository_name") or backup.DEFAULT_NAME
+        if not backup.NAME.fullmatch(name):
+            fail("%s cannot be the name of a GitHub repository. Use letters, digits, `.`, `-` and `_`, without an "
+                 "account name before it. Nothing was changed." % name)
+        if name != saved.get("repository_name"):
+            chosen["repository_name"] = name
+            chosen.pop("repository", None)
+    return chosen
+
+
+def signs_commits() -> bool:
+    code, output = lib.run(["git", "config", "--global", "--type=bool", "--get", "commit.gpgsign"])
+    return code == 0 and output.strip() == "true"
+
+
+def setup_plan(work: Work) -> List[str]:
+    at_home, plan = lib.shown(lib.AT_HOME), []
+    if work.lock:
+        plan.append((LOCK_ROOT, "the guard on Claude, owned by the system"))
+    if work.install:
+        plan.append(("Claude Code", "Suede's plugin and settings; auto mode becomes the default"))
+    if work.home or work.briefs:
+        plan.append((at_home, "your briefs, projects and instructions"))
+    if "CLAUDE.md" in work.home and os.path.exists(home.path_of("CLAUDE.md")):
+        plan.append(("", "the line `%s` in your CLAUDE.md there; the rest of it stays" % home.IMPORT_LINE))
+    if work.backup:
+        plan.append(("GitHub", "a backup of @home, in a private repository"))
+    width = max((len(where) for where, _ in plan), default=0)
+    return ["%-*s    %s" % (width, where, what) for where, what in plan]
+
+
+def ask_for_a_backup() -> bool:
+    if not sys.stdin.isatty():
+        fail("setup asks whether to back up @home to a private GitHub repository, and there is no terminal to ask in. "
+             "Nothing was changed. Answer with `suede setup --backup` or `suede setup --no-backup`.")
+    try:
+        answer = input("Back up @home to a private GitHub repository? (y/N) ")
+    except (KeyboardInterrupt, EOFError):
+        print()
+        answer = ESCAPE
+    if ESCAPE in answer:
+        print("Cancelled. Nothing changed.")
+        sys.exit(1)
+    return answer.strip().lower() in ("y", "yes")
+
+
+def check_repository(chosen: dict) -> None:
+    try:
+        backup.check_repository(chosen)
+    except backup.NameTaken as taken:
+        fail("%s\nNothing was changed." % taken)
+
+
+def cmd_setup(args) -> None:
+    package = package_to_apply("setup")
+    refuse_what_setup_cannot_use()
+    saved = answers.read()
+    chosen = choices(saved, args)
+    if chosen.get("backup") and (args.backup is not None or not chosen["finished"] or not home.exists()):
+        check_repository(chosen)
+    work = find_work(package, chosen, setting_up=True)
+    if chosen == saved and chosen["finished"] and not any(work):
+        print("Suede is already set up.")
+        return
+    plan = setup_plan(work)
+    if plan:
+        print("Suede will add to this Mac:\n" + "\n".join("  " + line for line in plan))
+    if not chosen["sign_commits"] and work.install and signs_commits():
+        print("Claude's commits will not be signed, though your git signs yours. Your own stay signed. `suede setup "
+              "--sign-commits` has Claude's signed too.")
+    sys.stdout.flush()
+    if "backup" not in chosen:
+        chosen["backup"] = ask_for_a_backup()
+        chosen["repository_name"] = backup.DEFAULT_NAME
+        if chosen["backup"]:
+            check_repository(chosen)
+    chosen["finished"] = False
+    answers.write(chosen)
+    put_in_place(package, work, chosen)
+    if not chosen["backup"]:
+        print("@home is not backed up. `suede setup --backup` adds that later." if not chosen.get("repository") else
+              "The backup is off. What is on GitHub stays there; `suede setup --backup` goes on with it.")
+    print("Next: cd %s && claude" % lib.shown(lib.AT_HOME))
 
 
 def stage(package: Package) -> None:
@@ -395,7 +623,8 @@ def settle() -> None:
 
 def cmd_lock(args) -> None:
     if SOURCE_ROOT == LOCK_ROOT or not args.digest:
-        fail("lock is a step of `suede update`, which says first what will change. Run that.")
+        fail("lock is a step of `suede setup` and `suede update`, which say first what will change. Run `suede "
+             "update`.")
     if os.geteuid() != 0 and not lib.ROOT:
         fail("lock writes root-owned files; `suede update` runs it with sudo")
     refuse_a_copy_from_a_checkout()
@@ -412,6 +641,7 @@ def cmd_lock(args) -> None:
         os.rename(LOCK_ROOT, previous_copy())
     os.rename(staging_copy(), LOCK_ROOT)
     settle()
+    print("\u2713 Locked the guard", flush=True)
 
 
 def run_claude_plugin(*args: str) -> None:
@@ -435,22 +665,17 @@ def install_plugin() -> None:
 
 def cmd_install(_args) -> None:
     refuse_outside_the_locked_copy("install")
-    current, merged = read_json(USER_SETTINGS), merged_user_settings(LOCK_ROOT)
-    if merged != current:
-        if current:
-            shutil.copy(USER_SETTINGS, "%s.before-suede-%d" % (USER_SETTINGS, int(time.time())))
-        write_json(USER_SETTINGS, merged)
+    write_user_settings(LOCK_ROOT, answers.read().get("sign_commits", False))
     block, memory = memory_block(LOCK_ROOT), user_memory()
     if block not in memory:
         if MEMORY_BEGIN in memory and MEMORY_END in memory:
             memory = memory[:memory.index(MEMORY_BEGIN)] + block + memory[memory.index(MEMORY_END) + len(MEMORY_END):]
         else:
             memory = (memory.rstrip() + "\n\n" if memory.strip() else "") + block + "\n"
-        with open(USER_MEMORY, "w") as handle:
-            handle.write(memory)
+        lib.replace_file(USER_MEMORY, memory)
     install_plugin()
     os.makedirs(os.path.join(lib.STATE_DIR, "ledger"), exist_ok=True)
-    print("user settings, user memory, and the plugin %s are installed from %s" % (PLUGIN, LOCK_ROOT))
+    print("\u2713 Installed the plugin and settings", flush=True)
 
 
 def doctor_checks() -> List[Tuple[str, bool]]:

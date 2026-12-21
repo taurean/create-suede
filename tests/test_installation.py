@@ -1,4 +1,5 @@
-"""`suede update` and its steps, from a scratch package onto a scratch disk."""
+"""The locked copy, the managed settings and the plugin, as `suede setup` and `suede update` put them in place from a
+scratch package onto a scratch disk."""
 import argparse
 import json
 import os
@@ -24,29 +25,25 @@ def rules(**changes):
 
 class FirstInstallTest(ScratchMachine):
     def test_it_sets_up_everything_and_doctor_passes(self):
-        said = self.update()
-        self.assertIn("installed: nothing yet\nnew:       0.14.0\nwill change:\n", said)
-        for path in (self.lock, installation.MANAGED_SETTINGS, installation.USER_SETTINGS, installation.USER_MEMORY,
-                     "the plugin suede@suede"):
-            self.assertIn("  " + path, said)
+        self.set_up()
         self.assertEqual(self.doctor(), [])
         self.assertEqual(self.managed(), RULES)
         self.assertEqual(read(self.lock, "SOURCE"), "create-suede 0.14.0\n")
 
     def test_the_locked_copy_holds_every_shipped_file_and_the_path_the_guard_hook_names(self):
-        self.update()
+        self.set_up()
         for path, text in FILES.items():
             self.assertEqual(read(self.lock, path), text)
         self.assertEqual(read(self.disk + installation.GUARD_HOOK), FILES["plugin/scripts/hook.py"])
         self.assertTrue(os.access(os.path.join(self.lock, "bin", "suede"), os.X_OK))
 
     def test_the_marketplace_is_the_locked_copy(self):
-        self.update()
+        self.set_up()
         self.assertEqual(self.claude_calls,
                          ["marketplace add " + self.lock, "install suede@suede --scope user"])
 
     def test_running_it_again_does_nothing(self):
-        self.update()
+        self.set_up()
         before = self.files_on_disk()
         self.assertEqual(self.update(), "installed: 0.14.0\nnew:       0.14.0\nnothing to do\n")
         self.assertEqual((self.steps, self.files_on_disk()), ([], before))
@@ -54,23 +51,23 @@ class FirstInstallTest(ScratchMachine):
     def test_a_persons_own_settings_and_memory_stay(self):
         installation.write_json(installation.USER_SETTINGS, {"model": "opus", "permissions": {"allow": ["Bash(ls)"]}})
         write(self.disk, installation.USER_MEMORY, "my own notes\n")
-        self.update()
+        self.set_up()
         self.assertEqual(installation.read_json(installation.USER_SETTINGS),
                          {"model": "opus", "permissions": {"allow": ["Bash(ls)"], "defaultMode": "auto"}})
         self.assertTrue(read(installation.USER_MEMORY).startswith("my own notes\n"))
-        self.assertIn("how to write to me", read(installation.USER_MEMORY))
+        self.assertIn("How to write to me", read(installation.USER_MEMORY))
 
     def test_a_marketplace_named_suede_from_elsewhere_is_replaced(self):
         installation.write_json(installation.KNOWN_MARKETPLACES,
                                 {"suede": {"source": {"source": "directory", "path": "/some/other/folder"}}})
-        self.update()
+        self.set_up()
         self.assertEqual(self.claude_calls[0], "marketplace add " + self.lock)
 
 
 class NewVersionTest(ScratchMachine):
     def setUp(self):
         super().setUp()
-        self.update()
+        self.set_up()
         self.old = self.package
 
     def test_a_changed_skill_and_guard_are_named_and_both_arrive(self):
@@ -120,7 +117,7 @@ class NewVersionTest(ScratchMachine):
         write(self.disk, installation.USER_MEMORY, "I deleted Suede's part\n")
         self.update()
         self.assertEqual(self.steps, ["install"])
-        self.assertIn("how to write to me", read(installation.USER_MEMORY))
+        self.assertIn("How to write to me", read(installation.USER_MEMORY))
 
     def test_on_a_real_disk_the_lock_step_runs_under_sudo(self):
         with mock.patch.object(lib, "ROOT", ""), self.running_from("/package"):
@@ -133,7 +130,7 @@ class BadPackageTest(ScratchMachine):
 
     def setUp(self):
         super().setUp()
-        self.update()
+        self.set_up()
         checked = mock.patch.object(installation, "check_guard", CHECK_GUARD)
         checked.start()
         self.addCleanup(checked.stop)
@@ -195,7 +192,7 @@ class CompanyRulesTest(ScratchMachine):
     def setUp(self):
         super().setUp()
         installation.write_json(installation.MANAGED_SETTINGS, COMPANY)
-        self.update()
+        self.set_up()
 
     def deny(self):
         return self.managed()["permissions"]["deny"]
@@ -269,7 +266,7 @@ class StoppedUpdateTest(ScratchMachine):
     def setUp(self):
         super().setUp()
         installation.write_json(installation.MANAGED_SETTINGS, COMPANY)
-        self.update()
+        self.set_up()
         self.newer = self.new_package("0.15.0", {"plugin/scripts/hook.py": GUARD % "second",
                                                  **rules(hooks={"PreToolUse": [OTHER_HOOK]})})
 
@@ -345,13 +342,15 @@ class StoppedUpdateTest(ScratchMachine):
 
 class PluginStepTest(ScratchMachine):
     def assert_the_next_update_finishes(self):
+        self.missing, self.claude_fails_at = set(), None
         self.assertIn("suede@suede installed", self.doctor())
-        self.claude_fails_at = None
         self.update()
         self.assertEqual((self.steps, self.doctor()), (["install"], []))
 
     def test_without_claude_the_message_names_the_step_and_the_fix(self):
-        self.claude_fails_at = "claude"
+        self.set_up()
+        shutil.rmtree(os.path.join(self.disk, "home", ".claude", "plugins"))
+        self.missing = {"claude"}
         said = self.update()
         self.assertIn("the plugin step failed: `claude` is not on your PATH. Install Claude Code, then run `suede "
                       "update` again", said)
@@ -361,7 +360,7 @@ class PluginStepTest(ScratchMachine):
     def test_a_failure_of_claude_shows_what_it_said(self):
         self.claude_fails_at = "install"
         self.assertIn("the plugin step failed: `claude plugin install suede@suede --scope user` said:\nthe marketplace "
-                      "is on fire\n", self.update())
+                      "is on fire\n", self.set_up())
         self.assert_the_next_update_finishes()
 
 
@@ -374,44 +373,47 @@ class RefusalTest(ScratchMachine):
             self.assertIn(part, str(stopped.exception.code))
         self.assertEqual(self.files_on_disk(), before)
 
-    def assert_both_commands_refuse(self, folder, said):
-        args = argparse.Namespace(allow_older=True, digest="abc")
-        for command in (installation.cmd_update, installation.cmd_lock):
+    def assert_every_command_refuses(self, folder, said):
+        args = argparse.Namespace(allow_older=True, digest="abc", backup=None, no_backup=True, sign_commits=False)
+        for command in (installation.cmd_setup, installation.cmd_update, installation.cmd_lock):
             with self.subTest(command=command.__name__), self.running_from(folder):
                 self.assert_changes_nothing(lambda: command(args), said)
 
     def test_a_copy_locked_from_a_suede_home_checkout_is_left_alone(self):
         write(self.lock, "SOURCE", "/somewhere/suede-home at abc1234 A commit\n")
-        self.assert_both_commands_refuse(self.package, "from /somewhere/suede-home at abc1234 A commit. This package "
-                                                       "leaves it alone: nothing was changed")
+        self.assert_every_command_refuses(self.package, "from /somewhere/suede-home at abc1234 A commit. This package "
+                                                        "leaves it alone: nothing was changed")
 
     def test_a_copy_that_does_not_say_where_it_came_from_is_left_alone(self):
         write(self.lock, "scripts/hook.py", "someone's guard\n")
-        self.assert_both_commands_refuse(self.package, "leaves it alone: nothing was changed")
+        self.assert_every_command_refuses(self.package, "leaves it alone: nothing was changed")
 
     def test_claude_is_told_to_ask_the_person_whatever_its_sandbox_allows(self):
         for variable in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE"):
-            for command in (["update"], ["lock"], ["lock", "--digest", "abc"]):
+            for command, instead in ((["setup"], "setup"), (["setup", "--backup"], "setup"), (["update"], "update"),
+                                     (["lock"], "update"), (["lock", "--digest", "abc"], "update")):
                 with self.subTest(variable=variable, command=command), \
                         mock.patch.dict(os.environ, {variable: "1"}), mock.patch.object(lib, "ROOT", ""), \
                         mock.patch.object(lib, "STATE_DIR", "/dev/null/unwritable"), self.running_from(self.package):
-                    self.assert_changes_nothing(lambda: cli.main(command), "Ask the person to run `suede update`")
+                    self.assert_changes_nothing(lambda: cli.main(command), "Ask the person to run `suede %s`" % instead)
 
     def test_a_scratch_disk_can_be_updated_from_a_claude_session(self):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
             installation.refuse_in_a_claude_session("update")
 
-    def test_update_does_not_run_under_sudo(self):
+    def test_neither_setup_nor_update_runs_under_sudo(self):
+        args = argparse.Namespace(allow_older=False)
         with mock.patch.object(lib, "ROOT", ""), mock.patch.object(os, "geteuid", return_value=0), \
                 self.running_from(self.package):
-            self.assert_changes_nothing(lambda: installation.cmd_update(None), "without sudo")
+            for command in (installation.cmd_setup, installation.cmd_update):
+                self.assert_changes_nothing(lambda: command(args), "without sudo")
 
     def test_the_locked_copy_updates_and_locks_nothing_itself(self):
-        self.update()
-        self.assert_both_commands_refuse(self.lock, "`suede update`")
+        self.set_up()
+        self.assert_every_command_refuses(self.lock, "suede ")
 
     def test_the_package_installs_only_through_the_locked_copy(self):
-        self.update()
+        self.set_up()
         with self.running_from(self.package):
             self.assert_changes_nothing(lambda: installation.cmd_install(None), self.lock + "/bin/suede install")
 
@@ -419,7 +421,7 @@ class RefusalTest(ScratchMachine):
 class DoctorTest(ScratchMachine):
     def setUp(self):
         super().setUp()
-        self.update()
+        self.set_up()
 
     def doctor_says(self):
         said, code = [], 0

@@ -1,4 +1,4 @@
-"""A scratch machine for the tests of `suede update`: a package, a folder that stands in for the disk, and a stand-in
+"""A scratch machine for the tests of `suede setup` and `suede update`: a package, a folder that stands in for the disk, and a stand-in
 for `claude`."""
 import argparse
 import contextlib
@@ -7,10 +7,10 @@ import json
 import os
 import shutil
 import tempfile
-import unittest
 from unittest import mock
 
-from suede import installation, lib
+from suede import answers, cli, installation, lib
+from tests.github import WithGitHub
 
 # Refuses a push, as the real guard does, and names its version.
 GUARD = """import json, sys
@@ -27,13 +27,17 @@ FILES = {
     "bin/suede": "#!/usr/bin/python3\n",
     "machine/managed-settings.json": json.dumps(RULES),
     "machine/settings.user.json": json.dumps({"permissions": {"defaultMode": "auto"}}),
-    "machine/user-claude.md": "how to write to me\n",
+    "machine/user-claude.md": "## How to write to me\n\nBriefly.\n\n## Suede mechanics\n\n- Never push to main.\n",
+    "machine/gitleaks.toml": "",
     "plugin/scripts/hook.py": GUARD % "first",
     "plugin/scripts/suede/cli.py": "cli\n",
     "plugin/skills/retro/SKILL.md": "retro\n",
     "plugin/commands/brief.md": "brief\n",
     "policy/tiers.md": "tiers\n",
     "templates/pre-push": "#!/bin/sh\n",
+    "templates/at-home/CLAUDE.md": "@suede.md\n\nYour own instructions go here.\n",
+    "templates/at-home/gitignore": "projects.json\n.DS_Store\n",
+    "templates/at-home/suede.md": "# Orchestrator\n",
 }
 
 
@@ -48,7 +52,7 @@ def read(*path):
         return handle.read()
 
 
-class ScratchMachine(unittest.TestCase):
+class ScratchMachine(WithGitHub):
     """Checking the package's guard starts two processes, so only the tests that are about it do that."""
 
     def setUp(self):
@@ -60,10 +64,17 @@ class ScratchMachine(unittest.TestCase):
         self.steps = []
         self.claude_calls = []
         self.claude_fails_at = None
+        self.missing = set()
+        self.signs_commits = False
+        self.at_home = os.path.join(self.disk, "home", "Developer", "@home")
+        self.use_github(os.path.join(self.tmp, "github"))
         claude = os.path.join(self.disk, "home", ".claude")
         os.makedirs(claude)
         for module, name, value in (
             (lib, "ROOT", self.disk),
+            (lib, "HOME", os.path.join(self.disk, "home")),
+            (lib, "STATE_DIR", os.path.join(self.disk, "home", ".suede")),
+            (lib, "AT_HOME", self.at_home),
             (installation, "LOCK_ROOT", self.lock),
             (installation, "MANAGED_SETTINGS", self.disk + "/Library/managed-settings.json"),
             (installation, "USER_SETTINGS", os.path.join(claude, "settings.json")),
@@ -72,7 +83,7 @@ class ScratchMachine(unittest.TestCase):
             (installation, "KNOWN_MARKETPLACES", os.path.join(claude, "plugins", "known_marketplaces.json")),
             (lib, "run", self.run_program),
             (installation, "check_guard", lambda: None),
-            (shutil, "which", lambda name: None if name == self.claude_fails_at else "/bin/" + name),
+            (shutil, "which", lambda name: None if name in self.missing else "/bin/" + name),
         ):
             patcher = mock.patch.object(module, name, value)
             patcher.start()
@@ -92,11 +103,13 @@ class ScratchMachine(unittest.TestCase):
         return folder
 
     def run_program(self, command, **_kwargs):
-        """Does what `claude plugin` does to Claude Code's own files, and answers for `gh`."""
+        """Does what `claude plugin` does to Claude Code's own files, and answers for `gh` and `git config`."""
+        if command[:2] == ["git", "config"]:
+            return (0, "true\n") if self.signs_commits else (1, "")
         if command[0] != "claude":
             return 0, ""
         words = command[2:]
-        if self.claude_fails_at == "claude":
+        if "claude" in self.missing:
             return 127, "No such file or directory: 'claude'"
         if self.claude_fails_at in words:
             return 1, "the marketplace is on fire"
@@ -136,18 +149,48 @@ class ScratchMachine(unittest.TestCase):
             return 1
         return 0
 
-    def update(self, package=None, allow_older=False):
-        """Everything that `update` and the steps it started said. `self.steps` then names those steps."""
-        self.package = package or self.package
-        self.steps = []
+    def suede(self, *words):
+        """Everything that `suede <words>`, run from the package, and the steps it started said. `self.steps` then
+        names those steps, and `self.code` is the exit code."""
+        self.steps, self.code = [], 0
         said = io.StringIO()
+        args = cli.build_parser().parse_args(words)
         with self.running_from(self.package), contextlib.redirect_stdout(said), \
                 mock.patch.object(installation.subprocess, "call", self.start):
             try:
-                installation.cmd_update(argparse.Namespace(allow_older=allow_older))
+                args.handler(args)
             except SystemExit as stopped:
+                self.code = 1
                 print(stopped.code)
         return said.getvalue()
+
+    def set_up(self, *flags):
+        return self.suede("setup", *(flags or ["--no-backup"]))
+
+    def update(self, package=None, allow_older=False):
+        self.package = package or self.package
+        return self.suede("update", *(["--allow-older"] if allow_older else []))
+
+    def answer(self, text):
+        """Setup's question gets `text` at a keyboard; an exception is what the key press raises."""
+        given = mock.patch("builtins.input", side_effect=[text])
+        for patcher in (given, mock.patch("sys.stdin", mock.Mock(isatty=lambda: True))):
+            started = patcher.start()
+            self.addCleanup(patcher.stop)
+            if patcher is given:
+                self.asked = started
+
+    def answers(self):
+        return answers.read()
+
+    def write_at_home(self, path, text):
+        write(self.at_home, path, text)
+
+    def read_at_home(self, path):
+        return read(self.at_home, path)
+
+    def settings(self):
+        return installation.read_json(installation.USER_SETTINGS)
 
     def doctor(self):
         """The checks of `suede doctor` that fail."""
