@@ -70,9 +70,9 @@ SOURCE_ROOT = lib.SOURCE_ROOT
 
 
 def must(cmd: List[str], cwd: Optional[str] = None) -> str:
-    code, output = lib.run(cmd, cwd=cwd)
+    code, output, errors = lib.read(cmd, cwd=cwd)
     if code != 0:
-        fail("`%s` failed:\n%s" % (" ".join(cmd[:4]), lib.tail(output)))
+        fail("`%s` failed:\n%s" % (" ".join(cmd[:4]), lib.tail(output + errors)))
     return output.strip()
 
 
@@ -448,9 +448,10 @@ def started_session(output: str, repo: str) -> Tuple[Optional[str], str]:
 
 def listed_sessions(cwd: str, *flags: str) -> Tuple[Optional[List[dict]], str]:
     """What `claude agents --json` lists, or None and why it cannot be read."""
-    code, listed = lib.run(["claude", "agents", "--json"] + list(flags), cwd=cwd, timeout=30)
+    code, listed, errors = lib.read(["claude", "agents", "--json"] + list(flags), cwd=cwd, timeout=30)
     if code != 0:
-        return None, "`claude agents --json` failed: %s" % (listed.strip().splitlines() or ["exit %d" % code])[0]
+        reason = (listed + errors).strip().splitlines() or ["exit %d" % code]
+        return None, "`claude agents --json` failed: %s" % reason[0]
     try:
         agents = json.loads(listed)
     except ValueError:
@@ -571,10 +572,10 @@ def restore_worktree(repo: str, branch: str, worktree: str) -> None:
 def start_worktree_from_origin(repo: str, branch: str, worktree: str) -> None:
     """Create a new task's worktree at the base branch as it is on origin, not as the local checkout last pulled it."""
     base = lib.protected_branches(lib.load_contract(repo))[0]
-    code, output = lib.git(["fetch", "origin", base], repo, timeout=120)
+    code, output = lib.run(["git", "fetch", "origin", base], cwd=repo, timeout=120)
     if code != 0:
         fail("could not fetch %s from origin, so no worker started: %s"
-             % (base, (output.splitlines() or ["`git fetch` exited %d" % code])[0]))
+             % (base, (output.strip().splitlines() or ["`git fetch` exited %d" % code])[0]))
     must(["git", "worktree", "add", worktree, "-b", branch, "origin/" + base], cwd=repo)
 
 
@@ -610,7 +611,7 @@ def cmd_update_branch(args) -> None:
     if is_ancestor(worktree, base, "HEAD"):
         print("%s already has %s; nothing to merge" % (branch, base))
         return
-    code, output = lib.git(["merge", "--no-edit", base], worktree, timeout=120)
+    code, output = lib.run(["git", "merge", "--no-edit", base], cwd=worktree, timeout=120)
     if code != 0:
         conflicted = must(["git", "diff", "--name-only", "--diff-filter=U"], cwd=worktree)
         if not conflicted:
@@ -625,9 +626,9 @@ def cmd_update_branch(args) -> None:
 
 
 def is_ancestor(root: str, commit: str, descendant: str) -> bool:
-    code, output = lib.git(["merge-base", "--is-ancestor", commit, descendant], root)
+    code, output = lib.run(["git", "merge-base", "--is-ancestor", commit, descendant], cwd=root, timeout=30)
     if code not in (0, 1):
-        fail("cannot tell whether %s is in %s:\n%s" % (commit, descendant, output))
+        fail("cannot tell whether %s is in %s:\n%s" % (commit, descendant, lib.tail(output)))
     return code == 0
 
 
@@ -757,13 +758,14 @@ def loose_label(label: str) -> str:
 
 
 def run_rex(rex: str, *args: str) -> str:
-    code, output = lib.run([rex, "--autostart=false", "--timeout=" + REX_TIMEOUT] + list(args), timeout=REX_RUN_SECONDS)
+    code, output, errors = lib.read([rex, "--autostart=false", "--timeout=" + REX_TIMEOUT] + list(args),
+                                    timeout=REX_RUN_SECONDS)
     if code == lib.TIMED_OUT:
         raise RexError("timed out")
-    if code != 0 and "connecting to Rex server" in output:
+    if code != 0 and "connecting to Rex server" in output + errors:
         raise RexError("not running")
     if code != 0:
-        first = (output.strip().splitlines() or ["exit %d" % code])[0]
+        first = ((output + errors).strip().splitlines() or ["exit %d" % code])[0]
         raise RexError("`rex %s` failed: %s" % (" ".join(args[:2]), first))
     return output
 
@@ -884,9 +886,9 @@ def matches_git_merge(root: str, merge: str, parents: List[str]) -> bool:
 
     The tree, not an empty `--remerge-diff`: a repository's diff settings can hide a change from a diff.
     """
-    code, output = lib.git(["merge-tree", "--write-tree"] + parents, root)
+    code, output, errors = lib.read(["git", "merge-tree", "--write-tree"] + parents, cwd=root, timeout=30)
     if code not in (0, 1):
-        fail("`git merge-tree` of %s's parents failed:\n%s" % (merge[:8], output))
+        fail("`git merge-tree` of %s's parents failed:\n%s" % (merge[:8], lib.tail(output + errors)))
     return code == 0 and output.split()[0] == must(["git", "rev-parse", merge + "^{tree}"], cwd=root)
 
 
@@ -983,7 +985,10 @@ def cmd_close(args) -> None:
 
 
 def cmd_fetch(_args) -> None:
-    print(must(["git", "fetch", "--prune", "origin"], cwd=repo_here()) or "fetched")
+    code, output = lib.run(["git", "fetch", "--prune", "origin"], cwd=repo_here())
+    if code != 0:
+        fail("`git fetch --prune origin` failed:\n%s" % lib.tail(output))
+    print(output.strip() or "fetched")
 
 
 def cmd_tier(args) -> None:
@@ -1620,12 +1625,14 @@ def conflicted_files(root: str, base: str, head: str) -> List[str]:
 
     `git merge-tree` exits 1 for a conflict and for a commit it cannot read; only a conflict prints a tree id first.
     """
-    code, output = lib.git(["merge-tree", "--write-tree", "--name-only", "--no-messages", "origin/" + base, head], root)
+    code, output, errors = lib.read(["git", "merge-tree", "--write-tree", "--name-only", "--no-messages",
+                                     "origin/" + base, head], cwd=root, timeout=30)
     if code == 0:
         return []
     tree, *files = output.splitlines() or [""]
     if code != 1 or not TREE_ID.match(tree):
-        fail("not merged: cannot tell whether %s conflicts with %s:\n%s" % (head[:8], base, lib.tail(output)))
+        fail("not merged: cannot tell whether %s conflicts with %s:\n%s"
+             % (head[:8], base, lib.tail(output + errors)))
     return files
 
 
@@ -1636,14 +1643,14 @@ def pull_project(checkout: str, base: str) -> str:
     if branch != base:
         return "not pulled: %s is on %s, not %s\n  run: git -C %s switch %s && git -C %s pull --ff-only" % (
             checkout, branch or "a detached HEAD", base, checkout, base, checkout)
-    code, output = lib.git(["fetch", "origin", base], checkout, timeout=120)
+    code, output = lib.run(["git", "fetch", "origin", base], cwd=checkout, timeout=120)
     if code != 0:
         return "not pulled: `git fetch origin %s` failed:\n%s" % (base, lib.tail(output))
     code, _ = lib.git(["merge-base", "--is-ancestor", "HEAD", "origin/" + base], checkout)
     if code != 0:
         return "not pulled: %s has diverged from origin/%s\n  run: git -C %s pull --rebase" % (checkout, base,
                                                                                                checkout)
-    code, output = lib.git(["merge", "--ff-only", "origin/" + base], checkout, timeout=120)
+    code, output = lib.run(["git", "merge", "--ff-only", "origin/" + base], cwd=checkout, timeout=120)
     if code != 0:
         overwritten = local_changes_in_the_way(output)
         if overwritten:
@@ -2010,7 +2017,7 @@ def reverted_on_main() -> dict:
     reverted = {}
     for project, repo in {value["project"]: value["repo"] for value in load_tasks().values()}.items():
         main = lib.protected_branches(lib.load_contract(repo))[0]
-        code, output = lib.run(["git", "log", "--format=%s", main], cwd=repo)
+        code, output = lib.git(["log", "--format=%s", main], repo)
         if code != 0:
             print("reverts not read for %s: `git log %s` failed in %s" % (project, main, repo))
             continue

@@ -507,7 +507,7 @@ def choices(saved: dict, args) -> dict:
 
 
 def signs_commits() -> bool:
-    code, output = lib.run(["git", "config", "--global", "--type=bool", "--get", "commit.gpgsign"])
+    code, output, _errors = lib.read(["git", "config", "--global", "--type=bool", "--get", "commit.gpgsign"])
     return code == 0 and output.strip() == "true"
 
 
