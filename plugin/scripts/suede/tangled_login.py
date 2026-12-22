@@ -15,8 +15,8 @@ import subprocess
 import sys
 from typing import List, NamedTuple, NoReturn, Optional
 
-from . import identity, lib, tangled
-from .host_types import Failure, Offline, SignedOut
+from . import git_access, host_choice, identity, lib, tangled
+from .host_types import Failure, NotInstalled, Offline, SignedOut
 
 HOST = "tangled.org"
 KEYS_PAGE = "https://tangled.org/settings/keys/new"
@@ -180,3 +180,27 @@ def sign_in_advice() -> Optional[str]:
     except Failure as failure:
         return str(failure)
     return None
+
+
+# `suede init` and `suede add`
+
+
+def trouble_in(checkout: str) -> Optional[str]:
+    """Why Suede cannot work on a project, with what clears it, or None. Without an `origin`, or on GitHub, there is
+    nothing to ask."""
+    found = "Suede cannot work on %s yet. %s"
+    try:
+        if not lib.origins(checkout) or not host_choice.is_tangled(checkout):
+            return None
+        with acting_as_suede():
+            trouble = tangled.worker_trouble(checkout)
+            if not trouble:
+                git_access.check(checkout)
+                return None
+    except (Offline, NotInstalled) as failure:
+        found = "It was not checked whether Suede can work on %s: %s"
+        trouble = str(failure)
+    except (Failure, git_access.Failure) as failure:
+        trouble = str(failure)
+    return (found + "\nOnce that is cleared, `suede add %s` checks it again.") % (
+        lib.project_name(checkout), trouble, shlex.quote(checkout))

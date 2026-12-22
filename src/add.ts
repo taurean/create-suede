@@ -12,6 +12,8 @@ interface Added {
 	project: Project;
 	is_new: boolean;
 	takes_files: boolean;
+	/** Why Suede cannot work on it, with what clears that. */
+	trouble: string | null;
 }
 
 /** Puts the project in `folder` on the list and says how its versions work. */
@@ -39,7 +41,8 @@ async function addFiles(context: Context, project: Project): Promise<void> {
 }
 
 export async function runAdd(context: Context, [folder = '.']: string[]): Promise<void> {
-	const { project, takes_files } = await register(context, resolve(context.cwd, folder));
+	const { project, takes_files, trouble } = await register(context, resolve(context.cwd, folder));
+	if (trouble) console.log(trouble);
 	if (!takes_files || !context.canAsk) return;
 	if (project.tasks.some(({ name }) => name === FILES_TASK)) return;
 	const yes = await askYesOrNo(context, {

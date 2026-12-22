@@ -48,6 +48,8 @@ suede notes pantry        # what has merged since the last release
 
 **Merging.** `merge` holds a pull request to its checks, and one that Claude built to its review as well. For work you did yourself without a review, it says so and asks.
 
+**After a merge.** `suede merge` moves your main checkout on to the merged commit when it is on the base branch. Uncommitted files that are exactly what the merge brings do not stop it, and no other file of yours is touched. If the merge would overwrite one that differs, nothing in the checkout changes: `suede` names every file in the way and prints a command that brings the merge in and keeps each version of each file.
+
 **When the host or `origin` does not answer.** No command waits for a password or a silent server, and none takes a failed answer for "no pull request". A remote that has not answered in 12 seconds is given up, before anything is made. A download or upload may take as long as it needs; it stops after a minute in which nothing moves. The message names the remote, how it was reached and the likely cause, and then gives git's own words:
 
 ```
@@ -108,7 +110,7 @@ Run `release` inside a project made from the template. It works without the rest
 
 ### What Claude may not do
 
-A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`, `remove`, `config` and `close` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. A command that would have to ask where nobody can answer exits 1 and names what is missing. `release` is refused there too for a project on Tangled, because it would push as you.
+A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`, `remove`, `config` and `close` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. `close <task-id>` marks a worker's task closed, and with `--json` only says that it would. A command that would have to ask where nobody can answer exits 1 and names what is missing. `release` is refused there too for a project on Tangled, because it would push as you.
 
 Who acts is settled by one environment variable, `SUEDE_ACTS_AS=suede`. Suede's settings for Claude Code set it for every session, and the guard refuses a `suede` command that lacks it or tries to change it. You never set it: without it, you act. It works under `--root` too, which is how to try out both.
 
@@ -168,7 +170,9 @@ suede setup --tangled <handle> --key <path of its private key>
 
 It checks the key with Tangled, asks once for an app password of that account, which it neither shows nor keeps, and signs Suede in. The login is in `~/.suede/tangled`, apart from yours. Run it again to sign in anew or to change the key; a wrong password or Ctrl-C leaves the login that was there. `suede doctor` says when the login has ended.
 
-Suede's account owns nothing. It is a collaborator on your repositories: `suede new` adds it, and for a repository you have already, run `tangled repo collaborator add <handle> --repo <you>/<name>`. Where it may not push, no task starts, and `suede` prints that command.
+Suede's account owns nothing. It is a collaborator on your repositories: `suede new` adds it, and for a repository you have already, run `tangled repo collaborator add <handle> --repo <you>/<name>`. Where it may not push, no task starts, and `suede` prints that command. `suede init` and `suede add` check that Suede can push there and read `origin`; if it cannot, they say why and what to do, and finish all the same.
+
+Suede signs in to Tangled's git as `git` with its own key, whatever user your `origin` names, so an address copied from the repository's page works. Your own commands use `origin` as you wrote it. With someone else's handle in front, Tangled refuses your key, and `suede` prints the `git remote set-url` command that puts `git` there.
 
 ### `@home`
 

@@ -27,18 +27,21 @@ WEB_HOST = re.compile(r"https?://([^/@]+@)?([^/:]+)(:\d+)?/")
 # Tangled's own knots answer ssh under its name.
 TANGLED_KNOT = re.compile(r"knot\d*\.tangled\.sh")
 SSH_ADDRESS = re.compile(r"[^/]+:")
+# Up to the path: the scheme, whom it signs in as, and the host.
+SSH_LOGIN = re.compile(r"(ssh://)?(?:[^/@]+@)?([^/@:]+(?::\d+/|[:/]))")
 WEB_SIGN_IN = re.compile(r"(https?://)[^/\s']+@")
 PROGRESS = re.compile(r"(remote: )?((Enumerating|Counting|Compressing|Receiving|Writing|Unpacking) objects:|"
                       r"(Resolving deltas|Updating files|Checking connectivity|Filtering content):|Delta compression "
                       r"using|Total \d+ \(delta)")
 NO_ANSWER = "no answer"
+REFUSED = "login refused"
 # The first pattern that git's words match names the cause.
 CAUSES = tuple((cause, re.compile(pattern, re.IGNORECASE)) for cause, pattern in (
     ("unknown host", r"could not resolve (host|proxy)|nodename nor servname|name or service not known"),
     (NO_ANSWER, r"timed out during banner exchange|operation too slow|operation timed out after"),
-    ("login refused", r"permission denied \(|permission to \S+ denied|authentication failed|terminal prompts disabled|"
-                      r"could not read (username|password)|access denied|returned error: 40[13]|"
-                      r"too many authentication failures|aren't authorized to push"),
+    (REFUSED, r"permission denied \(|permission to \S+ denied|authentication failed|terminal prompts disabled|"
+              r"could not read (username|password)|access denied|returned error: 40[13]|"
+              r"too many authentication failures|aren't authorized to push"),
     ("no such repository", r"repository\b.*\bnot found|does not appear to be a git repository|returned error: 404"),
     ("cannot connect, because the key of this host is not known here or has changed; connect to it once with `ssh`",
      r"host key verification failed"),
@@ -55,7 +58,7 @@ def environment(cwd: Optional[str]) -> Dict[str, str]:
     """With every prompt off, on top of the owner's own ssh command, or with Suede's own key where Suede acts. For ssh
     the first of two options counts, so a limit that the owner set stays."""
     try:
-        env = identity.git_environment(next(iter(lib.origins(cwd)), "")) \
+        env = identity.git_environment(_origin_addresses(cwd)) \
             if cwd and identity.is_suede() and host_choice.is_tangled(cwd) else None
     except host_types.Failure as unready:
         raise Failure(str(unready))
@@ -73,20 +76,36 @@ def _config(name: str, cwd: Optional[str]) -> str:
                           stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
 
 
-def address_of(remote: str, cwd: Optional[str]) -> str:
-    """Where git goes for the remote, without a password or token."""
-    address = subprocess.run(["git", "ls-remote", "--get-url", remote], cwd=cwd, stdout=subprocess.PIPE,
+def _origin_addresses(cwd: str) -> List[str]:
+    """As the project writes them: the one it fetches from, and the one it pushes to when that is another."""
+    settings = subprocess.run(["git", "config", "--get-regexp", r"^remote\.origin\.(push)?url$"], cwd=cwd,
+                              stdout=subprocess.PIPE, stderr=subprocess.DEVNULL, universal_newlines=True).stdout
+    return [line.split(" ", 1)[1] for line in settings.splitlines()]
+
+
+def address_of(remote: str, cwd: str, env: Dict[str, str], pushes: bool = False) -> str:
+    """Where git goes for the remote in this environment, without a password or token."""
+    ask = ["remote", "get-url", "--push"] if pushes else ["ls-remote", "--get-url"]
+    address = subprocess.run(["git"] + ask + [remote], cwd=cwd, env=env, stdout=subprocess.PIPE,
                              stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
     return without_sign_in(address or remote)
 
 
 def over_ssh(address: str) -> List[Tuple[str, str]]:
-    """The git setting that makes a web address on Tangled one for ssh; none when it is no web address."""
-    found = WEB_HOST.match(address)
-    if not found:
-        return []
-    host = found.group(2).lower()
-    return [("url.git@%s:.insteadOf" % ("tangled.org" if TANGLED_KNOT.fullmatch(host) else host), found.group(0))]
+    """The git setting that makes an address on Tangled one for ssh as `git`; none when it is that already. Tangled
+    knows an account there by its key. Under a handle it takes only the keys of that one account."""
+    web = WEB_HOST.match(address)
+    if web:
+        host = web.group(2).lower()
+        return [("url.git@%s:.insteadOf" % ("tangled.org" if TANGLED_KNOT.fullmatch(host) else host), web.group(0))]
+    start, as_git = _login(address)
+    return [("url.%s.insteadOf" % as_git, start)] if start != as_git else []
+
+
+def _login(address: str) -> Tuple[str, str]:
+    """What an ssh address has before its path, and the same with `git` as the user. Both are empty for another one."""
+    found = SSH_LOGIN.match(address) if protocol_of(address) == "ssh" else None
+    return (found.group(0), "%sgit@%s" % (found.group(1) or "", found.group(2))) if found else ("", "")
 
 
 def without_sign_in(text: str) -> str:
@@ -109,13 +128,14 @@ def run(args: List[str], cwd: str, remote: str = "origin", more: Optional[Dict[s
     environment has besides."""
     # A list of refs is short, so there a pause is as good as no answer.
     stall = STALL_SECONDS if args[0] in TRANSFERS else ANSWER_SECONDS
+    env = environment(cwd)
     with tempfile.TemporaryDirectory(prefix="suede-git-") as folder:
         attempt = _Attempt(folder)
-        silent = attempt.wait(args, cwd, stall, more or {})
+        silent = attempt.wait(args, cwd, stall, dict(env, **(more or {})))
         if silent is None and attempt.code == 0:
             return "\n".join(line for line in attempt.lines() if not PROGRESS.match(line)).strip()
         lines = attempt.lines()
-        address = address_of(remote, cwd)
+        address = address_of(remote, cwd, env, args[0] == "push")
         if silent is not None:
             cause = "%s for %d seconds" % (NO_ANSWER, round(silent))
         else:
@@ -124,9 +144,34 @@ def run(args: List[str], cwd: str, remote: str = "origin", more: Optional[Dict[s
             cause = None if attempt.ran_a_hook() else cause_of("\n".join(lines))
         if cause and cause.startswith(NO_ANSWER) and protocol_of(address) == "ssh":
             cause += "; a key or its agent may be waiting for your approval"
-        raise Failure("`git %s` failed with %s (%s, over %s)%s\n%s" % (
+        raise Failure("`git %s` failed with %s (%s, over %s)%s\n%s%s" % (
             args[0], without_sign_in(remote), address, protocol_of(address), ": " + cause if cause else "",
-            "Git said:\n" + without_sign_in("\n".join(lines).strip()) if any(lines) else "Git said nothing."))
+            "Git said:\n" + without_sign_in("\n".join(lines).strip()) if any(lines) else "Git said nothing.",
+            _way_in(cwd, address_of(remote, cwd, env)) if cause == REFUSED else ""))
+
+
+def _way_in(cwd: str, address: str) -> str:
+    """What lets whoever acts in, after Tangled refused their login."""
+    if not host_choice.is_tangled(cwd):
+        return ""
+    if identity.is_suede():
+        return "\nTangled refused Suede's own key. " + _suedes_way_in(cwd)
+    start, as_git = _login(address)
+    if start == as_git:
+        return ""
+    return "\nUnder that name Tangled takes only the keys of its account. As `git` it takes yours. Run:\n" \
+        "  git -C %s remote set-url origin %s" % (shlex.quote(lib.main_checkout(cwd) or cwd),
+                                                 shlex.quote(as_git + address[len(start):]))
+
+
+def _suedes_way_in(cwd: str) -> str:
+    # Every hook loads this module, and no hook needs a host.
+    from . import host
+    try:
+        return host.worker_trouble(cwd) \
+            or "Its account may push there, so the key is not on that account. " + identity.sign_in_command()
+    except host_types.Failure as failure:
+        return str(failure)
 
 
 def check(cwd: str, remote: str = "origin") -> None:
@@ -142,14 +187,14 @@ class _Attempt:
         self.said, self.packets, self.events = (os.path.join(folder, name) for name in ("said", "packets", "events"))
         self.code: Optional[int] = None
 
-    def wait(self, args: List[str], cwd: str, stall: float, more: Dict[str, str]) -> Optional[float]:
+    def wait(self, args: List[str], cwd: str, stall: float, env: Dict[str, str]) -> Optional[float]:
         """Returns the seconds of silence after which git was stopped, or None when it ended by itself."""
         # Git unpacks a fetch of few objects without a word of progress, however large they are, unless told not to.
         command = ["git", "-c", "fetch.unpackLimit=1", args[0]] + (["--progress"] if args[0] in TRANSFERS else []) \
             + args[1:]
-        traced = dict(environment(cwd), GIT_TRACE_PACKET=self.packets, GIT_TRACE2_EVENT=self.events,
+        traced = dict(env, GIT_TRACE_PACKET=self.packets, GIT_TRACE2_EVENT=self.events,
                       # Curl alone sees a slow upload move. It stops a transfer that does not.
-                      GIT_HTTP_LOW_SPEED_LIMIT="1", GIT_HTTP_LOW_SPEED_TIME=str(STALL_SECONDS), **more)
+                      GIT_HTTP_LOW_SPEED_LIMIT="1", GIT_HTTP_LOW_SPEED_TIME=str(STALL_SECONDS))
         with open(self.said, "wb") as said:
             # In a session of its own, so that what git started stops with it.
             process = subprocess.Popen(command, cwd=cwd, env=traced, stdin=subprocess.DEVNULL, stdout=said,

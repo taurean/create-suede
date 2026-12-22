@@ -1,17 +1,66 @@
 #!/usr/bin/env python3
-"""A stand-in for `ssh`, so that `suede setup --tangled` can be tried without Tangled.
+"""A stand-in for `ssh`, so that Suede's key can be tried without Tangled.
 
-It answers only the call that checks a key, `ssh ... -i <private key> ... <handle>@tangled.org`, out of the folder in
-STAND_IN_TANGLED: see `tests/stand-ins/tangled --help`. Put the public half of the key, as `ssh-keygen -y -f <key>`
-prints it, into the `keys` of its account in accounts.json. What it prints has the form that Tangled's knots print.
+It answers out of the folder in STAND_IN_TANGLED: see `tests/stand-ins/tangled --help`. Put the public half of a key, as
+`ssh-keygen -y -f <key>` prints it, into the `keys` of its account in accounts.json. What it prints has the form that
+Tangled's knots print. It knows two calls, each with `-i <private key>`:
+
+  ssh ... <handle>@tangled.org                         the check of a key
+  ssh ... <user>@<host> "git-upload-pack '<path>'"     git's own, and the same with git-receive-pack
+
+As Tangled does, it takes any account's key for the user `git`, and for a handle only the keys of that account. For git
+to come here at all, leave out the `insteadOf` that `tangled --help` names. The folder's file `signed-in` gets a line for
+each call of git: the user, the host and the key's path.
 """
 import json
 import os
+import re
+import shlex
 import subprocess
 import sys
 
 HOST = "tangled.org"
 NO_SHELL = "This knot serves git over ssh, so there's no shell here. :P\n"
+
+
+GIT = re.compile(r"git-(upload|receive)-pack ")
+
+
+def refused(login, host):
+    return 255, "%s@%s: Permission denied (publickey).\n" % (login, host)
+
+
+def offered(args):
+    """The public half of the key in the call."""
+    return subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", args[args.index("-i") + 1]], check=True,
+                          stdout=subprocess.PIPE, universal_newlines=True).stdout.split()[:2]
+
+
+def known(accounts, key):
+    """The DIDs of the accounts that have the key."""
+    return [did for did, each in accounts.items() if key in [line.split()[:2] for line in each["keys"]]]
+
+
+def serve(args, env):
+    """Lets git in as Tangled does, and hands over to it; returns only what a refusal prints."""
+    folder, (login, _, host) = env["STAND_IN_TANGLED"], args[-2].partition("@")
+    with open(os.path.join(folder, "signed-in"), "a") as log:
+        log.write("%s %s %s\n" % (login, host, args[args.index("-i") + 1]))
+    with open(os.path.join(folder, "accounts.json")) as handle:
+        accounts = json.load(handle)
+    dids = [did for did in known(accounts, offered(args)) if login in ("git", accounts[did]["handle"])]
+    if not dids:
+        return refused(login, host)
+    program, path = shlex.split(args[-1])
+    for file in os.listdir(os.path.join(folder, "repositories")):
+        with open(os.path.join(folder, "repositories", file)) as handle:
+            repository = json.load(handle)
+        name = "%s/%s" % (accounts[repository["owner"]]["handle"], repository["name"])
+        if path.strip("/") in (name, repository["did"]):
+            if program == "git-receive-pack" and dids[0] not in [repository["owner"]] + repository["collaborators"]:
+                return 1, "knot: you aren't authorized to push to this repository.\n"
+            os.execvp("git", ["git", program[len("git-"):], os.path.join(folder, "knot", name)])
+    return 1, "knot: repository %s not found\n" % path
 
 
 def answer(args, env):
@@ -26,10 +75,8 @@ def answer(args, env):
     account = next((each for each in accounts if each["handle"] == login), None)
     if not account:
         return 0, "Hi there! This is the %s knot.\n%s" % (HOST, NO_SHELL)
-    offered = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", args[args.index("-i") + 1]], check=True,
-                             stdout=subprocess.PIPE, universal_newlines=True).stdout.split()[:2]
-    if offered not in [key.split()[:2] for key in account["keys"]]:
-        return 255, "%s@%s: Permission denied (publickey).\n" % (login, HOST)
+    if offered(args) not in [key.split()[:2] for key in account["keys"]]:
+        return refused(login, HOST)
     return 0, "Hi @%s! You're authenticated to %s knot.\n%s" % (login, HOST, NO_SHELL)
 
 
@@ -37,6 +84,6 @@ if __name__ == "__main__":
     if sys.argv[1:] in ([], ["--help"], ["-h"]):
         print(__doc__)
     else:
-        code, said = answer(sys.argv[1:], dict(os.environ))
+        code, said = (serve if GIT.match(sys.argv[-1]) else answer)(sys.argv[1:], dict(os.environ))
         print(said, end="", file=sys.stderr)
         sys.exit(code)

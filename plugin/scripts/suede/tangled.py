@@ -828,8 +828,13 @@ def _writers(root: str, seconds: float = SECONDS) -> List[str]:
 def worker_trouble(root: str) -> Optional[str]:
     """Why Suede cannot work on the project, or None. The repository's owner alone can let it in."""
     did = identity.account().did
-    if did in _writers(root):
-        return None
-    path = _repository(root).path
-    return ("Suede's account cannot push to %s. Its owner lets it in with this command:\n"
-            "  tangled repo collaborator add %s --repo %s" % (path, did, path))
+    try:
+        if did in _writers(root):
+            return None
+        path = _repository(root).path
+        trouble = "cannot push to " + path
+    except (NoAccess, NotFound):
+        path = _named(root)
+        trouble = "does not see %s: it is private, or there is no such repository" % path
+    return ("Suede's account %s. Its owner lets it in with this command:\n"
+            "  tangled repo collaborator add %s --repo %s" % (trouble, did, path))

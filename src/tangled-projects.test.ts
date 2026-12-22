@@ -95,6 +95,14 @@ describe('projects on Tangled', { tags: ['slow'] }, () => {
 		expect([code, mac.listed()]).toEqual([0, { tide }]);
 	});
 
+	it('says why Claude cannot work there yet when you add it, and what clears that', () => {
+		const { code, said } = mac.suede(tide, 'add');
+		expect(said).toContain('tide is already on your list.');
+		expect(said).toContain('Suede cannot work on tide yet.');
+		expect(said).toContain('`suede setup --tangled suede.example`');
+		expect(code).toBe(0);
+	});
+
 	it("starts, finds and closes an issue whose key is no number, and leaves the project's git settings", () => {
 		const data = JSON.parse(readFileSync(repository(), 'utf8'));
 		write(repository(), JSON.stringify({ ...data, keys: 'records' }));

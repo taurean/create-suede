@@ -15,8 +15,8 @@ import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
 from . import attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
-    identity, installation, ledger, lib, lsp, night, notes, overview, projects, rogue, session, sim, \
-    terminal, turn, verify
+    identity, installation, ledger, lib, local_changes, lsp, night, notes, overview, projects, rogue, session, sim, \
+    tangled_login, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -1716,8 +1716,8 @@ def conflicted_files(root: str, base: str, head: str) -> List[str]:
 
 
 def pull_project(checkout: str, base: str) -> str:
-    """Fast-forwards a project's main checkout to origin's `base`, leaving the owner's uncommitted changes to
-    git's own refusal to overwrite them. Says what happened, and when it did not pull, the command to run."""
+    """Fast-forwards a project's main checkout to origin's `base`. It overwrites none of the owner's uncommitted
+    changes. Says what happened, and when it did not pull, the command to run."""
     branch = lib.current_branch(checkout)
     if branch != base:
         return "not pulled: %s is on %s, not %s\n  run: git -C %s switch %s && git -C %s pull --ff-only" % (
@@ -1730,29 +1730,26 @@ def pull_project(checkout: str, base: str) -> str:
     if code != 0:
         return "not pulled: %s has diverged from origin/%s\n  run: git -C %s pull --rebase" % (checkout, base,
                                                                                                checkout)
-    code, output = lib.run(["git", "merge", "--ff-only", "origin/" + base], cwd=checkout, timeout=120)
+    merged = "origin/" + base
+    code, output = fast_forward(checkout, merged)
+    blocking = local_changes.found(checkout, merged) if code != 0 else []
+    if blocking and all(each.brought for each in blocking):
+        local_changes.take(checkout, blocking)
+        code, output = fast_forward(checkout, merged)
+        if code != 0:
+            local_changes.put_back(checkout, blocking)
+    elif blocking:
+        return "not pulled: %s has local changes that the merge would overwrite: %s\n%s" % (
+            checkout, ", ".join(each.path for each in blocking), local_changes.way_out(checkout, merged, blocking))
     if code != 0:
-        overwritten = local_changes_in_the_way(output)
-        if overwritten:
-            return ("not pulled: %s has local changes that the merge would overwrite: %s\n"
-                    "  run: git -C %s stash && git -C %s pull --ff-only && git -C %s stash pop"
-                    % (checkout, ", ".join(overwritten), checkout, checkout, checkout))
-        return "not pulled: `git merge --ff-only origin/%s` failed:\n%s" % (base, lib.tail(output))
+        return "not pulled: `git merge --ff-only %s` failed:\n%s" % (merged, lib.tail(output))
     _code, head = lib.git(["rev-parse", "--short=7", "HEAD"], checkout)
     return "pulled %s to %s" % (checkout, head)
 
 
-def local_changes_in_the_way(output: str) -> List[str]:
-    """The files git names when it refuses a merge because uncommitted changes to them would be overwritten."""
-    named, listing = [], False
-    for line in output.splitlines():
-        if "Your local changes to the following files would be overwritten" in line:
-            listing = True
-        elif listing and line.startswith("\t"):
-            named.append(line.strip())
-        elif listing:
-            break
-    return named
+def fast_forward(checkout: str, merged: str) -> Tuple[int, str]:
+    """Unlike git by itself, it does not overwrite a file that git ignores."""
+    return lib.run(["git", "merge", "--ff-only", "--no-overwrite-ignore", merged], cwd=checkout, timeout=120)
 
 
 def fetched(root: str, branch: str) -> str:
@@ -2204,7 +2201,11 @@ def cmd_init(args) -> None:
             installation.read_json(settings_path),
             installation.read_json(os.path.join(templates, "cloud-settings.json"))))
         print("wrote %s and %s for cloud sessions" % (target, settings_path))
-    register_project(lib.main_checkout(root))
+    checkout = lib.main_checkout(root)
+    register_project(checkout)
+    trouble = tangled_login.trouble_in(checkout)
+    if trouble:
+        print(trouble)
     print("next: fill in suede.json, then commit these files on a task branch")
 
 

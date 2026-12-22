@@ -2,7 +2,7 @@
 import json
 import os
 
-from . import cli, host, lib, overview, project_settings, versions
+from . import cli, host, lib, overview, project_settings, tangled_login, versions
 
 
 def listed(name: str) -> str:
@@ -29,7 +29,8 @@ def cmd_add(args) -> None:
         cli.write_projects(dict({key: path for key, path in projects.items() if path != checkout}, **{name: checkout}))
     has_origin = overview.has_origin(checkout)
     print(json.dumps({"project": overview.facts(name, checkout, has_origin, overview.Answers()),
-                      "is_new": held != checkout, "takes_files": has_origin and takes_files(checkout)}))
+                      "is_new": held != checkout, "takes_files": has_origin and takes_files(checkout),
+                      "trouble": tangled_login.trouble_in(checkout)}))
 
 
 def takes_files(checkout: str) -> bool:
