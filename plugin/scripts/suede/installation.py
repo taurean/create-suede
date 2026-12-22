@@ -412,10 +412,21 @@ def helper_answers(copy: str) -> bool:
     return code == 0 and said.strip() == "{}"
 
 
+# Takes Suede's helper out of the managed settings and leaves every rule in them, an administrator's too.
+DROP_HELPER = ("import json,os,sys;p=sys.argv[1];r=json.load(open(p));r.pop('policyHelper',None);"
+               "json.dump(r,open(p+'.new','w'),indent=2);os.replace(p+'.new',p)")
+
+
+def drop_helper_command() -> str:
+    return "%s%s -c \"%s\" '%s'" % ("" if lib.ROOT else "sudo ", PYTHON, DROP_HELPER, MANAGED_SETTINGS)
+
+
 def way_back(installed: Optional[str]) -> str:
-    restore = ("npm install -g %s@%s && suede update --allow-older" % (PACKAGE_NAME, installed) if installed else
-               "sudo rm '%s'" % MANAGED_SETTINGS)
-    return "If Claude does not start after this, go back without it: %s" % restore
+    if installed:
+        return ("If Claude does not start after this, go back without it: npm install -g %s@%s && suede update "
+                "--allow-older" % (PACKAGE_NAME, installed))
+    return ("If Claude does not start after this, take Suede's helper out of the managed settings without it. Every "
+            "rule in them stays:\n  %s" % drop_helper_command())
 
 
 def lock_command(digest: str) -> List[str]:

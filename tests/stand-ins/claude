@@ -1,6 +1,8 @@
 #!/usr/bin/python3
 """A stand-in for `claude` under `suede --root <folder>`. Copy it into that folder and put it first on PATH. It works out
-its managed settings as Claude Code does, prints what is in force, and then runs $STAND_IN_RUN as its Bash tool would."""
+its managed settings as Claude Code does, prints what is in force, and then runs $STAND_IN_RUN as its Bash tool would.
+Where a hook answers `ask`, or an `ask` rule matches the command, it asks: the answer is $STAND_IN_ANSWER, and no
+without one. With $STAND_IN_RULES it prints the `ask` rules too."""
 import json
 import os
 import shutil
@@ -48,11 +50,25 @@ print("claude: deny rules %d, sandbox %s, bypass %s, hooks %s" % (
     managed.get("permissions", {}).get("disableBypassPermissionsMode", "available"), hooks), flush=True)
 if os.environ.get("STAND_IN_ARGS"):
     print(json.dumps(sys.argv[1:]), flush=True)
+ask_rules = managed.get("permissions", {}).get("ask", [])
+if os.environ.get("STAND_IN_RULES"):
+    print("claude: ask rules %s" % json.dumps(ask_rules), flush=True)
 command = os.environ.pop("STAND_IN_RUN", None)
 if command:
+    # A rule `Bash(<words> *)` matches a command that begins with those words.
+    asked_by = ["the rule %s" % rule for rule in ask_rules
+                if rule.endswith(" *)") and (command + " ").startswith(rule[len("Bash("):-len("*)")])]
     for hook in hooks:
         event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": os.getcwd()}
-        if subprocess.run(["/usr/bin/python3", root + "/usr/local/suede/scripts/hook.py", hook],
-                          input=json.dumps(event).encode()).returncode:
+        ran = subprocess.run(["/usr/bin/python3", root + "/usr/local/suede/scripts/hook.py", hook],
+                             input=json.dumps(event).encode(), stdout=subprocess.PIPE)
+        if ran.returncode:
             sys.exit("claude: the hook refused `%s`" % command)
+        if b'"permissionDecision": "ask"' in ran.stdout:
+            asked_by.append("the hook %s" % hook)
+    if asked_by:
+        answer = os.environ.get("STAND_IN_ANSWER", "no")
+        print("claude: asked the person before `%s` (%s): %s" % (command, " and ".join(asked_by), answer), flush=True)
+        if answer != "yes":
+            sys.exit("claude: `%s` did not run" % command)
     subprocess.run(["/bin/bash", "-c", command])

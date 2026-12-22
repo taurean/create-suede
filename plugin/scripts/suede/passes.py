@@ -18,9 +18,15 @@ OTHER_RULES = os.path.join(COPY, "managed-settings.others.json")
 MERGE_HOOK = {"matcher": "Bash|Monitor|PowerShell|mcp__.*[mM]erge.*", "hooks": [
     {"type": "command", "command": "/usr/bin/python3", "args": [LOCKED_COPY + "/scripts/hook.py", "merges"],
      "timeout": 30, "onFailure": "block"}]}
+# Claude Code asks the person before a command that one of these matches, in every permission mode. The merge hook lets
+# through only a command that begins with one of them, word for word.
+MERGE_ASK = ["Bash(gh pr merge *)", "Bash(tangled pull merge *)", "Bash(tangled pr merge *)"]
 # By full path: a program that is only named like a shell must not be looked past.
 SHELLS = {"/bin/sh", "/bin/bash", "/bin/zsh", "/bin/dash", "/bin/ksh"}
-CLAUDE = re.compile(r"/(claude|claude-code|claude\.exe|Claude\.app)(/|$)")
+# Claude Code by its program's path: `claude` itself, the native build that is named by its version, the npm package,
+# and the desktop app. A folder that is only called `claude` holds a person's own programs.
+CLAUDE = re.compile(r"/(claude|claude-code|claude\.exe)$|/claude/versions/[^/]+$|"
+                    r"/node_modules/@anthropic-ai/claude-code/|/Claude\.app/")
 PROC_PIDTBSDINFO = 3
 BSD_INFO = struct.Struct("12I16s32s5Ii2Q")  # struct proc_bsdinfo in <sys/proc_info.h>
 
@@ -86,6 +92,8 @@ def answer() -> dict:
         rules = json.load(handle)
     hooks = rules.setdefault("hooks", {})
     hooks["PreToolUse"] = hooks.get("PreToolUse", []) + [MERGE_HOOK]
+    permissions = rules.setdefault("permissions", {})
+    permissions["ask"] = permissions.get("ask", []) + MERGE_ASK
     return {"managedSettings": rules}
 
 
