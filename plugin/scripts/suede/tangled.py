@@ -1,38 +1,36 @@
-"""Tangled as the host of a project's pull requests and issues. Only this module knows its commands, links and names,
-apart from the guard's rules and the login of `suede setup`. `host.py` says what each function means, and is what the
-rest of Suede calls.
+"""Tangled as the host of a project's pull requests and issues. Only this module and `tangled_client.py`, which asks
+Tangled's services, know its records, links and names, apart from the guard's rules and `tangled_login.py`. `host.py`
+says what each function means, and is what the rest of Suede calls.
 
 An issue and a pull request are both tickets, whose id here is their AT-URI: at://<repository>/<collection>/<key>. The
 key is what a person sees, and is not always a number. A pull request is a series of rounds, each of one fixed commit;
 a push alone makes no round.
+
+The knot that holds the repository has each record as it is now. The index, which lists them, can lag some seconds. It
+reads a private repository only for some days after it was let in, and then lists nothing without a word of why, so
+`_repository` lets it in again first.
 """
 import concurrent.futures
+import contextvars
 import datetime
 import functools
-import json
 import os
 import re
-import subprocess
 import tempfile
 import time
 from typing import Any, Callable, Dict, Iterable, List, NamedTuple, Optional, Tuple
 
-from . import checks as body_checks, gate, git_access, host_choice, identity, lib
+from . import checks as body_checks, gate, git_access, host_choice, identity, lib, tangled_client, tangled_session
 from .host_types import CLOSED, FAILED, MERGED, OPEN, PASSED, PENDING, SECONDS, Check, Comment, Failure, Id, \
-    IsPullRequest, Issue, NoAccess, NotFound, NotInstalled, NotOnHost, Offline, PullRequest, SignedOut, Unfinished, \
-    Unreadable
+    IsPullRequest, Issue, NoAccess, NotFound, NotOnHost, Offline, PullRequest, Unfinished, Unreadable
+from .tangled_client import TICKET, Client, Written
 
-# `tangled` lists no more than this, newest first.
+# No list has more than this, newest first.
 EVERY = 1000
 AT_ONCE = 16
 WEB = "https://tangled.org"
-INSTALL = "`brew tap tangled/tap https://tangled.org/tangled.org/homebrew-tap && brew install tangled/tap/tangled`"
-TICKETS = "org.tangled.track.ticket"
-ROUNDS = "org.tangled.temp.review.listPatches"
 PULL_REQUEST_EVENT, PUSH_EVENT = "org.tangled.event.pullRequest", "org.tangled.event.push"
 STATES = {"open": OPEN, "closed": CLOSED, "completed": MERGED}
-# A DID writes the colon before a port as %3A.
-SERVICE_HOST = re.compile(r"(?:did:web:|\w+://)?([\w.-]+)")
 AT_URI = re.compile(r"at://([^/]+)/[^/]+/([^/]+)")
 LINK = re.compile(r"https?://[^/]+/([^/]+/[^/]+)/(?:issues|pulls)/([\w.~:-]+)(?:[/?#].*)?")
 KEY = re.compile(r"#?([0-9]+|[2-7][2-7a-z]{12})")
@@ -42,6 +40,7 @@ CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+\[?"
                      r"|#[0-9]+\b|[2-7][2-7a-z]{12}\b)", re.IGNORECASE)
 REVERTED = re.compile(r'Revert ".*\((#[0-9]+|[2-7][2-7a-z]{12})\)"')
 STOPPED = "suede: stopped"
+STOPPED_KEY = "suede-stopped"
 WORKFLOW = "suede-ci"
 WORKFLOW_FOLDER = ".tangled/workflows/"
 BUCKETS = {"success": "pass", "pending": "pending", "running": "pending"}
@@ -53,24 +52,17 @@ MERGES = "tangled-merges"
 SECONDS_TO_SHOW = 15
 ALLOW_BASE_PUSH = "SUEDE_ALLOW_PROTECTED_PUSH"
 
-NO_PRIVATE = "Tangled's command line cannot work with private repositories yet"
-UNSEEN_REPOSITORY = re.compile(r"repository `[^`]+`( of `[^`]+`)? was not found$", re.IGNORECASE)
-# The first pattern that `tangled`'s words match decides.
-KINDS = tuple((kind, re.compile(pattern, re.IGNORECASE)) for kind, pattern in (
-    (SignedOut, r"not logged in|log in again|run `tangled auth login|401 Unauthorized"),
-    (Offline, r"could not reach the server|error sending request|dns error|connection (refused|reset)"),
-    (NoAccess, r"403 Forbidden|only the owner and collaborators|contribution policy"),
-    (NotFound, r" was not found$|404 Not Found"),
-))
+# The DIDs of the private repositories that this Mac has worked with, by <owner's DID>/<name>.
+PRIVATE = "tangled-private"
 
 
 class Repository(NamedTuple):
-    did: str
-    owner: str  # its DID
+    held: tangled_client.Repository
     path: str  # <owner's handle>/<name>, as in its links
-    object_format: Optional[str]  # None before the first push
-    knot: str  # the host of its git server
-    spindle: Optional[str]  # what runs its CI: `did:web:<host>`, or an address
+
+    @property
+    def did(self) -> str:
+        return self.held.did
 
     @property
     def url(self) -> str:
@@ -113,69 +105,29 @@ def resolved(root: str, ident: Id) -> Id:
     repository = _repository(root)
     named, linked = AT_URI.fullmatch(str(ident)), LINK.fullmatch(str(ident))
     if named and named.group(1) != repository.did or linked and linked.group(1).lstrip("@") not in (
-            repository.path, "%s/%s" % (repository.owner, repository.path.split("/")[1])):
+            repository.path, "%s/%s" % (repository.held.owner, repository.held.name)):
         raise NotFound("%s is not in %s" % (ident, repository.path))
-    return "at://%s/%s/%s" % (repository.did, TICKETS, _key(ident))
+    return "at://%s/%s/%s" % (repository.did, TICKET, _key(ident))
 
 
-# Asking `tangled`
+# Asking Tangled
 
 
-def start(args: List[str], env: Dict[str, str], seconds: float, text: Optional[str]) -> subprocess.CompletedProcess:
-    return subprocess.run(["tangled"] + args, input=text, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                          universal_newlines=True, timeout=seconds, env=env)
+@functools.lru_cache(maxsize=None)
+def _client_of(owner: str, _as_suede: bool) -> Client:
+    return Client(tangled_session.acting(owner))
 
 
-def run_tangled(args: List[str], seconds: float, text: Optional[str] = None) -> subprocess.CompletedProcess:
-    try:
-        return start(args, identity.tangled_environment(), seconds, text)
-    except subprocess.TimeoutExpired:
-        raise Offline("Tangled could not be reached")
-    except FileNotFoundError:
-        raise NotInstalled("Tangled was not asked: `tangled` is not installed. Install it with " + INSTALL)
+def _client(root: str) -> Client:
+    """Whoever acts. A person with several logins acts as the one that owns the project, if one does."""
+    return _client_of(_named(root).split("/")[0], identity.is_suede())
 
 
-def failure_of(said: str, code: int) -> Failure:
-    lines = [line.strip() for line in said.splitlines() if line.strip()]
-    errors = [line for line in lines if line.startswith("Error: ")]
-    reason = errors[0][len("Error: "):] if errors else lines[0] if lines \
-        else "tangled exited with status %d and gave no reason" % code
-    if UNSEEN_REPOSITORY.search(reason):
-        return NoAccess("the project's repository is private or does not exist. " + NO_PRIVATE)
-    kind = next((kind for kind, pattern in KINDS if pattern.search(reason)), Failure)
-    if kind is SignedOut:
-        return signed_out(reason)
-    if kind is Offline:
-        return Offline("Tangled could not be reached")
-    if kind is NoAccess:
-        return NoAccess("%s. %s may not do that there" % (reason.rstrip("."), _who()))
-    return kind(reason)
-
-
-def _who() -> str:
-    return "Suede's account on Tangled" if identity.is_suede() else "Your account on Tangled"
-
-
-def signed_out(reason: str) -> SignedOut:
-    ended = re.search(r"expired|revoked|no longer valid|deleted|invalid", reason)
-    how = "login has ended (%s)" % ended.group() if ended else "is not signed in"
-    return SignedOut("Tangled was not asked: %s %s. %s" % (
-        ("Suede's" if ended else "Suede") if identity.is_suede() else ("your" if ended else "you"),
-        how if ended or identity.is_suede() else "are not signed in", identity.sign_in_command()))
-
-
-def tangled(args: List[str], seconds: float = SECONDS, text: Optional[str] = None) -> str:
-    proc = run_tangled(args, seconds, text)
-    if proc.returncode != 0:
-        raise failure_of(proc.stderr, proc.returncode)
-    return proc.stdout
-
-
-def _parsed(said: str):
-    try:
-        return json.loads(said)
-    except ValueError:
-        raise Unreadable("Tangled's answer cannot be read: %s" % (said.strip()[:80] or "it is empty"))
+def acting_did(owner: str = "") -> str:
+    """The DID of whoever acts. Raises SignedOut unless their login still holds."""
+    client = _client_of(owner, identity.is_suede())
+    client.viewer()
+    return client.session.did
 
 
 def _read(what: Callable, *raw):
@@ -186,26 +138,16 @@ def _read(what: Callable, *raw):
         raise Unreadable("Tangled's answer cannot be read: it lacks or garbles %s" % error)
 
 
-def ask(root: str, args: List[str], seconds: float = SECONDS, text: Optional[str] = None):
-    """What `tangled <args>` answers about the project, as whoever acts. A login that ended stops it here, because some
-    questions are answered without one."""
-    acting_did()
-    return _parsed(tangled(args + ["--repo", _named(root), "--template", "json"], seconds, text))
-
-
-def do(root: str, args: List[str], text: Optional[str] = None) -> None:
-    """Has `tangled <args>` change something. It only warns, and prints nothing, when that is so already."""
-    acting_did()
-    tangled(args + ["--repo", _named(root)], text=text)
-
-
-def _titled(title: str) -> str:
-    """In one word, because `tangled` takes a title that starts with a dash for a flag."""
-    return "--title=" + title
+def _at_once(question: Callable, about: Iterable) -> List:
+    """What `question` answers about each, asked at the same time and under the caller's own `within`."""
+    about = list(about)
+    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
+        asked = [pool.submit(contextvars.copy_context().run, question, each) for each in about]
+        return [each.result() for each in asked]
 
 
 def _named(root: str) -> str:
-    """The project's repository, as `--repo` takes it. `tangled` would take it from a remote called `upstream` first."""
+    """The project's repository by its address: <owner>/<name>, or its DID."""
     for address in lib.origins(root):
         found = re.fullmatch(r"(?:\w+://)?(?:[^/@]*@)?[^/:]+(?::\d+(?=/))?[:/]+(.+?)(?:\.git)?/?", address)
         if found and re.fullmatch(r"did:[^/]+|@?[^/]+/[^/]+", found.group(1)):
@@ -214,41 +156,82 @@ def _named(root: str) -> str:
 
 
 @functools.lru_cache(maxsize=None)
-def _repository_called(name: str, _as: bool) -> Repository:
-    raw = _parsed(tangled(["repo", "view", "--repo", name, "--template", "json"]))
-    return _read(lambda: Repository(raw["did"], raw["owner"], "%s/%s" % (raw["ownerHandle"], raw["name"]),
-                                    raw["objectFormat"], raw["knot"], raw["spindle"]))
+def _repository_called(client: Client, name: str) -> Repository:
+    try:
+        if "/" not in name:
+            held = client.repository_at(name)
+            owner = tangled_client.account(held.owner)
+        else:
+            handle, _, called = name.partition("/")
+            owner = tangled_client.account(handle)
+            try:
+                held = client.repository(owner.did, called)
+            except NotFound:
+                held = _not_in_index(client, owner.did, called)
+    except (NoAccess, NotFound):
+        raise NoAccess(_unseen(name))
+    if held.is_private:
+        with lib.changed_state(PRIVATE) as state:
+            state[_name_of(held)] = held.did
+        _let_index_read(client, held)
+    return Repository(held, "%s/%s" % (owner.handle, held.name))
+
+
+def reached(name: str) -> Tuple[Client, Repository]:
+    """The repository <owner>/<name> or with this DID, and whoever acts there."""
+    client = _client_of(name.split("/")[0], identity.is_suede())
+    return client, _repository_called(client, name)
 
 
 def _repository(root: str) -> Repository:
-    return _repository_called(_named(root), identity.is_suede())
+    return reached(_named(root))[1]
 
 
-@functools.lru_cache(maxsize=None)
-def _acting(_as: bool) -> str:
-    proc = run_tangled(["auth", "status", "--template", "json"], SECONDS)
-    if not proc.stdout.strip():
-        raise failure_of(proc.stderr, proc.returncode)
-    logins = _parsed(proc.stdout)
-    wanted = identity.account().did if _as else None
-    login = next((login for login in logins if (login["did"] == wanted if wanted else login["current"])), None)
-    if not login:
-        raise signed_out("no login")
-    if login["status"] == "unreachable":
-        raise Offline("Tangled could not be reached")
-    if login["status"] not in ("valid", "unknown"):
-        raise signed_out("the session is " + login["status"])
-    return login["did"]
+def _name_of(held: tangled_client.Repository) -> str:
+    return "%s/%s" % (held.owner, held.name.lower())
 
 
-def acting_did() -> str:
-    """The DID of whoever acts. Raises SignedOut unless their login still holds."""
-    return _acting(identity.is_suede())
+def _unseen(name: str) -> str:
+    return "%s is private or does not exist. If it is private, %s" % (name, _way_in(name))
+
+
+def _not_in_index(client: Client, owner: str, name: str) -> tangled_client.Repository:
+    """A private repository that the index may not read at the moment. Only knots know it then, by its DID."""
+    wanted = "%s/%s" % (owner, name.lower())
+
+    def held_by(did: Optional[str]) -> Optional[tangled_client.Repository]:
+        try:
+            held = client.repository_at(did) if did else None
+        except (NoAccess, NotFound):
+            return None
+        return held if held and _name_of(held) == wanted else None
+
+    found = held_by(lib.read_state(PRIVATE).get(wanted)) or held_by(
+        client.private_repository(name) if client.session.did == owner else None) or next(
+        filter(None, map(held_by, client.spaces(tangled_client.KNOT))), None)
+    if not found:
+        raise NoAccess(wanted)
+    return found
+
+
+def _let_index_read(client: Client, held: tangled_client.Repository) -> None:
+    def is_listed() -> bool:
+        try:
+            return client.repository(held.owner, held.name).did == held.did
+        except NotFound:
+            return False
+
+    if is_listed():
+        return
+    client.refresh_lease(held)
+    if not _once_shown(is_listed):
+        raise Failure("Tangled does not list anything of the private repository %s at the moment. Run the same command "
+                      "again" % held.name)
 
 
 def forget() -> None:
     """What was asked once stays known for as long as the command runs. A process that runs several forgets between."""
-    _acting.cache_clear()
+    _client_of.cache_clear()
     _repository_called.cache_clear()
 
 
@@ -268,42 +251,57 @@ def _timestamp(text: str) -> int:
     return int(datetime.datetime.fromisoformat(whole).timestamp())
 
 
-def _latest_round(uri: str, seconds: float = SECONDS) -> Round:
-    found = _parsed(tangled(["util", "api", ROUNDS, "--field", "ticket=" + uri, "--field", "limit=1",
-                             "--field", "order=desc"], seconds))
-    return _read(lambda: (lambda value: Round(value["head"]["oid"], value["base"]["oid"], value["source"]["branch"]))(
-        found["items"][0]["value"]))
+def _ticket(root: str, uri: str) -> dict:
+    """As the knot has it: `uri`, `cid` and `value`."""
+    return _client(root).record(_repository(root).held.knot, uri)
 
 
-def _round_of(raw: dict, seconds: float) -> Round:
+def _state(raw: dict) -> str:
+    return _read(lambda: STATES[raw["value"]["state"]])
+
+
+def _latest_round(root: str, uri: str) -> Optional[Round]:
+    """None for a pull request that nobody has submitted a commit to, or whose first one Tangled does not list yet."""
+    found = _client(root).listed("org.tangled.temp.review.listPatches", {"ticket": uri}, 1)
+    return _read(lambda value: Round(value["head"]["oid"], value["base"]["oid"], value["source"]["branch"]),
+                 found[0]["value"]) if found else None
+
+
+def _round_of(root: str, raw: dict) -> Optional[Round]:
     """The rounds of a merged pull request do not change, so what this Mac read of one, it keeps."""
     uri = raw["uri"]
-    if raw["state"] != "completed":
-        return _latest_round(uri, seconds)
+    if _state(raw) != MERGED:
+        return _latest_round(root, uri)
     kept = lib.read_state(MERGED_ROUNDS).get(uri)
     if kept:
         return Round(*kept)
-    found = _latest_round(uri, seconds)
-    with lib.changed_state(MERGED_ROUNDS) as state:
-        state[uri] = found
+    found = _latest_round(root, uri)
+    if found:
+        with lib.changed_state(MERGED_ROUNDS) as state:
+            state[uri] = found
     return found
 
 
-def _with_rounds(raws: List[dict], seconds: float) -> List[Tuple[dict, Round]]:
-    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
-        return list(zip(raws, pool.map(lambda raw: _round_of(raw, seconds), raws)))
+def _with_rounds(root: str, raws: List[dict]) -> List[Tuple[dict, Round]]:
+    return [(raw, latest) for raw, latest in zip(raws, _at_once(lambda raw: _round_of(root, raw), raws)) if latest]
 
 
-def _listed(root: str, state: str, seconds: float, limit: int = EVERY) -> List[dict]:
-    """The project's pull requests, newest first, each as `tangled` prints it."""
-    return ask(root, ["pull", "list", "--state", state, "--limit", str(limit)], seconds)
+def _listed(root: str, state: Optional[str] = None, limit: int = EVERY) -> List[dict]:
+    """The project's pull requests, newest first: each as `_ticket` gives it, with its `author`."""
+    return _client(root).listed("org.tangled.repo.listPulls", dict(
+        {"subject": _repository(root).did}, **({"status": state} if state else {})), limit)
+
+
+def _comments(root: str, uri: str) -> List[dict]:
+    """Oldest first."""
+    return _client(root).listed("org.tangled.feed.listComments", {"subject": uri})[::-1]
 
 
 def _pull_request(root: str, raw: dict, latest: Round, **more) -> PullRequest:
     uri = raw["uri"]
     return _read(lambda: PullRequest(
         id=uri, shown=shown(uri), url="%s/pulls/%s" % (_repository(root).url, _key(uri)),
-        title=_text(raw["value"]["title"]), state=STATES[raw["state"]], draft=_is_stopped(root, raw),
+        title=_text(raw["value"]["title"]), state=_state(raw), draft=_is_stopped(root, raw),
         body=_text(raw["value"].get("body")), branch=latest.branch, head=latest.head,
         base=raw["value"]["targetBranch"], **more))
 
@@ -328,25 +326,21 @@ def _stopped_keys(root: str, raw: dict) -> List[str]:
 
 def _labels(root: str) -> Dict[str, str]:
     """The name of each label of the project, by its key."""
-    found = ask(root, ["label", "list", "--limit", "1000"])
-    return _read(lambda: {label["key"]: label["name"] for label in found})
-
-
-def _viewed(root: str, uri: str) -> dict:
-    return ask(root, ["pull", "view", _key(uri), "--comments", "--no-patch"])
+    found = _client(root).listed("org.tangled.label.listDefinitions", {"subject": _repository(root).did})
+    return _read(lambda: {_key(label["uri"]): label["value"]["name"] for label in found})
 
 
 def pull_request(root: str, ident: Id) -> Optional[PullRequest]:
     uri = resolved(root, ident)
     try:
-        raw = _viewed(root, uri)
+        raw = _ticket(root, uri)
     except NotFound:
         return None
-    # `tangled` shows an issue here too, with only a warning.
-    if not _read(_is_pull, raw):
+    latest = _latest_round(root, uri) if _read(_is_pull, raw) else None
+    if not latest:
         return None
-    latest = _latest_round(uri)
-    return _pull_request(root, raw, latest, comments=_read(lambda: [_text(said["body"]) for said in raw["comments"]]))
+    return _pull_request(root, raw, latest, comments=_read(lambda: [
+        _text(said["body"]) for said in _comments(root, uri)]))
 
 
 def files(root: str, pr: PullRequest) -> List[str]:
@@ -355,7 +349,7 @@ def files(root: str, pr: PullRequest) -> List[str]:
     _fetch(root, pr.base)
     if lib.git(["cat-file", "-e", pr.head + "^{commit}"], root)[0] != 0:
         _fetch(root, pr.branch if pr.state == OPEN else pr.head)
-    span = ["%s..%s" % (_latest_round(str(pr.id)).base, pr.head)] if _is_on_base(root, pr.head, pr.base) \
+    span = ["%s..%s" % (_submitted(root, pr).base, pr.head)] if _is_on_base(root, pr.head, pr.base) \
         else ["origin/%s...%s" % (pr.base, pr.head)]
     code, names, errors = lib.read(["git", "diff", "--name-only", "--no-renames", "-z"] + span, cwd=root)
     if code != 0:
@@ -363,40 +357,44 @@ def files(root: str, pr: PullRequest) -> List[str]:
     return names.split("\0")[:-1]
 
 
+def _submitted(root: str, pr: PullRequest) -> Round:
+    latest = _latest_round(root, str(pr.id))
+    if not latest:
+        raise Failure("Tangled lists no commit of %s at the moment. Run the same command again" % pr.shown)
+    return latest
+
+
 def pull_request_from(root: str, branch: Optional[str] = None) -> Optional[PullRequest]:
     wanted = branch or lib.current_branch(root)
     try:
-        found = [raw for raw, latest in _with_rounds(_listed(root, "all", SECONDS), SECONDS)
+        found = [raw for raw, latest in _with_rounds(root, _listed(root))
                  if latest.branch == wanted]
     except NotOnHost:
         return None
     # An open one comes first, although a branch's later pull request may have been merged.
-    best = next((raw for raw in found if raw["state"] == "open"), found[0] if found else None)
+    best = next((raw for raw in found if _state(raw) == OPEN), found[0] if found else None)
     return pull_request(root, best["uri"]) if best else None
 
 
 def state_of(ident: str) -> str:
-    did, key = AT_URI.fullmatch(ident).groups()
-    raw = _parsed(tangled(["pull", "view", key, "--no-patch", "--repo", did, "--template", "json"]))
-    return _read(lambda: STATES[raw["state"]])
+    did = AT_URI.fullmatch(ident).group(1)
+    client = _client_of("", identity.is_suede())
+    return _state(client.record(tangled_client.knot_of(did), ident))
 
 
 def own_open_pull_requests(root: str, seconds: float = SECONDS) -> List[PullRequest]:
     """Those of whoever asks and those of Suede, which on Tangled are two accounts."""
     suede = identity.recorded()
-    ours = {acting_did(), suede.did if suede else None}
-    raws = [raw for raw in _listed(root, "open", seconds) if raw["author"]["did"] in ours]
-    if not raws:
-        return []
-    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
-        runs = pool.submit(_pipelines, root, ["--trigger", "pull-request", "--limit", str(RUNS_READ)], seconds)
-        comments = pool.map(lambda raw: ask(root, ["pull", "view", _key(raw["uri"]), "--comments", "--no-patch"],
-                                            seconds)["comments"], raws)
-        found = _with_rounds(raws, seconds)
-        return [_pull_request(root, raw, latest, comments=[_text(comment["body"]) for comment in said],
-                              checks=[_result(check) for check in _checks_in(root, runs.result(), latest.head,
-                                                                             raw["uri"])])
-                for (raw, latest), said in zip(found, comments)]
+    with tangled_client.within(seconds):
+        ours = {_client(root).session.did, suede.did if suede else None}
+        found = _with_rounds(root, [raw for raw in _listed(root, "open") if raw["author"] in ours])
+        if not found:
+            return []
+        runs = _pipelines(root, PULL_REQUEST_EVENT)
+        said = _at_once(lambda each: _comments(root, each[0]["uri"]), found)
+        return [_pull_request(root, raw, latest, comments=[_text(comment["body"]) for comment in comments],
+                              checks=[_result(check) for check in _checks_in(root, runs, latest.head, raw["uri"])])
+                for (raw, latest), comments in zip(found, said)]
 
 
 def _result(check: Check) -> str:
@@ -406,13 +404,15 @@ def _result(check: Check) -> str:
 def merged_pull_requests(root: str, seconds: float) -> List[PullRequest]:
     """Fewer than GitHub's, because each takes a question of its own. A merge by Suede is a merge commit, which git sees
     by itself."""
-    raws = [raw for raw in _listed(root, "closed", seconds, MERGED_READ) if raw["state"] == "completed"]
-    return [_pull_request(root, raw, latest) for raw, latest in _with_rounds(raws, seconds)]
+    with tangled_client.within(seconds):
+        return [_pull_request(root, raw, latest)
+                for raw, latest in _with_rounds(root, _listed(root, "completed", MERGED_READ))]
 
 
 def every_pull_request_from(root: str, branch: str, seconds: float) -> List[PullRequest]:
-    return [_pull_request(root, raw, latest) for raw, latest in _with_rounds(_listed(root, "all", seconds), seconds)
-            if latest.branch == branch]
+    with tangled_client.within(seconds):
+        return [_pull_request(root, raw, latest) for raw, latest in _with_rounds(root, _listed(root))
+                if latest.branch == branch]
 
 
 def head_ref(pr: PullRequest) -> str:
@@ -420,7 +420,7 @@ def head_ref(pr: PullRequest) -> str:
 
 
 def diff(root: str, pr: PullRequest) -> str:
-    latest = _latest_round(str(pr.id))
+    latest = _submitted(root, pr)
     code, text, errors = lib.read(["git", "diff", latest.base, latest.head], cwd=root)
     if code != 0:
         raise Failure("cannot read the diff of %s: %s" % (pr.shown, lib.tail(errors)))
@@ -428,19 +428,64 @@ def diff(root: str, pr: PullRequest) -> str:
 
 
 def open_pull_request(root: str, title: str, body: str, branch: str, base: str, draft: bool) -> PullRequest:
-    created = ask(root, ["pull", "create", "--from", branch, "--to", base, _titled(title), "--body", "-"], text=body)
-    uri = _read(lambda: created["uri"])
+    client, held, head = _client(root), _repository(root).held, _head(root)
+    ticket = _begun(root, title, base)
+    if ticket:
+        client.change(held, ticket.uri, lambda value: dict(value, body=_markdown(body)))
+    else:
+        ticket = client.add(held, TICKET, _new_ticket(title, body, targetBranch=base))
+    try:
+        _submit(root, ticket.uri, base, head, branch)
+    except (Offline, Unfinished):
+        raise  # the next run goes on with the ticket
+    except Failure as failure:
+        _take_back(client, held, ticket, failure)
+        raise
     if draft:
-        _mark_stopped(root, uri)
-    opened = _once_shown(lambda: pull_request(root, uri))
+        _mark_stopped(root, ticket.uri)
+    opened = _once_shown(lambda: pull_request(root, ticket.uri))
     if not opened:
-        raise Failure("the PR was created as %s, but Tangled does not show it yet; run the same command again" % uri)
+        raise Failure("the PR was created as %s, but Tangled does not show it yet; run the same command again"
+                      % ticket.uri)
     return opened
 
 
-def _once_shown(question: Callable, seconds: int = SECONDS_TO_SHOW):
+def _new_ticket(title: str, body: str, **more) -> dict:
+    return dict(more, title=_markdown(title, "#inline"), body=_markdown(body), state="open",
+                createdAt=tangled_client.timestamp())
+
+
+def _markdown(text: str, kind: str = "") -> dict:
+    return {"$type": "org.tangled.markup.markdown" + kind, "text": text}
+
+
+def _begun(root: str, title: str, base: str) -> Optional[Written]:
+    """The ticket that an earlier run made before it was cut off, and that no commit was submitted to."""
+    me = _client(root).session.did
+    return next((Written(raw["uri"], raw["cid"]) for raw in _listed(root, "open")
+                 if raw["author"] == me and (_text(raw["value"]["title"]), raw["value"]["targetBranch"]) == (title, base)
+                 and not _latest_round(root, raw["uri"])), None)
+
+
+def _take_back(client: Client, held: tangled_client.Repository, ticket: Written, failure: Failure) -> None:
+    """Leaves no pull request behind that has no commit."""
+    try:
+        client.remove(held, Written(ticket.uri, client.record(held.knot, ticket.uri)["cid"]))
+    except Failure as left:
+        raise Unfinished("%s\nThe empty pull request %s is left behind, because it could not be deleted: %s. Run the "
+                         "same command again, which goes on with it" % (failure, shown(ticket.uri), left))
+
+
+def _submit(root: str, uri: str, base: str, head: str, branch: str) -> None:
+    """Makes a round of the commit, which has been pushed."""
+    _fetch(root, base)
+    parted = _git(root, ["merge-base", "origin/" + base, head])
+    _client(root).submit(_repository(root).held, uri, parted, head, branch)
+
+
+def _once_shown(question: Callable):
     """The answer once there is one. Tangled saves a change at once, and can take some seconds to show it."""
-    answer = question()
+    answer, seconds = question(), SECONDS_TO_SHOW
     while not answer and seconds > 0:
         time.sleep(1)
         seconds -= 1
@@ -452,14 +497,13 @@ def update_pull_request(root: str, pr: PullRequest, words: Optional[Tuple[str, s
                         draft: Optional[bool] = None) -> None:
     if pr.state != OPEN:
         raise Failure("%s is %s, so it takes no more commits; start a new task" % (pr.shown, pr.state.lower()))
-    key = _key(pr.id)
     if words:
         title, body = words
-        do(root, ["pull", "edit", key, _titled(title), "--body", "-"], text=body)
+        _change(root, pr.id, lambda value: dict(value, title=_markdown(title, "#inline"), body=_markdown(body)))
     head = _head(root)
-    if _latest_round(str(pr.id)).head != head:
-        do(root, ["pull", "resubmit", key, "--head", head, "--source-branch", pr.branch])
-        if not _once_shown(lambda: _latest_round(str(pr.id)).head == head):
+    if _submitted(root, pr).head != head:
+        _submit(root, str(pr.id), pr.base, head, pr.branch)
+        if not _once_shown(lambda: _submitted(root, pr).head == head):
             raise Failure("the latest round of %s is not at the pushed %s; run the same command again"
                           % (pr.shown, head[:8]))
     if draft is None:
@@ -474,23 +518,52 @@ def _head(root: str) -> str:
     return lib.git(["rev-parse", "HEAD"], root)[1]
 
 
+def _change(root: str, ident: Id, change: Callable[[dict], dict]) -> None:
+    _client(root).change(_repository(root).held, str(ident), change)
+
+
 def _mark_stopped(root: str, uri: str) -> None:
-    if STOPPED not in _labels(root).values():
-        do(root, ["label", "create", STOPPED])
-    do(root, ["pull", "label", _key(uri), STOPPED])
+    key = next((key for key, name in _labels(root).items() if name == STOPPED), None)
+    if not key:
+        key = STOPPED_KEY
+        _client(root).add(_repository(root).held, tangled_client.LABEL,
+                          {"name": STOPPED, "createdAt": tangled_client.timestamp()}, key)
+    _change(root, uri, lambda value: dict(value, tangledLabels=_others(value, [key]) + _tokens([key])))
 
 
 def _clear_stopped(root: str, uri: str) -> None:
-    if _stopped_keys(root, ask(root, ["pull", "view", _key(uri), "--no-patch"])):
-        do(root, ["pull", "label", _key(uri), "--remove", STOPPED])
+    keys = _stopped_keys(root, _ticket(root, uri))
+    if keys:
+        _change(root, uri, lambda value: dict(value, tangledLabels=_others(value, keys)))
+
+
+def _tokens(keys: Iterable[str]) -> List[dict]:
+    return [{"$type": "org.tangled.label.defs#labelToken", "key": key} for key in keys]
+
+
+def _others(value: dict, keys: List[str]) -> List[dict]:
+    return [label for label in value.get("tangledLabels", []) if label["key"] not in keys]
 
 
 def comment_on(root: str, pr: PullRequest, text: str) -> None:
-    do(root, ["comment", "create", _key(pr.id), "--body", "-", "--revision", pr.head], text=text)
+    _comment(root, pr.id, text, embed={"$type": "org.tangled.embed.commit", "repo": _repository(root).did,
+                                       "commit": {"oid": pr.head}})
+
+
+def _comment(root: str, ident: Id, text: str, **more) -> None:
+    about = _ticket(root, str(ident))
+    _client(root).add(_repository(root).held, tangled_client.COMMENT, dict(
+        more, body=_markdown(text), createdAt=tangled_client.timestamp(), subject={
+            "$type": "com.atproto.repo.strongRef", "uri": about["uri"], "cid": about["cid"]}))
 
 
 def close_pull_request(root: str, ident: Id) -> None:
-    do(root, ["pull", "close", _key(ident)])
+    _close(root, resolved(root, ident))
+
+
+def _close(root: str, uri: str) -> None:
+    if _state(_ticket(root, uri)) == OPEN:
+        _change(root, uri, lambda value: dict(value, state="closed"))
 
 
 def _pushed(root: str, branch: str) -> Optional[str]:
@@ -589,13 +662,13 @@ def _merge_commit(tree: str, pr: PullRequest) -> str:
 
 
 def _refuse_when_changed(root: str, pr: PullRequest) -> None:
-    raw = ask(root, ["pull", "view", _key(pr.id), "--no-patch"])
-    head = _latest_round(str(pr.id)).head
+    raw = _ticket(root, str(pr.id))
+    head = _submitted(root, pr).head
     if head != pr.head:
         raise Failure("a new round arrived while this ran: %s is now at %s, and the review and CI were of %s"
                       % (pr.shown, head[:8], pr.head[:8]))
-    if raw["state"] != "open":
-        raise Failure("%s was %s while this ran" % (pr.shown, STATES[raw["state"]].lower()))
+    if _state(raw) != OPEN:
+        raise Failure("%s was %s while this ran" % (pr.shown, _state(raw).lower()))
     if _is_stopped(root, raw):
         raise Failure("%s was marked as stopped while this ran" % pr.shown)
 
@@ -618,16 +691,16 @@ def _push_base(root: str, tree: str, pr: PullRequest, commit: str) -> None:
 
 
 def _finish_merge(root: str, pr: PullRequest) -> None:
-    key = _key(pr.id)
-    if ask(root, ["pull", "view", key, "--no-patch"])["state"] == "open":
-        do(root, ["pull", "merge", "--manual", key])
+    if _state(_ticket(root, str(pr.id))) == OPEN:
+        _change(root, pr.id, lambda value: dict(value, state="completed"))
     for issue_key in _closed_by(root, pr.body):
+        uri = resolved(root, issue_key)
         try:
-            raw = ask(root, ["issue", "view", issue_key])
+            raw = _ticket(root, uri)
         except NotFound:
             continue
-        if not _is_pull(raw) and raw["state"] == "open":
-            do(root, ["issue", "close", issue_key])
+        if not _is_pull(raw):
+            _close(root, uri)
     # One that someone pushed to after the last round holds work that was not merged.
     if _pushed(root, pr.branch) == pr.head:
         git_access.run(["push", "--force-with-lease=%s:%s" % (pr.branch, pr.head), "origin", ":refs/heads/" + pr.branch],
@@ -656,8 +729,8 @@ def revert_command(root: str, pr: PullRequest) -> str:
         raise Failure("%s has no merge commit of %s" % (pr.base, pr.head[:8]))
     branch = "revert-" + _key(pr.id)
     return ("git fetch origin %s && git switch --no-track -c %s origin/%s && git revert --no-edit -m 1 %s && "
-            "git push origin %s && tangled pull create --fill && git switch -" % (pr.base, branch, pr.base, commit,
-                                                                                 branch))
+            "git push origin %s && git switch - && open '%s/pulls/new?sourceBranch=%s&targetBranch=%s'" % (
+                pr.base, branch, pr.base, commit, branch, _repository(root).url, branch, pr.base))
 
 
 def reverted(root: str, subjects: List[str]) -> List[Id]:
@@ -681,8 +754,14 @@ def gate_trace(commit: str) -> str:
     return "this Mac has no record of merging head %s" % commit[:8]
 
 
-def _pipelines(root: str, filters: List[str], seconds: float = SECONDS) -> List[dict]:
-    return ask(root, ["pipeline", "list"] + filters, seconds)
+def _pipelines(root: str, event: str, commits: Iterable[str] = ()) -> List[dict]:
+    held = _repository(root).held
+    try:
+        return _client(root).pipelines(held, list(commits), event, RUNS_READ)
+    except NoAccess:
+        if held.is_private:
+            return []  # its CI was never told of it, so nothing ran, as `ci_gaps` says
+        raise
 
 
 def _link(root: str, pipeline: dict, workflow: dict) -> str:
@@ -709,7 +788,7 @@ def _checks_in(root: str, pipelines: List[dict], head: str, uri: str) -> List[Ch
 
 
 def checks(root: str, pr: PullRequest) -> List[Check]:
-    runs = _pipelines(root, ["--revision", pr.head, "--trigger", "pull-request", "--limit", str(RUNS_READ)])
+    runs = _pipelines(root, PULL_REQUEST_EVENT, [pr.head])
     return _checks_in(root, runs, pr.head, str(pr.id))
 
 
@@ -731,8 +810,9 @@ def ci_gaps(root: str, pr: PullRequest, found: List[Check]) -> List[str]:
     """Those of CI each with its link. Once it ran, the commits must be here: `files` fetches them."""
     wording = ["the PR description does not meet the format: " + problem for problem in body_checks.lint_pr_body(pr.body)]
     if not found:
-        return wording + ["no pull request pipeline ran for %s (%s/pipelines); one that a push started does not count"
-                % (pr.head[:8], _repository(root).url)]
+        repository = _repository(root)
+        return wording + ["no pull request pipeline ran for %s (%s/pipelines); one that a push started does not count%s"
+                          % (pr.head[:8], repository.url, _how_ci_starts(repository) if repository.held.is_private else "")]
     names = {os.path.splitext(check.name)[0] for check in found}
     gaps = wording + _left_by_ci(root, pr) + ([] if WORKFLOW in names else [
         "the pipeline has no `%s` workflow, only %s: %s" % (
@@ -741,15 +821,21 @@ def ci_gaps(root: str, pr: PullRequest, found: List[Check]) -> List[str]:
                    if check.bucket != PASSED]
 
 
+def _how_ci_starts(repository: Repository) -> str:
+    return ". If none ever ran for this private repository, its owner has to choose the spindle again at %s, which has " \
+        "CI run for it from the next round on" % ci_settings(repository.path)
+
+
+def ci_settings(path: str) -> str:
+    return "%s/%s/settings/pipelines" % (WEB, path)
+
+
 def failed_log(root: str, check: Check, most: int) -> str:
     """The step that failed: its name, at most the last `most` lines that it printed, and how it ended. What the machine
     and the other steps printed is left out. Steps can overlap: Tangled offers a debug shell before the failed one
     ends."""
     pipeline = check.link.split("/pipelines/")[1].split("/")[0]
-    acting_did()
-    said = tangled(["pipeline", "logs", "--json", "--pipeline", pipeline, "--repo", _named(root), check.name])
-    frames = [_parsed(line) for line in said.split("\n") if line]
-    log = _read(_failed_step, frames, most)
+    log = _read(_failed_step, _client(root).log(_repository(root).held, pipeline, check.name), most)
     if log is None:
         raise Failure("none of its steps failed: " + check.link)
     return log
@@ -772,7 +858,7 @@ def _failed_step(frames: List[dict], most: int) -> Optional[str]:
 
 
 def red_runs(root: str, base: str) -> List[str]:
-    pipelines = _pipelines(root, ["--trigger", "push", "--limit", str(RUNS_READ)])
+    pipelines = _pipelines(root, PUSH_EVENT)
     runs = _read(lambda: [
         {"path": workflow["definition"]["source"].get("path", ""), "created_at": _timestamp(run["createdAt"]),
          "conclusion": CONCLUSIONS.get(workflow["status"]), "html_url": _link(root, run, workflow)}
@@ -792,32 +878,33 @@ def _issue(root: str, raw: dict, names: Dict[str, str], said: Optional[List[dict
     suede = identity.recorded()
     repository = _repository(root)
     return _read(lambda: Issue(
-        uri, shown(uri), title=_text(value["title"]), state=OPEN if raw["state"] == "open" else CLOSED,
+        uri, shown(uri), title=_text(value["title"]), state=OPEN if value["state"] == "open" else CLOSED,
         url="%s/issues/%s" % (repository.url, _key(uri)),
         labels=[names[label["key"]] for label in value.get("tangledLabels", []) if label["key"] in names],
-        milestone=None, body=_text(value.get("body")), author=raw["author"]["did"],
+        milestone=None, body=_text(value.get("body")), author=raw["author"],
         created=_timestamp(value["createdAt"]),
         comments=None if said is None else [Comment(each["editor"], each["createdAt"], _text(each["body"]))
                                             for each in said],
-        trusted=[repository.owner] + ([suede.did] if suede else []), editor=value.get("x-tngl-editor")))
+        trusted=[repository.held.owner] + ([suede.did] if suede else []), editor=value.get(tangled_client.EDITOR)))
 
 
-def _issues(root: str, state: str, limit: int, seconds: float) -> List[dict]:
-    return ask(root, ["issue", "list", "--state", state, "--limit", str(min(limit, EVERY))], seconds)
+def _issues(root: str, state: Optional[str], limit: int = EVERY) -> List[dict]:
+    return _client(root).listed("org.tangled.repo.listIssues", dict(
+        {"subject": _repository(root).did}, **({"state": state} if state else {})), limit)
 
 
 def open_issues(root: str, limit: int = EVERY, seconds: float = SECONDS) -> List[Issue]:
-    return [_issue(root, raw, {}) for raw in _issues(root, "open", limit, seconds)]
+    with tangled_client.within(seconds):
+        return [_issue(root, raw, {}) for raw in _issues(root, "open", limit)]
 
 
 def issues(root: str, closed_too: bool, whole: bool) -> List[Issue]:
-    raws = _issues(root, "all" if closed_too else "open", EVERY, SECONDS)
+    raws = _issues(root, None if closed_too else "open")
     names = _names_of_labels(root, raws)
     if not whole:
         return [_issue(root, raw, names) for raw in raws]
-    with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
-        viewed = pool.map(lambda raw: ask(root, ["issue", "view", _key(raw["uri"]), "--comments"]), raws)
-        return [_issue(root, raw, names, raw["comments"]) for raw in viewed]
+    return [_issue(root, raw, names, said)
+            for raw, said in zip(raws, _at_once(lambda raw: _comments(root, raw["uri"]), raws))]
 
 
 def _names_of_labels(root: str, raws: List[dict]) -> Dict[str, str]:
@@ -826,29 +913,35 @@ def _names_of_labels(root: str, raws: List[dict]) -> Dict[str, str]:
 
 def issue(root: str, ident: Id, whole: bool = False) -> Issue:
     uri = resolved(root, ident)
-    raw = ask(root, ["issue", "view", _key(uri)] + (["--comments"] if whole else []))
+    raw = _ticket(root, uri)
     if _read(_is_pull, raw):
         raise IsPullRequest("%s is a pull request, not an issue" % shown(uri))
-    return _issue(root, raw, _names_of_labels(root, [raw]), raw["comments"] if whole else None)
+    view = _client(root).index("org.tangled.track.getTicketView", {"uri": uri})  # the knot does not say who opened it
+    return _issue(root, dict(raw, author=_read(lambda: view["author"]["did"])), _names_of_labels(root, [raw]),
+                  _comments(root, uri) if whole else None)
 
 
 def create_issue(root: str, title: str, body_file: str, labels: Iterable[str] = ()) -> Issue:
     with open(body_file, encoding="utf-8") as handle:
         body = handle.read()
-    created = ask(root, ["issue", "create", _titled(title), "--body", "-"]
-                  + [arg for name in labels for arg in ("--label", name)], text=body)
-    uri = _read(lambda: created["uri"])
+    wanted = list(labels)
+    keys = {name: key for key, name in _labels(root).items()} if wanted else {}
+    for name in wanted:
+        if name not in keys:
+            raise Failure("%s has no label `%s`; nothing was created" % (_repository(root).path, name))
+    ticket = _new_ticket(title, body, **({"tangledLabels": _tokens(keys[name] for name in wanted)} if wanted else {}))
+    uri = _client(root).add(_repository(root).held, TICKET, ticket).uri
     return Issue(uri, shown(uri), title=title, url="%s/issues/%s" % (_repository(root).url, _key(uri)))
 
 
 def close_issue(root: str, ident: Id, reason: Optional[str] = None, duplicate_of: Optional[Id] = None,
                 comment: Optional[str] = None) -> None:
     """Tangled keeps no reason, so a comment says one that is not plain."""
-    key = _key(ident)
+    uri = resolved(root, ident)
     said = comment or ("Closed as not planned." if reason == "not planned" else None)
     if said:
-        do(root, ["comment", "create", key, "--body", "-"], text=said)
-    do(root, ["issue", "close", key])
+        _comment(root, uri, said)
+    _close(root, uri)
 
 
 def closing_line(ident: Id) -> str:
@@ -878,77 +971,39 @@ def _unanswered(failure: git_access.Failure) -> Failure:
 
 def worker_trouble(root: str) -> Optional[str]:
     """Why Suede cannot work on the project, or None. Its git server says whether Suede may push there."""
-    with identity.acting_as_suede():
-        trouble, is_shut_out = _suedes_trouble(root)
-    return "%s %s" % (trouble, _invitation(root)) if is_shut_out else trouble
-
-
-def _suedes_trouble(root: str) -> Tuple[Optional[str], bool]:
-    """What Suede meets, and whether being let in clears it."""
     from . import tangled_login  # which imports this module
-    account = identity.account()
-    try:
-        git_access.check_push(root)
-    except git_access.Failure as failure:
-        if failure.cause == git_access.MISSING:
-            return "Suede's account does not see %s: it is private, or there is no such repository. %s." % (
-                _named(root), NO_PRIVATE), True
-        if failure.cause != git_access.REFUSED:
-            raise _unanswered(failure)
-        # Tangled refuses the key of an account that may push nowhere too.
-        if not failure.may_not_push and tangled_login.asked_about_key(account.handle, account.key)[0] is False:
-            return "Tangled refused Suede's own key. It is not on the account @%s. %s" % (
-                account.handle, identity.sign_in_command()), False
-        return "Suede's account cannot push to %s." % _path_and_owner(root)[0], True
-    acting_did()
-    try:
+    with identity.acting_as_suede():
+        account = identity.account()
+        try:
+            git_access.check_push(root)
+        except git_access.Failure as failure:
+            if failure.cause == git_access.MISSING:
+                return _unseen(_named(root))
+            if failure.cause != git_access.REFUSED:
+                raise _unanswered(failure)
+            # Tangled refuses the key of an account that may push nowhere too.
+            if not failure.may_not_push and tangled_login.asked_about_key(account.handle, account.key)[0] is False:
+                return "Tangled refused Suede's own key. It is not on the account @%s. %s" % (
+                    account.handle, identity.how_to_sign_in())
+            try:
+                path = _repository(root).path
+            except NoAccess as unseen:
+                return str(unseen)
+            return "Suede's account cannot push to %s: %s" % (path, _way_in(path))
+        acting_did()
         _repository(root)
-    except NoAccess:
-        return "Suede may push to %s, but it is private, and %s" % (_named(root), NO_PRIVATE), False
-    return None, False
+    return None
 
 
-def _path_and_owner(root: str) -> Tuple[str, str, bool]:
-    """<owner>/<name>, the owner's DID or handle, and whether `tangled` finds the repository. When it does not, the first
-    two are what the address in `origin` says."""
-    try:
-        repository = _repository(root)
-        return repository.path, repository.owner, True
-    except NoAccess:
-        path = _named(root)
-        return path, path.split("/")[0], False
-
-
-def _invitation(root: str) -> str:
-    """How the repository's owner lets Suede in. Only the person's own logins tell whether that is the person. For a
-    repository that `tangled` does not find, its page is the only way."""
-    account, (path, owner, is_found) = identity.account(), _path_and_owner(root)
-    command = "tangled repo collaborator add %s --repo %s" % (account.did, path)
-    page = "at %s, under Settings \u2192 Access: add %s" % (
-        "%s/%s/settings" % (WEB, path) if "/" in path else "its page on " + WEB, account.handle)
-    if not is_found:
-        return "Its owner lets it in " + page
-    logins = _persons_logins()
-    own = next((login for login in logins if owner in (login["did"], login["handle"])), None)
-    if own:
-        return "You let it in with this command:\n  %s%s" % (
-            command, "" if own["current"] else " --user " + own["handle"])
-    if logins and "/" in path:
-        return "%s lets it in %s" % (path.split("/")[0], page)
-    return "Its owner lets it in with this command:\n  %s\nFor an organisation's repository, its owner does it %s" % (
-        command, page)
-
-
-def _persons_logins() -> List[dict]:
-    """Empty where Suede acts, which may not use them."""
-    if identity.is_suede():
-        return []
-    said = run_tangled(["auth", "status", "--template", "json"], SECONDS).stdout
-    return _parsed(said) if said.strip() else []
+def _way_in(path: str) -> str:
+    """How a repository's owner lets in whoever acts."""
+    handle = "@" + _client_of(path.split("/")[0], identity.is_suede()).session.held()["handle"]
+    page = "%s/%s/settings/access" % (WEB, path) if "/" in path else "Settings \u2192 Access on its page on " + WEB
+    return "its owner lets %s in at %s" % ("Suede, which is %s," % handle if identity.is_suede() else handle, page)
 
 
 def worker_hosts(root: str) -> List[str]:
     """What a worker reaches on Tangled: the site, and the hosts of the repository and of its CI."""
-    repository = _repository(root)
-    services = [service for service in (repository.knot, repository.spindle) if service]
-    return ["tangled.org", "api.tangled.org"] + [SERVICE_HOST.match(service).group(1) for service in services]
+    held = _repository(root).held
+    return ["tangled.org", tangled_client.INDEX] + [
+        service.partition(":")[0] for service in (held.knot, held.spindle) if service]

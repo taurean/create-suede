@@ -53,7 +53,7 @@ class MovedTest(WithTangled):
         with self.as_ada():
             cli.main(["moved", self.repo])
         audit.run(self.repo)
-        self.assertEqual(self.on_tangled()["tickets"], {})
+        self.assertEqual(self.tickets(), {})
 
 
 if __name__ == "__main__":

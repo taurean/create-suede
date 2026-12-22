@@ -11,8 +11,7 @@ import sys
 import time
 from typing import Dict, List, NamedTuple, NoReturn, Optional
 
-from . import answers, backup, home, host, host_choice, host_types, identity, lib, lsp, tangled, \
-    tangled_login
+from . import answers, backup, home, host, host_choice, host_types, identity, lib, lsp, tangled_login
 from .lib import read_json
 
 PACKAGE_NAME = "create-suede"
@@ -804,15 +803,11 @@ def is_on_tangled(checkout: str) -> bool:
 
 
 def tangled_checks() -> List[Check]:
-    """Neither fails `suede doctor` while no project of the person's is on Tangled."""
+    """None fails `suede doctor` while no project of the person's is on Tangled."""
     projects = read_json(os.environ.get("SUEDE_PROJECTS") or home.path_of("projects.json"))
     trouble = "FAIL" if any(map(is_on_tangled, projects.values())) else "note"
-    installed = shutil.which("tangled") is not None
-    advice = tangled_login.sign_in_advice() if installed else "not known without `tangled`"
-    return [Check("ok", "tangled installed") if installed else
-            Check(trouble, "tangled installed", "run %s" % tangled.INSTALL),
-            Check("ok", "Suede signed in to Tangled") if advice is None else
-            Check(trouble, "Suede signed in to Tangled", advice)]
+    return [Check(trouble if login.advice else "ok", login.label, login.advice)
+            for login in tangled_login.checked_logins()]
 
 
 def doctor_checks() -> List[Check]:

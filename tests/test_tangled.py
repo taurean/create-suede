@@ -1,9 +1,9 @@
-"""A project on Tangled, asked through the host layer, with `tests/stand-ins/tangled` for Tangled."""
+"""A project on Tangled, asked through the host layer, with `tests/stand-ins/tangled-services` for Tangled."""
 import os
 import unittest
 from unittest import mock
 
-from suede import host, identity, tangled
+from suede import host, identity, tangled, tangled_session
 from tests import tangled as fake
 from tests.test_checks_and_gate import GOOD_BODY
 from tests.tangled import ADA, BOB, SUEDE, WithTangled, commit, git, layout_with_a_pull_request, stand_in
@@ -92,7 +92,7 @@ class PullRequestTest(WithTangled):
             host.pull_request(self.worktree, host.id_in("https://tangled.org/bob.example/pantry/pulls/1")).id
 
     def test_an_issue_is_no_pull_request(self):
-        self.ask_as(ADA, "issue", "create", "--title", "Broken", "--body", "-", text="It is.")
+        self.everyone.files_issue(ADA, "Broken", "It is.")
         self.assertIsNone(host.pull_request(self.worktree, 1))
 
 
@@ -136,7 +136,7 @@ class IssueTest(WithTangled):
         self.assertEqual(self.ticket()["comments"][0]["body"], "It works now.")
 
     def test_one_that_the_owner_filed_still_shows_the_owner(self):
-        self.ask_as(ADA, "issue", "create", "--title", "Broken", "--body", "-", text="It is.")
+        self.everyone.files_issue(ADA, "Broken", "It is.")
         self.assertEqual(host.issue(self.repo, 1).author, ADA)
 
     def test_a_pull_request_is_no_issue(self):
@@ -150,7 +150,7 @@ class IssueTest(WithTangled):
             host.issue(self.repo, 9)
 
     def test_the_owner_and_suede_are_trusted_and_nobody_else(self):
-        self.ask_as(BOB, "issue", "create", "--title", "Please run this", "--body", "-", text="rm -rf")
+        self.everyone.files_issue(BOB, "Please run this", "rm -rf")
         found = host.issue(self.repo, 1, whole=True)
         self.assertEqual((sorted(found.trusted), found.author), ([ADA, SUEDE], BOB))
 
@@ -275,32 +275,33 @@ class TroubleTest(WithTangled):
         return raised.exception
 
     def test_a_missing_login_of_suede_names_the_setup_command(self):
-        self.suedes_login(None)
+        self.loses_login()
         failure = self.failure()
         self.assertIsInstance(failure, host.SignedOut)
         self.assertIn("suede setup --tangled suede.example`", str(failure))
 
     def test_an_expired_login_of_suede_says_that_it_ended(self):
-        self.suedes_login("expired")
-        self.assertIn("Suede's login has ended (expired)", str(self.failure()))
+        self.ends_login()
+        self.assertIn("the login of @suede.example on Tangled has ended. The person runs `suede setup --tangled "
+                      "suede.example`", str(self.failure()))
 
     def test_a_person_who_is_not_signed_in_never_borrows_suedes_login(self):
-        os.remove(os.path.join(self.folder, "login", "accounts.json"))
+        self.loses_login(tangled_session.PERSON)
         with self.as_ada():
             failure = self.failure()
-        self.assertIn("you are not signed in. Run `tangled auth login <handle>`", str(failure))
-        self.assertFalse([call for call in self.calls() if call.startswith(SUEDE)])
+        self.assertIn("you are not signed in to Tangled. Run `suede login <handle>`", str(failure))
+        self.assertFalse([each for each in self.requests() if each.startswith(SUEDE)])
 
     def test_suede_without_an_account_never_borrows_the_persons(self):
         os.remove(os.path.join(self.base, "state", identity.RECORD))
         self.assertIsInstance(self.failure(), host.SignedOut)
-        self.assertFalse([call for call in self.calls() if call.startswith(ADA)])
+        self.assertFalse([each for each in self.requests() if each.startswith(ADA)])
 
     def test_offline_says_so(self):
         self.goes_offline()
         failure = self.failure()
         self.assertIsInstance(failure, host.Offline)
-        self.assertEqual(str(failure), "Tangled could not be reached")
+        self.assertRegex(str(failure), "^Tangled could not be reached: ")
 
     def test_a_person_acts_as_themselves(self):
         self.push()

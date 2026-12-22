@@ -7,7 +7,7 @@ import { runDelegate } from './delegate.ts';
 import { runMerge, runPr, runTest } from './finish.ts';
 import { runGo } from './go.ts';
 import { runIssue } from './issue.ts';
-import { runLocked } from './locked-copy.ts';
+import { runLocked, waitingOutCtrlC } from './locked-copy.ts';
 import { runMove } from './move-project.ts';
 import { runNew } from './new.ts';
 import { runNotes } from './notes.ts';
@@ -166,6 +166,19 @@ export const COMMANDS: Record<string, Command> = {
 		personOnly: ASK_THEM,
 		run: runMove
 	},
+	login: {
+		summary: 'Sign in to Tangled in your browser',
+		usage: '<handle>',
+		words: 1,
+		personOnly: ASK_THEM,
+		run: async (context, words) => {
+			if (words.length === 0) {
+				throw new Error('suede login needs the account: suede login ada.example');
+			}
+			const code = waitingOutCtrlC(() => runLocked(context, ['login', ...words]));
+			if (code !== 0) throw new Exit(code);
+		}
+	},
 	config: {
 		summary: "Change a project's settings",
 		usage: '[setting] [on, off or a project]',
@@ -233,4 +246,12 @@ export const FOR_CLAUDE: Record<string, string> = {
 };
 
 /** Steps that other commands run, which no help page names. */
-export const STEPS = ['install', 'terminal', 'versioning', 'reach', 'move-files', 'moved'];
+export const STEPS = [
+	'install',
+	'terminal',
+	'versioning',
+	'reach',
+	'move-files',
+	'moved',
+	'on-tangled'
+];

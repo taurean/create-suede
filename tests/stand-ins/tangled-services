@@ -1,0 +1,835 @@
+#!/usr/bin/env python3
+"""A stand-in for Tangled: its services, the server and the sign-in of the accounts there, and its CI, so that Suede can be
+tried without them. It answers one request at a time from the files in the folder that STAND_IN_TANGLED names, and opens
+no socket. `suede` loads it into its own process, only under `--root`, with its path in SUEDE_STAND_IN_FOR_TANGLED.
+
+Let git find its repositories too, or put `ssh` beside this one on PATH, which knows the keys of the accounts:
+
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$STAND_IN_TANGLED/knot/.insteadOf" \\
+         GIT_CONFIG_VALUE_0="git@tangled.org:"
+
+The folder stands for Tangled, and is made when it is new:
+
+  offline            while there is a file of this name, Tangled cannot be reached
+  offline-after-push the same from the next push over ssh on, once that push has landed
+  no-private-repos   while there is one, every knot is from before private repositories, as knot.old.example always is
+  ci-refuses         how many more times the CI refuses to register a private repository
+  requests           every request that was made, one per line: the DID of who made it or `-`, the verb, the host and the
+                     method or path
+  sign-in.html       the page of the latest sign-in, once `open` (beside this one) was given its address. It has a link
+                     to approve as each account, and one to deny
+  oauth.json         what the server of the accounts holds: sign-ins that wait, sessions and their tokens
+  pocket.json        by DID: the records that only that account sees, such as where its private repositories are
+  public.json        by DID: the records that everyone sees
+  accounts.json      by DID: handle, and `keys`, the public halves of its ssh keys
+  knot/<owner>/<name>                the bare repositories
+  repositories/<owner>.<name>.json   the rest of each. Change it to change what Tangled says:
+
+    keys             `numbers`, or `records` for record keys that are not numbers
+    visibility       `public` or `private`
+    leased           whether the index may read it while it is private
+    spindle          what runs its CI, or null for none
+    declared         whether the CI knows it although it is private
+    collaborators    the DIDs that may push besides the owner
+    labels           the name of each label, by key
+    ci               what CI says of a round that `commits` does not name: success, failed, pending, running, blocked,
+                     timeout, cancelled, or null for no pipeline
+    commits          the same for single commits, as {"<hash>": "failed"}
+    workflows        the workflows that CI runs, suede-ci.yml unless you say otherwise
+    records          the records on the knot, by <collection>/<key>, each with `cid`, `value` and `author`, and a pull
+                     request with its `rounds`
+
+The accounts are `ada.example` and `bob.example`, people, `suede.example`, for Suede, and `studio.example`, an
+organisation, which people sign in to as to their own. All are on the server pds.example.
+
+  tangled-services sign-in <handle> <folder>   puts a login of the account into a folder of logins, as a sign-in does
+  tangled-services create <handle>/<name> [private]   a repository that the CI of spindle.example runs for
+  tangled-services let-in <handle> <owner>/<name>     makes an account a collaborator
+  tangled-services expire <handle>   its access tokens end now, as they do after some minutes
+  tangled-services end <handle>      its sessions end, as they do some days after a sign-in
+  tangled-services page <address>    writes sign-in.html for the address of a sign-in, and prints where it is
+"""
+import base64
+import contextlib
+import datetime
+import fcntl
+import hashlib
+import html
+import json
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import sys
+import time
+import urllib.parse
+
+ADA, SUEDE, BOB, STUDIO = "did:plc:ada", "did:plc:suede", "did:plc:bob", "did:plc:studio"
+ACCOUNTS = {did: {"handle": did.rpartition(":")[2] + ".example", "keys": []} for did in (ADA, SUEDE, BOB, STUDIO)}
+INDEX, SERVER, KNOT, OLD_KNOT = "api.tangled.org", "pds.example", "knot.example", "knot.old.example"
+# The second is Tangled's own, where new repositories go.
+KNOTS = (KNOT, "knot1.tangled.sh", OLD_KNOT)
+SPINDLE = "did:web:spindle.example"
+ISSUER = "https://" + SERVER
+INDEX_DID, POCKET = "did:web:" + INDEX, "did:web:tangled.org#tangled_pocket"
+ENDPOINTS = {"authorization_endpoint": "/oauth/authorize", "token_endpoint": "/oauth/token",
+             "pushed_authorization_request_endpoint": "/oauth/par", "revocation_endpoint": "/oauth/revoke"}
+CLIENT_ID = "https://tangled.org/oauth-cli-client-metadata.json"
+ACCESS_SECONDS, VIEWER_SECONDS = 900, 3600
+TICKET, MANIFEST = "org.tangled.track.ticket", "org.tangled.repo.manifest"
+COMMENT, LABEL, COLLABORATOR = "org.tangled.feed.comment", "org.tangled.label.definition", "org.tangled.graph.collaborator"
+PULL_REQUEST, PUSH = "org.tangled.event.pullRequest", "org.tangled.event.push"
+STARTED = datetime.datetime(2026, 12, 1, 10, 0, 0)
+KEY_LETTERS = "234567abcdefghijklmnopqrstuvwxyz"
+# As Tangled publishes it for its command line, of 22 December 2026.
+SCOPE = (
+    "atproto blob:*/* identity:handle account:*?action=manage repo:org.tangled.feed.comment repo:org.tangled.feed.star "
+    "repo:org.tangled.graph.attestation repo:org.tangled.repo.declaration repo:org.tangled.key.sshKey "
+    "rpc:com.atproto.repo.createRecord?aud=* rpc:com.atproto.repo.deleteRecord?aud=* "
+    "rpc:com.atproto.repo.getRecord?aud=* rpc:com.atproto.repo.putRecord?aud=* "
+    "rpc:org.tangled.temp.viewer.createSession?aud=* rpc:org.tangled.temp.viewer.createToken?aud=* "
+    "rpc:org.tangled.ci.declareRepo?aud=* rpc:org.tangled.repo.createRepo?aud=* rpc:org.tangled.repo.deleteRepo?aud=* "
+    "rpc:org.tangled.repo.mintToken?aud=* rpc:org.tangled.review.submitPatch?aud=* "
+    "rpc:org.tangled.space.listSpaces?aud=* rpc:org.tangled.space.refreshLease?aud=* "
+    "rpc:com.bad-example.pocket.getRecord?aud=did:web:tangled.org%23tangled_pocket "
+    "rpc:com.bad-example.pocket.putRecord?aud=did:web:tangled.org%23tangled_pocket "
+    "rpc:com.bad-example.pocket.deleteRecord?aud=did:web:tangled.org%23tangled_pocket")
+# What comes before the two numbers of a P-256 point in the form that `openssl` reads.
+PUBLIC_KEY = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")
+
+
+class Refused(Exception):
+    def __init__(self, status, name, message="", **headers):
+        super().__init__(message or name)
+        self.status, self.headers = status, headers
+        self.said = {"error": name, "message": message or name}
+
+
+class OAuthRefused(Refused):
+    def __init__(self, name, message, status=400, **headers):
+        super().__init__(status, name, message, **headers)
+        self.said = {"error": name, "error_description": message}
+
+
+def load(path, otherwise=None):
+    try:
+        with open(path) as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return otherwise
+
+
+def save(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    # Of its own, because the threads of one command write at the same time.
+    staged = "%s.%s" % (path, secrets.token_hex(4))
+    with open(staged, "w") as handle:
+        json.dump(data, handle, indent=2)
+        handle.write("\n")
+    os.replace(staged, path)
+
+
+def git(repository, *args):
+    """What git prints, or None when it fails."""
+    proc = subprocess.run(["git", "--git-dir", repository] + list(args), stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, universal_newlines=True)
+    return proc.stdout.strip() if proc.returncode == 0 else None
+
+
+def record_key(number):
+    letters = ""
+    for _ in range(8):
+        number, rest = divmod(number, 32)
+        letters = KEY_LETTERS[rest] + letters
+    return "3lzqk" + letters
+
+
+def unbase64(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def to_base64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def openssl(args, *pipes, data=b""):
+    """Each of `pipes` is the content of a file, which `args` names as {0} and {1}."""
+    ends = [os.pipe() for _ in pipes]
+    try:
+        for (_, writing), content in zip(ends, pipes):
+            os.write(writing, content)
+            os.close(writing)
+        named = [arg.format(*("/dev/fd/%d" % reading for reading, _ in ends)) for arg in args]
+        return subprocess.run(["openssl"] + named, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              pass_fds=[reading for reading, _ in ends]).returncode == 0
+    finally:
+        for reading, _ in ends:
+            os.close(reading)
+
+
+def whole(number):
+    """An integer as DER writes it."""
+    data = number.lstrip(b"\0")
+    data = b"\0" + data if data[0] & 0x80 else data
+    return bytes([2, len(data)]) + data
+
+
+class Services:
+    def __init__(self, folder):
+        self.folder = os.path.abspath(folder)
+        self.accounts = load(self.path("accounts.json"))
+        if self.accounts is None:
+            self.accounts = json.loads(json.dumps(ACCOUNTS))
+            save(self.path("accounts.json"), self.accounts)
+        self.caller = "-"
+
+    def path(self, *parts):
+        return os.path.join(self.folder, *parts)
+
+    @contextlib.contextmanager
+    def changing(self, name):
+        """The content of a file, written back at the end, while no other process changes it."""
+        with open(self.path(name + ".lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = load(self.path(name), {})
+            yield data
+            save(self.path(name), data)
+
+    def did(self, name):
+        return next((did for did, each in self.accounts.items() if name.lower() in (did, each["handle"])), None)
+
+    # Repositories
+
+    def repositories(self):
+        folder = self.path("repositories")
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            if name.endswith(".json"):
+                yield load(os.path.join(folder, name))
+
+    def repository(self, did, who):
+        """The repository `did`, or a refusal that is the same for one that `who` may not see and one that is not."""
+        found = next((each for each in self.repositories() if each["did"] == did), None)
+        if not found or not may_see(found, who):
+            raise Refused(400, "RepoNotFound", "couldn't find repo: %s" % did)
+        return found
+
+    def handle(self, did):
+        return self.accounts[did]["handle"]
+
+    def called(self, path):
+        """The repository <handle>/<name>, whoever may see it."""
+        return load(self.path("repositories", path.replace("/", ".", 1) + ".json"))
+
+    def keep(self, repository):
+        save(self.path("repositories", "%s.%s.json" % (self.handle(repository["owner"]), repository["name"])), repository)
+
+    def stored(self, repository):
+        """The folder of its bare git repository."""
+        return self.path("knot", self.handle(repository["owner"]), repository["name"])
+
+    # The server of the accounts: signing in
+
+    def proved(self, verb, url, headers, token=None, refuse=OAuthRefused):
+        """Checks the proof of a request, and returns the fingerprint of its key."""
+        with self.changing("oauth.json") as state:
+            word = state.setdefault("nonce", "word-1")
+        said = {"DPoP-Nonce": word}
+        try:
+            head, claims, signature = headers["dpop"].split(".")
+            opened, claimed = json.loads(unbase64(head)), json.loads(unbase64(claims))
+            key, raw = opened["jwk"], unbase64(signature)
+            numbers = whole(raw[:32]) + whole(raw[32:])
+            der = PUBLIC_KEY + unbase64(key["x"]) + unbase64(key["y"])
+            pem = b"-----BEGIN PUBLIC KEY-----\n" + base64.encodebytes(der) + b"-----END PUBLIC KEY-----\n"
+            good = openssl(["dgst", "-sha256", "-verify", "{0}", "-signature", "{1}"], pem,
+                           bytes([0x30, len(numbers)]) + numbers, data=("%s.%s" % (head, claims)).encode())
+        except (KeyError, ValueError, IndexError):
+            raise refuse("invalid_dpop_proof", "the request has no proof that can be read", **said)
+        ath = to_base64(hashlib.sha256(token.encode()).digest()) if token else None
+        wanted = ("dpop+jwt", "ES256", verb, url.split("?")[0], ath)
+        given = (opened["typ"], opened["alg"], claimed["htm"], claimed["htu"], claimed.get("ath"))
+        if not good or given != wanted or abs(claimed["iat"] - time.time()) > 60 or "d" in key:
+            raise refuse("invalid_dpop_proof", "the proof is not one of this request", **said)
+        if claimed.get("nonce") != word:
+            raise refuse("use_dpop_nonce", "the proof lacks the server's word", **said)
+        return digest({name: key[name] for name in ("crv", "kty", "x", "y")})
+
+    def sign_in(self, verb, path, url, headers, form):
+        if path == "/.well-known/oauth-protected-resource":
+            return {"resource": ISSUER, "authorization_servers": [ISSUER]}
+        if path == "/.well-known/oauth-authorization-server":
+            return dict({name: ISSUER + path for name, path in ENDPOINTS.items()}, issuer=ISSUER,
+                        authorization_response_iss_parameter_supported=True)
+        steps = {"/oauth/par": self.push, "/oauth/token": self.token, "/oauth/revoke": self.revoke}
+        if verb != "POST" or path not in steps:
+            raise Refused(404, "NotFound")
+        if form.get("client_id") != CLIENT_ID:
+            raise OAuthRefused("invalid_client", "the server does not know the client %s" % form.get("client_id"))
+        fingerprint = self.proved(verb, url, headers)
+        with self.changing("oauth.json") as state:
+            return steps[path](form, fingerprint, state)
+
+    def push(self, form, fingerprint, state):
+        if not re.fullmatch(r"http://127\.0\.0\.1:\d+/oauth/callback", form["redirect_uri"]) \
+                or form["response_type"] != "code" or form["code_challenge_method"] != "S256" or not form["state"]:
+            raise OAuthRefused("invalid_request", "the sign-in was asked for in a form that is not taken")
+        if not set(form["scope"].split()) <= set(SCOPE.split()) or "atproto" not in form["scope"].split():
+            raise OAuthRefused("invalid_scope", "the client asks for more than it published")
+        name = "urn:ietf:params:oauth:request_uri:req-" + secrets.token_hex(8)
+        state.setdefault("waiting", {})[name] = dict(form, key=fingerprint)
+        return {"request_uri": name, "expires_in": 299}
+
+    def token(self, form, fingerprint, state):
+        sessions = state.setdefault("sessions", [])
+        if form["grant_type"] == "refresh_token":
+            given = form["refresh_token"]
+            session = next((each for each in sessions if given in [each["refresh"]] + each["spent"]), None)
+            if not session or session["ended"] or session["key"] != fingerprint:
+                raise OAuthRefused("invalid_grant", "Session expired" if session else "Invalid refresh token")
+            if given in session["spent"]:
+                session["ended"] = True
+                save(self.path("oauth.json"), state)
+                raise OAuthRefused("invalid_grant", "Refresh token replayed")
+            session["spent"].append(session["refresh"])
+            state["refreshes"] = state.get("refreshes", 0) + 1
+        else:
+            name, _, did = form["code"].partition("|")
+            asked = state.get("waiting", {}).pop(name, None)
+            challenge = to_base64(hashlib.sha256(form["code_verifier"].encode()).digest())
+            if not asked or (asked["code_challenge"], asked["redirect_uri"], asked["key"]) != (
+                    challenge, form["redirect_uri"], fingerprint):
+                raise OAuthRefused("invalid_grant", "the code is not one of this sign-in")
+            session = {"did": did, "key": fingerprint, "scope": asked["scope"], "spent": [], "ended": False}
+            sessions.append(session)
+        session.update(access="access-" + secrets.token_hex(12), refresh="refresh-" + secrets.token_hex(12),
+                       ends=time.time() + ACCESS_SECONDS)
+        return {"access_token": session["access"], "refresh_token": session["refresh"], "token_type": "DPoP",
+                "expires_in": ACCESS_SECONDS, "scope": session["scope"], "sub": session["did"]}
+
+    def revoke(self, form, _fingerprint, state):
+        for session in state.get("sessions", []):
+            if form["token"] in (session["refresh"], session["access"]):
+                session["ended"] = True
+        return {}
+
+    def page(self, address):
+        """Writes the page at the address of a sign-in, and returns the file."""
+        name = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(address).query))["request_uri"]
+        asked = load(self.path("oauth.json"))["waiting"][name]
+
+        def back(**more):
+            return html.escape("%s?%s" % (asked["redirect_uri"], urllib.parse.urlencode(
+                dict(more, state=asked["state"], iss=ISSUER))))
+
+        first = asked["login_hint"]
+        links = ['<p><a id="%s" href="%s">Approve as @%s</a></p>' % (
+            "approve" if did == first else each["handle"], back(code="%s|%s" % (name, did)), each["handle"])
+            for did, each in sorted(self.accounts.items(), key=lambda pair: pair[0] != first)]
+        with open(self.path("sign-in.html"), "w") as handle:
+            handle.write('<!doctype html>\n<html lang="en"><meta charset="utf-8"><title>Sign in</title><h1>Tangled CLI '
+                         'wants to sign in to pds.example</h1>\n%s\n<p><a id="deny" href="%s">Deny</a></p></html>\n'
+                         % ("\n".join(links), back(error="access_denied", error_description="The user denied it")))
+        return self.path("sign-in.html")
+
+    # The server of the accounts: what a session asks of it
+
+    def of_session(self, verb, url, headers, params, body):
+        token = headers.get("authorization", "").partition("DPoP ")[2]
+
+        def refuse(name, message, **more):
+            return Refused(401, name, message, **dict(
+                more, **{"WWW-Authenticate": 'DPoP error="%s", error_description="%s"' % (name, message)}))
+
+        fingerprint = self.proved(verb, url, headers, token, refuse)
+        found = next((each for each in load(self.path("oauth.json"))["sessions"] if each["access"] == token), None)
+        if not found or found["ended"] or found["ends"] < time.time() or found["key"] != fingerprint:
+            raise refuse("invalid_token", "Token expired")
+        self.caller, scope = found["did"], found["scope"].split()
+        method = urllib.parse.urlsplit(url).path.rpartition("/")[2]
+        if method == "com.atproto.server.getServiceAuth":
+            granted = {urllib.parse.unquote(each) for each in scope}
+            if not granted & {"rpc:%s?aud=%s" % (params["lxm"], aud) for aud in ("*", params["aud"])}:
+                raise Refused(403, "ScopeMissingError", "Missing required scope \"rpc:%(lxm)s?aud=%(aud)s\"" % params)
+            if int(params["exp"]) > time.time() + 61:
+                raise Refused(400, "BadExpiration", "cannot request a token with an expiration more than a minute away")
+            return {"token": to_base64(json.dumps(dict(params, iss=self.caller, jti=secrets.token_hex(8))).encode())}
+        if verb == "POST" and method in ("com.atproto.repo.putRecord", "com.atproto.repo.createRecord"):
+            if "repo:" + body["collection"] not in scope or body["repo"] != self.caller:
+                raise Refused(403, "ScopeMissingError", "Missing required scope \"repo:%(collection)s\"" % body)
+            with self.changing("public.json") as records:
+                mine, name = records.setdefault(self.caller, {}), "%(collection)s/%(rkey)s" % body
+                if name in mine and method.endswith(".createRecord"):
+                    raise Refused(400, "InvalidRequest", "Record already exists")
+                mine[name] = body["record"]
+            return {"uri": "at://%(repo)s/%(collection)s/%(rkey)s" % body, "cid": cid(body["record"])}
+        raise Refused(501, "MethodNotImplemented", "the stand-in has no %s" % method)
+
+    # The services
+
+    def token_of(self, headers, audiences, method, once=False):
+        """Who sends a request with a token for one of `audiences`."""
+        try:
+            token = headers["authorization"].partition("Bearer ")[2]
+            claims = json.loads(unbase64(token))
+            good = claims["aud"] in audiences and claims["lxm"] == method and int(claims["exp"]) > time.time()
+        except (KeyError, ValueError):
+            raise Refused(401, "AuthenticationRequired", "Missing or malformed Bearer authorization header")
+        if not good:
+            raise Refused(401, "AuthenticationRequired", "the token is for %(lxm)s at %(aud)s" % claims)
+        if once:
+            with self.changing("used.json") as used:
+                if token in used:
+                    raise Refused(401, "AuthenticationRequired", "the token was used before")
+                used[token] = True
+        self.caller = claims["iss"]
+        return self.caller
+
+    def index(self, verb, method, headers, params, body):
+        if method == "blue.microcosm.identity.resolveMiniDoc":
+            did = self.did(params["identifier"])
+            if not did:
+                raise Refused(404, "RecordNotFound", "record not found")
+            return {"did": did, "handle": self.accounts[did]["handle"], "pds": ISSUER}
+        if (verb, method) == ("POST", "org.tangled.temp.viewer.createToken"):
+            who = self.token_of(headers, [INDEX_DID], method, once=True)
+            ends = time.time() + VIEWER_SECONDS
+            return {"token": to_base64(json.dumps({"viewer": who, "ends": ends}).encode()),
+                    "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%S.123Z", time.gmtime(ends))}
+        if method.startswith("com.bad-example.pocket."):
+            return self.pocket(method, self.token_of(headers, [POCKET], method, once=True), params, body)
+        viewer = json.loads(unbase64(headers["x-tangled-viewer"])) if "x-tangled-viewer" in headers else {"ends": 0}
+        self.caller = viewer["viewer"] if viewer["ends"] > time.time() else "-"
+        shown = [each for each in self.repositories() if may_see(each, self.caller) and (
+            each["visibility"] == "public" or each.get("leased"))]
+        if method == "org.tangled.repo.getRepoByName":
+            for each in shown:
+                if (each["owner"], each["name"].lower()) == (params["owner"], params["name"].lower()):
+                    return dict(manifest(each), knot=each["knot"])
+            raise Refused(404, "RecordNotFound", "record not found")
+        if method == "org.tangled.track.getTicketView":
+            did, name = params["uri"][len("at://"):].split("/", 1)
+            found = next((each["records"].get(name) for each in shown if each["did"] == did), None)
+            if not found:
+                raise Refused(404, "RecordNotFound", "record not found")
+            return {"uri": params["uri"], "cid": found["cid"], "state": found["value"]["state"], "author": {
+                "did": found["author"], "handle": self.handle(found["author"])}}
+        return self.listed(method, params, shown)
+
+    def listed(self, method, params, shown):
+        """What the index lists of a repository that it does not show is empty, and no refusal."""
+        about = params.get("subject") or params.get("ticket") or ""
+        did, _, name = about[len("at://"):].partition("/") if about.startswith("at://") else (about, "", "")
+        repository = next((each for each in shown if each["did"] == did), {"records": {}, "did": did, "labels": {}})
+        held = repository["records"]
+
+        def of(collection, chosen):
+            return [dict(each, uri="at://%s/%s" % (did, key)) for key, each in held.items()
+                    if key.startswith(collection + "/") and chosen(each["value"])]
+
+        if method in ("org.tangled.repo.listIssues", "org.tangled.repo.listPulls"):
+            wants_pulls, state = method.endswith("Pulls"), params.get("state") or params.get("status")
+            items = [{name: each[name] for name in ("uri", "cid", "value", "author")} for each in of(
+                TICKET, lambda value: ("targetBranch" in value) == wants_pulls and state in (None, value["state"]))]
+            for each in items:
+                each.update(state=each["value"]["state"], commentCount=0)
+        elif method == "org.tangled.feed.listComments":
+            items = [dict(each["value"], uri=each["uri"], cid=each["cid"], editor=each["author"],
+                          **({"embed": dict(each["value"]["embed"], commit=each["value"]["embed"]["commit"]["oid"])}
+                             if "embed" in each["value"] else {}))
+                     for each in of(COMMENT, lambda value: value["subject"]["uri"] == about)]
+        elif method == "org.tangled.temp.review.listPatches":
+            items = [{"uri": "at://%s/org.tangled.review.patch/%d" % (did, number), "cid": "bafyr%d" % number, "value": {
+                "$type": "org.tangled.review.patch", "ticket": name.rpartition("/")[2], "createdAt": each["created"],
+                "base": {"oid": each["base"]}, "head": {"oid": each["head"]},
+                "source": {"branch": each["branch"], "repo": did}}}
+                for number, each in enumerate(held.get(name, {}).get("rounds", []), 1)]
+        elif method == "org.tangled.label.listDefinitions":
+            items = [{"uri": "at://%s/%s/%s" % (did, LABEL, key), "cid": "bafyl", "value": {"name": each}}
+                     for key, each in repository["labels"].items()]
+        else:
+            raise Refused(404, "MethodNotImplemented", "the stand-in has no %s" % method)
+        if params.get("order", "desc") == "desc":
+            items.reverse()
+        first, most = int(params.get("cursor", 0)), int(params.get("limit", 50))
+        return dict({"items": items[first:first + most]}, **(
+            {"cursor": str(first + most)} if len(items) > first + most else {}))
+
+    def pocket(self, method, who, params, body):
+        with self.changing("pocket.json") as records:
+            mine, given = records.setdefault(who, {}), params or body
+            name = "%(collection)s/%(rkey)s" % given
+            if method.endswith(".putRecord"):
+                mine[name] = body["record"]
+            elif name not in mine:
+                raise Refused(404, "RecordNotFound", "record not found")
+            elif method.endswith(".deleteRecord"):
+                del mine[name]
+            else:
+                return {"uri": "at://%s/%s" % (who, name), "value": mine[name]}
+            return {}
+
+    def knot(self, host, verb, method, headers, params, body):
+        if method == "org.tangled.knot.describeKnot":
+            return {"did": "did:web:" + host, "version": "v1.20.2", "capabilities": ["tangled1.0"] + (
+                ["knot-private-repos", "knot-repo-token-mint"] if self.holds_private(host) else [])}
+        given = body or params
+        about, itself = given.get("repo"), "did:web:" + host
+        if verb == "GET" and "authorization" not in headers:
+            who = None
+        else:
+            who = self.token_of(headers, [about] + (
+                [itself] if method.startswith("org.tangled.repo.") or not about else []), method)
+        if method == "org.tangled.repo.createRepo":
+            return self.create(host, who, body)
+        if method == "org.tangled.repo.deleteRepo":
+            return self.delete(who, about)
+        if method == "org.tangled.space.listSpaces":
+            return {"spaces": [{"uri": each["did"]} for each in self.repositories()
+                               if each["visibility"] == "private" and may_see(each, who)]}
+        repository = self.repository(about, who)
+        if method == "org.tangled.space.refreshLease":
+            self.keep(dict(repository, leased=True))
+            return {"leases": [{"indexer": INDEX_DID, "expiresAt": "2026-12-31T00:00:00Z"}]}
+        if method == "org.tangled.repo.mintToken":
+            if int(given["exp"]) > time.time() + 60:
+                raise Refused(400, "InvalidRequest", "exp is more than a minute away")
+            return {"token": to_base64(json.dumps(dict(
+                aud=given["aud"], lxm=given["lxm"], exp=given["exp"], iss=about, jti=secrets.token_hex(8))).encode())}
+        if method == "org.tangled.review.submitPatch":
+            return self.submit(repository, who, body["patch"])
+        return self.records(repository, who, method, given)
+
+    def holds_private(self, host):
+        return host != OLD_KNOT and not os.path.exists(self.path("no-private-repos"))
+
+    def create(self, host, who, body):
+        handle = self.handle(who)
+        did = "did:plc:%s-%s" % (handle.split(".")[0], body["name"].lower())
+        if any(each["did"] == did for each in self.repositories()):
+            raise Refused(409, "Conflict", "%s exists already" % body["name"])
+        made = {"did": did, "owner": who, "name": body["name"], "branch": body.get("defaultBranch", "main"), "knot": host,
+                # A knot that does not know the word for it makes a public one.
+                "visibility": "private" if body.get("private") and self.holds_private(host) else "public",
+                "spindle": body.get("spindle"), "keys": "numbers", "collaborators": [], "labels": {}, "ci": "success",
+                "commits": {}, "workflows": ["suede-ci.yml"], "pipelines": [], "clock": 0, "records": {}}
+        subprocess.run(["git", "init", "--quiet", "--bare", "--template=", "--initial-branch=" + made["branch"],
+                        "--object-format=" + os.environ.get("STAND_IN_OBJECT_FORMAT", "sha1"), self.stored(made)], check=True)
+        self.keep(made)
+        return {"did": did}
+
+    def make(self, owner, name, private=False, spindle=SPINDLE, host=KNOT):
+        """A repository as `suede new` leaves it, and its DID."""
+        did = self.create(host, owner, {"name": name, "private": private, "spindle": spindle})["did"]
+        self.keep(dict(self.repository(did, owner), leased=private, declared=private))
+        return did
+
+    def delete(self, who, did):
+        try:
+            found = self.repository(did, who)
+        except Refused:
+            return {}
+        if who != found["owner"]:
+            raise Refused(403, "Forbidden", "only repository owner or a knot admin may delete it")
+        os.remove(self.path("repositories", "%s.%s.json" % (self.handle(who), found["name"])))
+        shutil.rmtree(self.stored(found))
+        return {}
+
+    def now(self, repository):
+        """Each moment on a repository is a minute after the one before."""
+        repository["clock"] += 1
+        return (STARTED + datetime.timedelta(minutes=repository["clock"])).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def records(self, repository, who, method, given):
+        collection, held = given["collection"], repository["records"]
+        what = method.rpartition(".")[2]
+        if what == "createRecord" and "rkey" not in given:
+            number = sum(name.startswith(collection + "/") for name in held) + 1
+            given = dict(given, rkey=str(number) if repository["keys"] == "numbers" else record_key(number))
+        name = "%s/%s" % (collection, given["rkey"])
+        uri = "at://%s/%s" % (repository["did"], name)
+        found = manifest(repository) if name == MANIFEST + "/self" else held.get(name)
+        if what == "getRecord":
+            if not found:
+                raise Refused(400, "RecordNotFound", "couldn't locate record: " + uri)
+            return {"uri": uri, "cid": found["cid"], "value": found["value"]}
+        if collection == COLLABORATOR and who != repository["owner"]:
+            raise Refused(403, "Forbidden", "only the owner can add collaborators")
+        if collection not in (TICKET, COMMENT) or found and found["author"] != who:
+            must_write(repository, who)
+        if what == "createRecord" and found:
+            raise Refused(409, "InvalidSwap", "%s is there already" % uri)
+        if what != "createRecord" and given.get("swapRecord") != (found or {}).get("cid"):
+            raise Refused(409, "InvalidSwap", "%s is at another version" % uri)
+        if what == "deleteRecord":
+            del held[name]
+            self.keep(repository)
+            return {}
+        if "x-tngl-editor" in given["record"]:
+            raise Refused(400, "InvalidRequest", "x-tngl-editor is the knot's to write")
+        value = dict(given["record"], **{"x-tngl-editor": who})
+        if collection == COLLABORATOR:
+            repository["collaborators"].append(given["rkey"])
+        elif collection == LABEL:
+            repository["labels"][given["rkey"]] = value["name"]
+        else:
+            held[name] = dict(found or {"author": who}, cid=cid(value), value=value)
+        self.keep(repository)
+        return {"uri": uri, "cid": cid(value), "x-tngl-change": digest([uri, value])[:40]}
+
+    # Rounds and CI
+
+    def submit(self, repository, who, patch):
+        name = "%s/%s" % (TICKET, patch["ticket"])
+        ticket, head, stored = repository["records"].get(name), patch["head"]["oid"], self.stored(repository)
+        if not ticket or "targetBranch" not in ticket["value"]:
+            raise Refused(400, "RecordNotFound", "there is no pull request %s" % patch["ticket"])
+        if ticket["author"] != who:
+            must_write(repository, who)
+        if git(stored, "cat-file", "-e", head + "^{commit}") is None:
+            raise Refused(400, "InvalidRequest", "%s is not in the source repository" % head)
+        rounds = ticket.setdefault("rounds", [])
+        rounds.append({"head": head, "base": patch["base"]["oid"], "branch": patch["sourceBranch"],
+                       "created": self.now(repository)})
+        said = repository["commits"].get(head, repository["ci"])
+        if said and repository["spindle"]:
+            self.run(repository, head, said, {
+                "$type": PULL_REQUEST, "pull": "at://%s/%s" % (repository["did"], name), "action": "opened" if len(
+                    rounds) == 1 else "synchronize", "sourceBranch": patch["sourceBranch"], "sourceSha": head,
+                "targetBranch": ticket["value"]["targetBranch"]})
+        self.keep(repository)
+        uri = "at://%s/org.tangled.review.patch/%d" % (repository["did"], len(rounds))
+        return {"uri": uri, "cid": "bafyr%d" % len(rounds), "x-tngl-change": digest(uri)[:40]}
+
+    def run(self, repository, commit, status, trigger):
+        runs = repository["pipelines"]
+        started = self.now(repository)
+        runs.append({"id": "3pipe%06d" % (len(runs) + 1), "repo": repository["did"], "commit": commit, "createdAt": started,
+                     "trigger": trigger, "status": status, "workflows": list(repository["workflows"]),
+                     "finished": self.now(repository)})
+
+    def spindle(self, host, method, headers, params, many, body):
+        about = (body or params).get("repo")
+        if method == "org.tangled.ci.declareRepo":
+            owner = self.token_of(headers, ["did:web:" + host], method)
+            repository = self.repository(about, owner)
+            left = load(self.path("ci-refuses"), 0)
+            if left:
+                save(self.path("ci-refuses"), left - 1)
+            if left or owner != repository["owner"]:
+                raise Refused(404, "RepoNotFound", "couldn't find repo: %s" % about)
+            self.keep(dict(repository, declared=True))
+            return {}
+        reader = self.token_of(headers, ["did:web:" + host], method) if "authorization" in headers else "-"
+        repository = next((each for each in self.repositories() if each["did"] == about), None)
+        if not repository or repository["visibility"] == "private" and (reader != about or not repository.get("declared")):
+            raise Refused(404, "RepoNotFound", "couldn't find repo: %s" % about)
+        if method == "org.tangled.ci.queryPipelines":
+            self.notice_push(repository)
+            found = [shown_pipeline(repository, run) for run in reversed(repository["pipelines"])
+                     if run["commit"] in many.get("commits", [run["commit"]])
+                     and run["trigger"]["$type"] in many.get("triggers", [run["trigger"]["$type"]])]
+            return {"total": len(found), "pipelines": found[:int(params.get("limit", 50))]}
+        if method == "org.tangled.ci.subscribePipelineLogs":
+            if not any(run["id"] == params["pipeline"] for run in repository["pipelines"]):
+                raise Refused(404, "PipelineNotFound", "there is no pipeline %s" % params["pipeline"])
+            return [to_base64(cbor({"op": 1, "t": "#data" if "stream" in each else "#control"}) + cbor(each))
+                    for each in frames(params["workflows"])]
+        raise Refused(404, "MethodNotImplemented", "the stand-in has no %s" % method)
+
+    def notice_push(self, repository):
+        """A push to the base starts a pipeline, which is found out when someone asks."""
+        base = repository["branch"]
+        head = git(self.stored(repository), "rev-parse", "--verify", "--quiet", "refs/heads/" + base)
+        if head and repository["spindle"] and not any(
+                run["commit"] == head and run["trigger"]["$type"] == PUSH for run in repository["pipelines"]):
+            said = repository["commits"].get(head, "success")
+            if said:
+                self.run(repository, head, said, {"$type": PUSH, "repo": repository["did"], "ref": "refs/heads/" + base,
+                                                  "oldSha": "", "newSha": head})
+                self.keep(repository)
+
+    def document(self, did):
+        account = self.accounts.get(did)
+        if account:
+            return {"id": did, "alsoKnownAs": ["at://" + account["handle"]], "service": [
+                {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": ISSUER}]}
+        found = next((each for each in self.repositories() if each["did"] == did), None)
+        if not found:
+            raise Refused(404, "NotFound", "DID not registered: " + did)
+        address = "https://" + found["knot"]
+        return {"id": did, "alsoKnownAs": [], "service": [
+            {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": address},
+            {"id": "#tangled_knot", "type": "TangledKnot", "serviceEndpoint": address}]}
+
+    def answered(self, verb, url, headers, body):
+        place = urllib.parse.urlsplit(url)
+        params, many = dict(urllib.parse.parse_qsl(place.query)), urllib.parse.parse_qs(place.query)
+        headers = {name.lower(): text for name, text in headers.items()}
+        is_form = headers.get("content-type") == "application/x-www-form-urlencoded"
+        given = dict(urllib.parse.parse_qsl(body)) if is_form else json.loads(body or "{}")
+        method = place.path.partition("/xrpc/")[2]
+        if url == CLIENT_ID:
+            return {"client_id": CLIENT_ID, "client_name": "Tangled CLI", "scope": SCOPE,
+                    "redirect_uris": ["http://127.0.0.1/oauth/callback"]}
+        if place.netloc == "plc.directory":
+            return self.document(place.path[1:])
+        if place.netloc == SERVER:
+            return self.of_session(verb, url, headers, params, given) if method \
+                else self.sign_in(verb, place.path, url, headers, given)
+        if place.netloc == INDEX and method:
+            return self.index(verb, method, headers, params, given)
+        if method.startswith("org.tangled.ci."):
+            return self.spindle(place.netloc, method, headers, params, many, given)
+        if place.netloc in KNOTS and method:
+            return self.knot(place.netloc, verb, method, headers, params, given)
+        raise Refused(404, "NotFound", "the stand-in has nothing at %s" % url)
+
+
+def cid(value):
+    return "bafy" + digest(value)[:24]
+
+
+def manifest(repository):
+    value = {"$type": MANIFEST, "createdAt": "2026-12-01T10:00:00Z",
+             "declaration": {"name": repository["name"], "owner": repository["owner"]}}
+    value.update({name: repository[name] for name in ("spindle",) if repository[name]})
+    if repository["visibility"] != "public":
+        value["visibility"] = repository["visibility"]
+    return {"uri": "at://%s/%s/self" % (repository["did"], MANIFEST), "cid": cid(value), "value": value}
+
+
+def may_see(repository, who):
+    return repository["visibility"] == "public" or who in [repository["owner"]] + repository["collaborators"]
+
+
+def must_write(repository, who):
+    if who not in [repository["owner"]] + repository["collaborators"]:
+        raise Refused(403, "Forbidden", "only the owner and collaborators can do that")
+
+
+def shown_pipeline(repository, run):
+    status = repository["commits"].get(run["commit"]) or run["status"]
+
+    def workflow(name):
+        found = {"definition": {"id": name, "name": name, "triggers": [run["trigger"]["$type"]], "source": {
+            "$type": "org.tangled.ci.defs#fileSource", "commit": run["commit"], "path": ".tangled/workflows/" + name,
+            "repo": repository["did"]}}, "id": name, "name": name, "status": status}
+        if status not in ("pending", "blocked"):
+            found["startedAt"] = run["createdAt"].replace("Z", ".821245215+00:00")
+        if status not in ("pending", "blocked", "running"):
+            found["finishedAt"] = run["finished"].replace("Z", ".476074959+00:00")
+        if status == "failed":
+            found["error"] = "The step exited with code 1."
+        return found
+
+    return dict({name: run[name] for name in ("commit", "createdAt", "id", "repo", "trigger")},
+                workflows=[workflow(name) for name in run["workflows"]])
+
+
+def frames(name):
+    """The log of a run in which the project's tests failed, in the order that the spindle sends it: what comes from the
+    machine is of kind `system`, and the debug shell is offered before the failed step ends."""
+    def step(number, title, *printed, kind="user", ends="success", meanwhile=()):
+        about = {"step": number, "workflow": name}
+        lines = [dict(about, stream="stdout", content=line + "\n") for line in printed]
+        end = dict(about, kind=kind, content=title, status="end")
+        return [dict(about, kind=kind, content=title, status="start")] + lines + list(meanwhile) + [
+            dict(end, outcome=ends) if ends else end]
+
+    copied = ["copying path '/nix/store/%032d-perl5.42.3' from 'http://127.0.0.1:10500'..." % each for each in range(40)]
+    debug_shell = step(5, "Debug shell", "Workflow failed, connect within 5m0s to debug until shell exit or workflow "
+                       "timeout:", "    ssh -tt -J debug@spindle.example -p 2223 %s" % name, kind="system", ends=None)
+    return step(-1, "microVM setup", *copied, kind="system") + step(0, "Clone repository", kind="system") + \
+        step(1, "Base branch") + step(2, "Secret scan", "no leaks found") + step(3, "Project setup", "Done in 4.1s") + \
+        step(4, "Suede checks", "test_the_list_is_empty", "FAIL: 1 test failed", ends="failed", meanwhile=debug_shell)
+
+
+def cbor(value):
+    """In the form that the spindle's messages have."""
+    def head(kind, number):
+        for bits, size in ((24, 0), (1 << 8, 1), (1 << 16, 2), (1 << 32, 4)):
+            if number < bits:
+                return bytes([kind << 5 | (number if not size else 23 + size.bit_length())]) + (
+                    number.to_bytes(size, "big") if size else b"")
+
+    if isinstance(value, int):
+        return head(0, value) if value >= 0 else head(1, -1 - value)
+    if isinstance(value, str):
+        return head(3, len(value.encode())) + value.encode()
+    return head(5, len(value)) + b"".join(cbor(key) + cbor(each) for key, each in value.items())
+
+
+def answer(folder, verb, url, headers, body):
+    """The status, the headers and the text of the answer, or None when nobody answers."""
+    if os.path.exists(os.path.join(folder, "offline")):
+        return None
+    services = Services(folder)
+    try:
+        status, more, said = 200, {}, services.answered(verb, url, headers, body)
+    except Refused as refused:
+        status, more, said = refused.status, refused.headers, refused.said
+    place = urllib.parse.urlsplit(url)
+    with open(services.path("requests"), "a") as handle:
+        handle.write("%s %s %s %s%s\n" % (services.caller, verb, place.netloc, place.path.replace("/xrpc/", ""),
+                                          "" if status == 200 else " %d" % status))
+    return status, dict(more, **{"Content-Type": "application/json"}), json.dumps(said)
+
+
+def change_sessions(folder, handle, **facts):
+    services = Services(folder)
+    with services.changing("oauth.json") as state:
+        for session in state.get("sessions", []):
+            if session["did"] == services.did(handle):
+                session.update(facts)
+
+
+def sign_in(folder, handle, logins):
+    """Puts a login into a folder of logins, in the form that a sign-in leaves there."""
+    services = Services(folder)
+    did = services.did(handle)
+    pem = subprocess.run(["openssl", "ecparam", "-name", "prime256v1", "-genkey", "-noout"], check=True,
+                         stdout=subprocess.PIPE).stdout
+    point = subprocess.run(["openssl", "ec", "-pubout", "-outform", "DER"], input=pem, check=True, stdout=subprocess.PIPE,
+                           stderr=subprocess.DEVNULL).stdout[-64:]
+    key = {"kty": "EC", "crv": "P-256", "x": to_base64(point[:32]), "y": to_base64(point[32:])}
+    tokens = {"access": "access-" + secrets.token_hex(12), "refresh": "refresh-" + secrets.token_hex(12)}
+    with services.changing("oauth.json") as state:
+        state.setdefault("sessions", []).append(dict(tokens, did=did, key=digest(key), spent=[], ended=False,
+                                                     scope=SCOPE, ends=time.time() + ACCESS_SECONDS))
+    os.makedirs(logins, 0o700, exist_ok=True)
+    save(os.path.join(logins, did + ".json"), {
+        "did": did, "handle": handle, "server": ISSUER, "signed_in": time.time(),
+        "authority": dict({name: ISSUER + path for name, path in ENDPOINTS.items()}, issuer=ISSUER),
+        "key": {"pem": pem.decode(), "public": key}, "tokens": dict(tokens, ends=int(time.time()) + ACCESS_SECONDS)})
+
+
+def main(words):
+    if words in ([], ["--help"]):
+        sys.exit(__doc__)
+    folder = os.environ.get("STAND_IN_TANGLED") or sys.exit("name the stand-in's folder in STAND_IN_TANGLED")
+    services, (does, *rest) = Services(folder), words
+    if (does, len(rest)) == ("expire", 1):
+        change_sessions(folder, rest[0], ends=0)
+    elif (does, len(rest)) == ("end", 1):
+        change_sessions(folder, rest[0], ends=0, ended=True)
+    elif (does, len(rest)) == ("page", 1):
+        print(services.page(rest[0]))
+    elif (does, len(rest)) == ("sign-in", 2):
+        sign_in(folder, *rest)
+    elif does == "create" and rest and rest[1:] in ([], ["private"]):
+        handle, name = rest[0].split("/")
+        services.make(services.did(handle), name, rest[1:] == ["private"])
+    elif (does, len(rest)) == ("let-in", 2):
+        found = services.called(rest[1])
+        services.keep(dict(found, collaborators=found["collaborators"] + [services.did(rest[0])]))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])

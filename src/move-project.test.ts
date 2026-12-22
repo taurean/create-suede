@@ -3,8 +3,6 @@ import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { git, remotes, ScratchMachine, write } from './scratch-machine.ts';
 
-const NO_PRIVATE = "Tangled's command line cannot work with private repositories yet";
-
 describe('moving a project to a repository of an organisation', { tags: ['slow'] }, () => {
 	let mac: ScratchMachine;
 	let pantry: string;
@@ -60,12 +58,13 @@ describe('moving a project to a repository of an organisation', { tags: ['slow']
 	});
 	afterAll(() => mac.remove());
 
-	it('refuses a private project before it asks, and changes nothing', () => {
+	it('refuses a public repository for a private project before it asks, and changes nothing', () => {
 		mac.onGitHub('pantry', (project) => (project.visibility = 'PRIVATE'));
 		const { code, said } = move('studio.example/larder', '--yes');
-		expect(said.trim()).toBe(
-			`pantry is private on GitHub. ${NO_PRIVATE}, so pantry stays where it is.`
+		expect(said).toContain(
+			'studio.example/larder is public on Tangled, and pantry is private on GitHub. Nothing was changed.'
 		);
+		expect(said).toContain('a new repository, which will be private, or to a private one');
 		expect(code).toBe(1);
 		expectUntouched();
 		mac.onGitHub('pantry', (project) => (project.visibility = 'PUBLIC'));
@@ -76,7 +75,23 @@ describe('moving a project to a repository of an organisation', { tags: ['slow']
 		write(join(mac.github, 'offline'), '');
 		const { code, said } = move('studio.example/larder', '--yes');
 		rmSync(join(mac.github, 'offline'));
-		expect(said).toContain('so it counts as private and stays where it is');
+		expect(said).toContain(
+			'studio.example/larder is public on Tangled, and it is not known whether pantry is public on GitHub, so it counts as private (GitHub could not be reached). Nothing was changed.'
+		);
+		expect(code).toBe(1);
+		expectUntouched();
+	});
+
+	it('refuses one that Tangled calls neither public nor private for a private project', () => {
+		mac.onGitHub('pantry', (project) => (project.visibility = 'PRIVATE'));
+		const now = { visibility: 'unlisted', declared: true, leased: true };
+		mac.onTangled('studio.example/larder', (repository) => Object.assign(repository, now));
+		const { code, said } = move('studio.example/larder', '--yes');
+		mac.onTangled('studio.example/larder', (repository) => (repository.visibility = 'public'));
+		mac.onGitHub('pantry', (project) => (project.visibility = 'PUBLIC'));
+		expect(said).toContain(
+			'studio.example/larder is unlisted on Tangled, and pantry is private on GitHub. Nothing was changed.'
+		);
 		expect(code).toBe(1);
 		expectUntouched();
 	});
@@ -90,13 +105,15 @@ describe('moving a project to a repository of an organisation', { tags: ['slow']
 		record('pr_open');
 	});
 
-	it('refuses a private repository on Tangled', () => {
-		mac.onTangled('studio.example/larder', (repository) => (repository.visibility = 'private'));
-		const { code, said } = move('studio.example/larder', '--yes');
-		mac.onTangled('studio.example/larder', (repository) => (repository.visibility = 'public'));
-		expect(said.trim()).toBe(
-			`studio.example/larder is private. ${NO_PRIVATE}, so pantry stays where it is, on GitHub.`
+	it('refuses a repository that git reaches and Tangled does not show to the login', () => {
+		mac.makeForStudio('vault', { isPrivate: true });
+		mac.signIn('bob.example');
+		const { code, said } = move('studio.example/vault', '--yes');
+		rmSync(join(mac.loginsOf('person'), 'did:plc:bob.json'));
+		expect(said).toContain(
+			'Git reaches studio.example/vault with your ssh key, but Tangled does not show it to you as @bob.example.'
 		);
+		expect(said).toContain('suede login <handle>\n  suede move pantry studio.example/vault');
 		expect(code).toBe(1);
 		expectUntouched();
 	});
@@ -104,7 +121,7 @@ describe('moving a project to a repository of an organisation', { tags: ['slow']
 	it('says how to sign in as the owner of a repository that is not there, and makes nothing', () => {
 		const { code, said } = move('studio.example/cellar', '--yes');
 		expect(said).toContain('There is no studio.example/cellar on Tangled that you can see');
-		expect(said).toContain('tangled auth login studio.example');
+		expect(said).toContain('suede login studio.example');
 		expect(code).toBe(1);
 		expect(existsSync(join(mac.tangled, 'knot', 'studio.example', 'cellar'))).toBe(false);
 		expectUntouched();
@@ -142,8 +159,7 @@ describe('moving a project to a repository of an organisation', { tags: ['slow']
 
 	it('stops when Suede is not let in, says where to let it in, and asks nobody who cannot answer', () => {
 		const { code, said } = move('studio.example/larder', '--yes');
-		expect(said).toContain('https://tangled.org/studio.example/larder/settings');
-		expect(said).toContain('Settings → Access');
+		expect(said).toContain('https://tangled.org/studio.example/larder/settings/access');
 		expect(said).toContain('suede move pantry studio.example/larder');
 		expect(code).toBe(1);
 		expectUntouched();
@@ -167,6 +183,7 @@ describe('moving a project to a repository of an organisation', { tags: ['slow']
 		);
 		expect(plan).toMatch(/main, 2 commits and one on top with Suede's setup files, and 1 tag/);
 		expect(plan).toContain('.tangled/workflows/suede-ci.yml');
+		expect(plan).not.toContain('private');
 		expect(plan).toMatch(/2 open pull requests\n +#22 .*pull\/22\n +#21 .*pull\/21/);
 		expect(plan).toMatch(
 			/19 open issues\n +#19 Wish 19 +https:\/\/github\.com\/someone\/pantry\/issues\/19/
@@ -258,5 +275,6 @@ describe('moving a project to a repository of an organisation', { tags: ['slow']
 		expect(said).toContain('✗ CI failed on main in the step "Suede checks": https://tangled.org/');
 		expect(said).toContain('suede move pantry --back');
 		expect(said).toContain('suede delegate pantry');
+		expect(existsSync(mac.tangledCalls)).toBe(false);
 	});
 });

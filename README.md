@@ -69,14 +69,15 @@ fatal: could not read Username for 'https://github.com': terminal prompts disabl
 | `suede clone [url]`              | Downloads a project to `~/Developer/<name>`, from Tangled or GitHub                |
 | `suede add [folder]`             | Puts a project you already have on your list                                       |
 | `suede move [project] [target]`  | Moves a project from GitHub to Tangled. `--back` returns it                        |
+| `suede login <handle>`           | Signs you in to Tangled, in your browser                                           |
 | `suede config [setting] [value]` | Changes the terminal, the backup, signed commits, or how a project's versions work |
 | `suede remove [project]`         | Takes a project off your list. Its files stay                                      |
 
 `suede new` asks for the name, a one-line purpose, how versions work and where its repository goes: Tangled first, then GitHub, private or public, or nowhere yet. `--host tangled` or `--host github` settles the first half. Then it copies the template's latest tag to `~/Developer/<name>`, installs, commits, adds the git hooks, and puts the project on your list. `pnpm create suede` does the same; without Suede set up on the Mac it leaves out the last two.
 
-A private project is never made public. Tangled's command line cannot work with private repositories yet, so `new` makes none there: choose GitHub for a private project. Tangled is on offer once you are signed in to it.
+A private project is never made public: when Tangled cannot keep a repository private, `new` stops before it makes one. When a private repository is made and its CI does not start to run for it, the project is kept, and `new` says how to finish. Tangled is on offer once you are signed in to it, with `suede login <handle>`.
 
-`suede clone` takes any address, `<owner>/<name>` on GitHub, or `<handle>/<name>` on Tangled, such as `ada.example/pantry`. Without one it lists your repositories on GitHub. A project cloned from the address of its page on Tangled, over https, needs `tangled auth setup-git` before you can push; `<handle>/<name>` goes over ssh and does not. Where Suede may not work on the project yet, `clone` says why and what to do.
+`suede clone` takes any address, `<owner>/<name>` on GitHub, or `<handle>/<name>` on Tangled, such as `ada.example/pantry`. Without one it lists your repositories on GitHub. Take `<handle>/<name>` for a project on Tangled that is private or that you push to: it goes over ssh with your key. The address of its page goes over https, which can only read what is public. Where Suede may not work on the project yet, `clone` says why and what to do.
 
 `suede add` offers Suede's own files (`suede.json`, the CI workflows, the git hooks and the pull request template) for a project you can push to, on a new branch. Hooks, workflows and templates you have already are kept and named. You set a project up, with `new`, `add` or `move`: a Claude session cannot write to a project's folder before that.
 
@@ -88,11 +89,11 @@ suede move pantry studio.example/larder   # an organisation's repository, under 
 suede move pantry --back                  # GitHub again
 ```
 
-The target is an empty repository, one that has an earlier state of your `main`, or a new one. A new one goes under any account you are signed in to with `tangled auth login`; an organisation is an account there like yours. A private project, or a private repository on Tangled, is refused.
+The target is an empty repository, one that has an earlier state of your `main`, or a new one. A new one goes under any account you are signed in to with `suede login`; an organisation is an account there like yours. A project that is private on GitHub, or of which that is not known, goes to a private repository only: a new one is made private, and a public one is refused.
 
-1. `move` shows the target, what it pushes, and the pull requests and issues that stay on GitHub, and asks once. `--yes` answers that. Your `main` must be checked out and up to date with GitHub, with no Claude at work in the project.
+1. `move` shows the target and who can see it, what it pushes, and the pull requests and issues that stay on GitHub, and asks once. `--yes` answers that. Your `main` must be checked out and up to date with GitHub, with no Claude at work in the project.
 2. It pushes `main`, with Suede's setup files as one commit on top, and every tag. That is your own push, with your key. It never forces one, and pushes nothing to GitHub.
-3. It checks that Suede's account can read and push there. In your own repository it has made Suede a collaborator; for an organisation's it names the page where you do that.
+3. It checks that Suede's account can read and push there. In your own repository it has made Suede a collaborator; for an organisation's it names the page where you do that. When it made a new repository for an organisation and your ssh key is on your own account, it lets that account in as well, so that you can push. `new` does the same.
 4. Only then does `origin` become Tangled. GitHub stays as the remote `github`. Uncommitted files of yours are as they were.
 5. It waits up to 5 minutes for CI on `main`. When that fails, it names the step.
 
@@ -104,7 +105,15 @@ If it stops anywhere, the project is still on GitHub and works as before. Run th
 
 A project is on [Tangled](https://tangled.org) or on GitHub, and every command works on both. Its `origin` says which. `"host": "tangled"` or `"host": "github"` in its `suede.json` goes before that: set it for a knot of your own. `suede init` writes `"tangled"` for a project that has no `origin` yet. An address that is neither, with no `host`, counts as GitHub.
 
-You act as yourself on both, with your own login: `gh auth login`, and `tangled auth login <handle>` with [`tangled`](https://cli.tangled.org) installed. Suede changes neither login, nor your git settings or your ssh keys. In a project's `.git/config`, only `suede move` changes anything: the remotes, and what the base branch tracks.
+You act as yourself on both, with your own login: `gh auth login`, and `suede login <handle>` for Tangled. Suede changes neither your git settings nor your ssh keys. In a project's `.git/config`, only `suede move` changes anything: the remotes, and what the base branch tracks.
+
+**Signing in to Tangled.** `suede login ada.example` opens your browser, where you approve the sign-in on your account's own server. The page calls Suede "Tangled CLI", which is the name that Tangled gives every program of this kind. Suede never sees a password. Deny it, close the page for 5 minutes, press Ctrl-C or approve it as another account, and the login you had stays as it was.
+
+- **You may sign in to several accounts**, such as an organisation's. In a repository that one of them owns, that one acts; everywhere else, the one you signed in to last.
+- **A login ends 14 days after you signed in**, however much you use it. `suede doctor` says when. No command opens a browser by itself: without a login it stops, and names the command to run.
+- **The logins are in `~/.suede/tangled-logins`**, for this Mac's user alone. Claude cannot read them, and cannot run `suede login`.
+
+**Private repositories** on Tangled work as public ones do, for whoever the owner let in. For anyone else Tangled does not say whether there is one, so `suede` says that it is private or does not exist, and on which page its owner lets you or Suede in.
 
 What differs on Tangled:
 
@@ -191,9 +200,11 @@ Claude can work on a Tangled project once Suede has an account there. Make one, 
 suede setup --tangled <handle> --key <path of its private key>
 ```
 
-It checks the key with Tangled, asks once for an app password of that account, which it neither shows nor keeps, and signs Suede in. The login is in `~/.suede/tangled`, apart from yours. Run it again to sign in anew or to change the key; a wrong password or Ctrl-C leaves the login that was there. `suede doctor` says when the login has ended.
+It checks the key with Tangled and opens your browser, where you approve the sign-in as that account. The login is apart from yours. Like yours it ends 14 days after the sign-in: run `suede setup --tangled <handle>` again then. `suede doctor` says when that will be, and `suede night start` refuses when it is before the night ends and a project that wants nights is on Tangled. A sign-in that does not come about leaves the login that was there.
 
-Suede's account owns nothing. It is a collaborator on your repositories: `suede new` and `suede move` add it. For a repository you have already, run `tangled repo collaborator add <handle> --repo <you>/<name>`; for an organisation's, add it on the repository's page under Settings → Access. Suede asks the repository's git server whether it may push, which changes nothing there. Where it may not, no task starts, and `suede` prints which of the two to do. Claude's workers there reach tangled.org, the project's git server and its CI without `allowed_hosts`. `suede init` and `suede add` check that Suede can push there and read `origin`; if it cannot, they say why and what to do, and finish all the same.
+If you signed Suede in with an earlier version, which used the `tangled` program and an app password, run `suede setup --tangled <handle>` once. Nothing uses the old login or the program any more.
+
+Suede's account owns nothing. It is a collaborator on your repositories: `suede new` and `suede move` add it. For a repository you have already, add it on the repository's page under Settings → Access. Suede asks the repository's git server whether it may push, which changes nothing there. Where it may not, no task starts, and `suede` prints the address of that page. Claude's workers there reach tangled.org, the project's git server and its CI without `allowed_hosts`. `suede init` and `suede add` check that Suede can push there and read `origin`; if it cannot, they say why and what to do, and finish all the same.
 
 Suede signs in to Tangled's git as `git` with its own key, whatever user your `origin` names, so an address copied from the repository's page works. Your own commands use `origin` as you wrote it. With someone else's handle in front, Tangled refuses your key, and `suede` prints the `git remote set-url` command that puts `git` there.
 
@@ -256,7 +267,7 @@ suede --root /tmp/try-suede setup --no-backup
 suede --root /tmp/try-suede doctor
 ```
 
-The locked copy then goes to `/tmp/try-suede/usr/local/suede`, the managed settings to `/tmp/try-suede/Library`, and `/tmp/try-suede/home` is the home folder. It needs no password. The folder must be new, empty, or one that `--root` made before. It has no sign-in to GitHub or Tangled, not even one from `GH_TOKEN` or `TANGLED_STATE_DIR`.
+The locked copy then goes to `/tmp/try-suede/usr/local/suede`, the managed settings to `/tmp/try-suede/Library`, and `/tmp/try-suede/home` is the home folder. It needs no password. The folder must be new, empty, or one that `--root` made before. It has no sign-in to GitHub or Tangled, not even one from `GH_TOKEN`.
 
 ## Development
 

@@ -46,8 +46,7 @@ class ScratchRootTest(unittest.TestCase):
         self.assertIn("an empty name", refusal(lib.enter_root, ["--root", "", "update"]))
 
     def test_a_sign_in_does_not_reach_a_scratch_disk(self):
-        tokens = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
-                  "TANGLED_STATE_DIR", "TANGLED_USER", "TANGLED_PASSWORD")
+        tokens = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
         program = "import os, sys; from suede import lib; lib.enter_root(sys.argv[1:]); print(sorted(os.environ))"
         for root, kept in (["--root", self.disk], []), ([], list(tokens)):
             said = subprocess.run([sys.executable, "-c", program] + root, stdout=subprocess.PIPE, universal_newlines=True,

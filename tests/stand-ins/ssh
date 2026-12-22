@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """A stand-in for `ssh`, so that Suede's key can be tried without Tangled.
 
-It answers out of the folder in STAND_IN_TANGLED: see `tests/stand-ins/tangled --help`. Put the public half of a key, as
+It answers out of the folder in STAND_IN_TANGLED: see `tests/stand-ins/tangled-services --help`. Put the public half of a key, as
 `ssh-keygen -y -f <key>` prints it, into the `keys` of its account in accounts.json. What it prints has the form that
 Tangled's knots print. It knows two calls, each with `-i <private key>`:
 
@@ -9,7 +9,7 @@ Tangled's knots print. It knows two calls, each with `-i <private key>`:
   ssh ... <user>@<host> "git-upload-pack '<path>'"     git's own, and the same with git-receive-pack
 
 As Tangled does, it takes any account's key for the user `git`, and for a handle only the keys of that account. For git
-to come here at all, leave out the `insteadOf` that `tangled --help` names. The folder's file `signed-in` gets a line for
+to come here at all, leave out the `insteadOf` that `tangled-services --help` names. The folder's file `signed-in` gets a line for
 each call of git: the user, the host and the key's path.
 """
 import glob

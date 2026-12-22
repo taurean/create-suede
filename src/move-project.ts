@@ -18,8 +18,9 @@ import {
 	tagsOf,
 	type Target
 } from './move-target.ts';
+import { sayLetIn, sayNoCi } from './new-repository.ts';
 import { pickProject, readOverview, type Overview, type Project } from './projects.ts';
-import { openOn, pageOf, type Open, type OpenThere } from './remote.ts';
+import { openOn, pageOf, type Open } from './remote.ts';
 import { paint, plural, sayDone, tildify, whileWorking } from './style.ts';
 import * as tangled from './tangled-remote.ts';
 
@@ -86,17 +87,22 @@ async function requireUpToDate({ name, checkout, base }: Project): Promise<void>
 	);
 }
 
-/** The project's page on GitHub. A project that is not known to be public stays where it is. */
-async function requirePublic({ name, checkout }: Project): Promise<string> {
-	const { url, isPublic } = await pageOf(checkout).catch((error: Error) => {
-		throw new Error(
-			`It is not known whether ${name} is public, so it counts as private and stays where it is. ${error.message}`,
-			{ cause: error }
-		);
-	});
-	if (isPublic) return url;
-	throw new Error(
-		`${name} is private on GitHub. ${tangled.NO_PRIVATE}, so ${name} stays where it is.`
+interface OnGitHub {
+	/** Its page, or undefined when GitHub does not say. */
+	page?: string;
+	/** Why the project counts as private; undefined for a public one. */
+	whyPrivate?: string;
+}
+
+async function askGitHub({ name, checkout }: Project): Promise<OnGitHub> {
+	return pageOf(checkout).then(
+		({ url, isPublic }) => ({
+			page: url,
+			whyPrivate: isPublic ? undefined : `${name} is private on GitHub`
+		}),
+		({ message }: Error) => ({
+			whyPrivate: `it is not known whether ${name} is public on GitHub, so it counts as private (${message})`
+		})
 	);
 }
 
@@ -127,7 +133,9 @@ function listOpen(kind: string, open: Open[], page: string): string[] {
 	];
 }
 
-function describeOpen({ pullRequests, issues }: OpenThere, page: string): string[] {
+async function describeOpen({ project, page }: Plan): Promise<string[]> {
+	if (page === undefined) return ['What is open there is not known, and is not copied.'];
+	const { pullRequests, issues } = await openOn(project.checkout);
 	if (pullRequests.length + issues.length === 0) return ['No issue or pull request is open there.'];
 	return [
 		'These stay on GitHub, and are not copied:',
@@ -138,12 +146,10 @@ function describeOpen({ pullRequests, issues }: OpenThere, page: string): string
 	];
 }
 
-interface Plan {
+interface Plan extends OnGitHub {
 	project: Project;
 	target: Target;
 	suede: Suede;
-	/** The page on GitHub. */
-	page: string;
 	/** What becomes the base branch on Tangled: the project's own last commit, or one of Suede's on top. */
 	commit: string;
 	/** The tags that Tangled does not have yet. */
@@ -172,25 +178,30 @@ async function describePush({ project, target, commit, tags }: Plan): Promise<st
 	];
 }
 
-async function describe(plan: Plan, open: OpenThere): Promise<string> {
-	const { project, target, suede, page, invites } = plan;
+async function describe(plan: Plan): Promise<string> {
+	const { project, target, suede, page, whyPrivate, invites } = plan;
 	const state = target.isNew
-		? 'public, and new'
+		? 'and new'
 		: target.refs.size === 0
-			? 'public, there already and empty'
-			: 'public, there already';
+			? 'there already and empty'
+			: 'there already';
 	return [
 		'',
 		paint('bold', `Move ${project.name} from GitHub to Tangled`),
-		`  From      ${page}`,
-		`  To        ${target.url}  ${state}`,
+		`  From      ${page ?? `GitHub, but ${whyPrivate}`}`,
+		`  To        ${target.url}  ${target.visibility}, ${state}`,
 		...(await describePush(plan)),
 		`  Suede     ${suede.handle} ${invites ? 'becomes a collaborator' : 'may push there already'}`,
+		...(target.isNew && target.otherLogins.length > 0
+			? [
+					`  You       ${target.otherLogins.join(' and ')} may become a collaborator too, if your ssh key is not ${target.owner?.handle}'s`
+				]
+			: []),
 		...(target.hasSpindle
 			? []
 			: [`  CI        none, because there is no spindle. ${chooseSpindle(target.path)}`]),
 		'',
-		...describeOpen(open, page),
+		...(await describeOpen(plan)),
 		'',
 		`The repository on GitHub stays as it is. To go back: suede move ${project.name} --back`,
 		''
@@ -225,8 +236,8 @@ async function makePlan(
 	requireNoWorker(project);
 	await requireOnBase(project);
 	await whileWorking('Asking GitHub what is new', () => requireUpToDate(project));
-	const page = await whileWorking('Asking GitHub about the project', () => requirePublic(project));
-	const target = await findTarget(context, project, wanted);
+	const known = await whileWorking('Asking GitHub about the project', () => askGitHub(project));
+	const target = await findTarget(context, project, wanted, known.whyPrivate);
 	return whileWorking(`Asking Tangled about ${target.path}`, async () => {
 		const there = target.refs.get(`refs/heads/${base}`);
 		const isStarted = there !== undefined && (await isSetup(checkout, there));
@@ -241,26 +252,43 @@ async function makePlan(
 			);
 		}
 		const invites = target.isNew || trouble !== undefined;
-		const plan = { project, target, suede, page, commit, tags, invites };
+		const plan = { ...known, project, target, suede, commit, tags, invites };
 		await requireMayPush(plan);
 		return plan;
 	});
 }
 
+interface Pushed {
+	commit: string;
+	/** False for a new repository that CI does not know yet, which was said when it was made. */
+	hasCi: boolean;
+}
+
 /** Pushes everything, and sees that Suede can work there. `origin` is still GitHub after it. */
-async function push(context: Context, plan: Plan): Promise<void> {
+async function push(context: Context, plan: Plan): Promise<Pushed> {
 	const { project, target, suede, commit, tags } = plan;
 	const { checkout, base } = project;
-	const { path, address, owner } = target;
+	const { path, address, owner, visibility } = target;
+	let hasCi = true;
 	if (target.isNew && owner) {
 		const made = await whileWorking('Making the repository', () =>
-			tangled.createRepository(owner, path.split('/')[1] as string)
+			tangled.createRepository(
+				context,
+				owner,
+				path.split('/')[1] as string,
+				visibility === 'private' ? 'private' : 'public'
+			)
 		);
 		sayDone(`Made ${made.url}`);
+		sayLetIn(made);
+		if (made.ciTrouble !== null) {
+			sayNoCi(project.name, made.ciTrouble);
+			hasCi = false;
+		}
 		await requireSameHashes(project, path, made.objectFormat);
 	}
 	if (plan.invites && owner) {
-		await whileWorking('Adding Suede', () => tangled.invite(path, suede.did, owner));
+		await whileWorking('Adding Suede', () => tangled.invite(context, path, suede.did));
 		sayDone(`Added ${suede.handle} as a collaborator`);
 	}
 	if (!(await remotesOf(checkout)).has(TANGLED)) {
@@ -284,6 +312,7 @@ async function push(context: Context, plan: Plan): Promise<void> {
 	);
 	if (trouble !== undefined) throw new Error(trouble);
 	sayDone('Suede can read and push there');
+	return { commit, hasCi };
 }
 
 async function renameRemote(checkout: string, from: string, to: string): Promise<void> {
@@ -306,18 +335,23 @@ async function makeTangledOrigin(project: Project): Promise<void> {
 }
 
 /** The run of the project's CI for the commit, once it has ended; or how far it got in the time there is. */
-async function waitForCi(path: string, commit: string): Promise<tangled.Pipeline | undefined> {
+async function waitForCi(
+	context: Context,
+	path: string,
+	commit: string
+): Promise<tangled.Pipeline | null> {
 	const started = Date.now();
 	const passed = () => (Date.now() - started) / 1000;
-	let found = await tangled.pipelineOf(path, commit);
+	let found = await tangled.pipelineOf(context, path, commit);
 	while (passed() < (found ? LIMITS.end : LIMITS.start) && (!found || found.state === 'running')) {
 		await sleep(LIMITS.between * 1000);
-		found = await tangled.pipelineOf(path, commit);
+		found = await tangled.pipelineOf(context, path, commit);
 	}
 	return found;
 }
 
 export async function reportCi(
+	context: Context,
 	{ name, base }: Pick<Project, 'name' | 'base'>,
 	{ path, hasSpindle }: Pick<tangled.Repository, 'path' | 'hasSpindle'>,
 	commit: string
@@ -327,16 +361,21 @@ export async function reportCi(
 		return;
 	}
 	const found = await whileWorking(`Waiting for CI on ${base}, for at most 5 minutes`, () =>
-		waitForCi(path, commit)
+		waitForCi(context, path, commit)
 	);
 	if (!found) {
 		console.log(`No CI has started for ${base}. See ${tangled.pageOf(path)}/pipelines`);
+	} else if (found.state === 'unknown') {
+		sayNoCi(
+			name,
+			`it does not know ${path}. To have CI run, choose the spindle again at ${found.link}`
+		);
 	} else if (found.state === 'running') {
 		console.log(`CI on ${base} is still running. Its result will be at ${found.link}`);
 	} else if (found.state === 'passed') {
 		sayDone(`CI passed on ${base}: ${found.link}`);
 	} else {
-		const where = found.failedStep === undefined ? '' : ` in the step "${found.failedStep}"`;
+		const where = found.failed_step === null ? '' : ` in the step "${found.failed_step}"`;
 		console.log(
 			`${paint('red', '✗')} CI failed on ${base}${where}: ${found.link}\nHave Claude fix it:  suede delegate ${name} "Fix CI on Tangled"\nOr go back:          suede move ${name} --back`
 		);
@@ -344,23 +383,27 @@ export async function reportCi(
 }
 
 /**
- * What is left once `origin` is Tangled. A second run does it again, and finds it done. `planned` is the commit that
- * this run pushed, or undefined when an earlier one did.
+ * What is left once `origin` is Tangled. A second run does it again, and finds it done. `pushed` is what this run
+ * pushed, or undefined when an earlier one did.
  */
-async function finish(context: Context, project: Project, planned?: string): Promise<void> {
+async function finish(context: Context, project: Project, pushed?: Pushed): Promise<void> {
 	const { checkout, base } = project;
 	const commit = await git(checkout, 'rev-parse', `refs/remotes/origin/${base}`);
 	if (await isSetup(checkout, commit)) {
 		await requireOnBase(project);
-		if (commit !== planned) await requireNoEditSince(checkout, commit);
+		if (commit !== pushed?.commit) await requireNoEditSince(checkout, commit);
 		await land(checkout, commit);
 	}
 	await askLocked(context, ['moved', '--', checkout]);
 	const address = (await remotesOf(checkout)).get('origin') as string;
-	const found = await tangled.lookUp(tangled.repositoryIn(address) as string);
-	if (!found) throw new Error(`${address} was not found. ${tangled.NO_PRIVATE}.`);
+	const found = await tangled.lookUp(context, tangled.repositoryIn(address) as string);
+	if (!found) {
+		throw new Error(
+			`Tangled does not show you ${address}. If it is private, sign in as an account that may see it, then run this again:\n  suede login <handle>`
+		);
+	}
 	console.log(`${project.name} is on Tangled: ${found.url}`);
-	await reportCi(project, found, commit);
+	if (pushed?.hasCi !== false) await reportCi(context, project, found, commit);
 }
 
 async function move(context: Context, project: Project, suede: Suede, { wanted, yes }: Asked) {
@@ -370,7 +413,7 @@ async function move(context: Context, project: Project, suede: Suede, { wanted, 
 	if (!remotes.has('origin') && !(remotes.has(GITHUB) && isOnTangled(started))) {
 		throw new Error(`${name} has no \`origin\`, so there is nothing to move.`);
 	}
-	let planned: string | undefined;
+	let pushed: Pushed | undefined;
 	if (remotes.has('origin')) {
 		if (remotes.has(GITHUB)) {
 			throw new Error(
@@ -383,7 +426,7 @@ async function move(context: Context, project: Project, suede: Suede, { wanted, 
 				`${name} has a remote called ${TANGLED} already, for ${started}. Nothing was changed. To move it to ${plan.target.path}, first:\n  git -C ${tildify(checkout)} remote remove ${TANGLED}`
 			);
 		}
-		console.log(await describe(plan, await openOn(checkout)));
+		console.log(await describe(plan));
 		if (!yes) {
 			const agreed = await askYesOrNo(context, {
 				message: `Move ${name} to ${plan.target.path}?`,
@@ -391,8 +434,7 @@ async function move(context: Context, project: Project, suede: Suede, { wanted, 
 			});
 			if (!agreed) throw new Cancelled();
 		}
-		planned = plan.commit;
-		await push(context, plan).catch((error: Error) => {
+		pushed = await push(context, plan).catch((error: Error) => {
 			throw new Error(
 				`${error.message}\n\n${name} is still on GitHub, and works as before. To finish the move:\n  suede move ${name} ${plan.target.path}`,
 				{ cause: error }
@@ -400,7 +442,7 @@ async function move(context: Context, project: Project, suede: Suede, { wanted, 
 		});
 	}
 	await makeTangledOrigin(project);
-	await finish(context, project, planned);
+	await finish(context, project, pushed);
 }
 
 /** Makes GitHub `origin` again. Pushes and deletes nothing. */

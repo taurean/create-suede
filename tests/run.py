@@ -27,6 +27,11 @@ SLOWEST_SHOWN = 10
 TIMED_AGAIN_AT_MOST = 60
 # The hooks show 40 lines, and another file's failure must fit beside a crash.
 CRASH_LINES_SHOWN = 15
+# Suede does not use the program `tangled`. This one is first on PATH, notes how it was called, and fails.
+NO_TANGLED = """#!/bin/sh
+echo "tangled $*" >>"$0.calls"
+exit 1
+"""
 
 
 class TimedResult(unittest.TestResult):
@@ -109,22 +114,35 @@ def run_one_file(name, outcome_path, parent, *only):
 def outcome_of(name, only, folder, parent):
     """Runs the test file `name`, or its tests named in `only`, in a process of its own, whose temporary folder is
     inside `folder`."""
-    temporary = os.path.join(folder, name)
+    temporary, programs = os.path.join(folder, name), os.path.join(folder, name + ".programs")
     os.mkdir(temporary)
+    os.mkdir(programs)
+    trap = os.path.join(programs, "tangled")
+    with open(trap, "w") as handle:
+        handle.write(NO_TANGLED)
+    os.chmod(trap, 0o755)
     outcome_path = temporary + ".json"
     command = [sys.executable, os.path.abspath(__file__), "--one-file", name, outcome_path, str(parent)] + only
-    proc = subprocess.run(command, cwd=ROOT, env=dict(os.environ, TMPDIR=temporary), pass_fds=[parent],
+    env = dict(os.environ, TMPDIR=temporary, PATH=programs + os.pathsep + os.environ["PATH"])
+    proc = subprocess.run(command, cwd=ROOT, env=env, pass_fds=[parent],
                           start_new_session=True, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE,
                           stderr=subprocess.STDOUT, universal_newlines=True, errors="replace")
     print(proc.stdout, end="", flush=True)
+    path = "tests/" + name
     if proc.returncode == 0 and os.path.exists(outcome_path):
         with open(outcome_path) as handle:
-            return json.load(handle)
-    path = "tests/" + name
-    ending = "\n".join(proc.stdout.splitlines()[-CRASH_LINES_SHOWN:])
-    return {"failed": [path], "problems": [
-        (path, "its process ended with exit code %d before it gave a result; its output ended with:\n%s\n"
-         % (proc.returncode, ending))]}
+            found = json.load(handle)
+    else:
+        ending = "\n".join(proc.stdout.splitlines()[-CRASH_LINES_SHOWN:])
+        found = {"failed": [path], "problems": [
+            (path, "its process ended with exit code %d before it gave a result; its output ended with:\n%s\n"
+             % (proc.returncode, ending))]}
+    if os.path.exists(trap + ".calls"):
+        with open(trap + ".calls") as handle:
+            found["failed"].append(path)
+            found["problems"].append(
+                (path, "it started the program `tangled`, which Suede does not use:\n" + handle.read()))
+    return found
 
 
 def run_files(files, at_once):

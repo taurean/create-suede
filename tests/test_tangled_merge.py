@@ -10,7 +10,7 @@ from tests.tangled import ADA, SUEDE, WithTangled, commit, git
 class MergeTest(WithTangled):
     def setUp(self):
         super().setUp()
-        self.ask_as(ADA, "issue", "create", "--title", "No list", "--body", "-", text="There is none.")
+        self.everyone.files_issue(ADA, "No list", "There is none.")
         self.head = self.push()
         self.pr = host.open_pull_request(self.worktree, "Add the list", "Adds it.\n\nCloses #1", "worktree-list", "main",
                                          False)
@@ -48,7 +48,7 @@ class MergeTest(WithTangled):
     def test_a_round_that_arrives_before_the_push_stops_it(self):
         commit(self.worktree, "sneaked.txt")
         later = self.push()
-        self.ask_as(ADA, "pull", "resubmit", "2", "--head", later)
+        self.everyone.submits(ADA, "2", later)
         self.assertIn("a new round arrived", self.refused())
 
     def test_a_label_that_arrives_before_the_push_stops_it(self):

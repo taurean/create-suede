@@ -63,6 +63,20 @@ function environment({ moveFile }: Context): NodeJS.ProcessEnv {
 	return moveFile === undefined ? process.env : { ...process.env, SUEDE_MOVE_TO: moveFile };
 }
 
+/**
+ * Runs what starts a program that signs someone in. Ctrl-C reaches both programs, and this one has
+ * to wait for the other to say what became of the login.
+ */
+export function waitingOutCtrlC<T>(run: () => T): T {
+	const wait = () => {};
+	process.on('SIGINT', wait);
+	try {
+		return run();
+	} finally {
+		process.off('SIGINT', wait);
+	}
+}
+
 /** Runs a command of the locked copy on this terminal, and returns its exit code. */
 export function runLocked(context: Context, args: string[]): number {
 	const program = lockedCopy(context);

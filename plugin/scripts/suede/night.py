@@ -384,8 +384,9 @@ def span(tonight: dict, now: int) -> str:
 
 
 def report(tonight: dict, merged: List[Merged], waiting: List[Waiting], events: List[dict], kept: bool,
-           now: int) -> Tuple[List[str], List[str]]:
-    """The short summary, and the full report in Markdown. `kept` says whether the night still has its keeper."""
+           now: int, signed_out: Optional[str] = None) -> Tuple[List[str], List[str]]:
+    """The short summary, and the full report in Markdown. `kept` says whether the night still has its keeper, and
+    `signed_out` why Suede could do nothing more on a host."""
     skipped, denied = skips(events, tonight), denied_prompts(events, tonight)
     title = "Night of %s, %s" % (tonight["id"][:10], span(tonight, now))
     short, full = [title], ["# " + title]
@@ -398,6 +399,8 @@ def report(tonight: dict, merged: List[Merged], waiting: List[Waiting], events: 
             full.append("- " + line)
             full.extend("  - " + detail for detail in details)
 
+    if signed_out:
+        section("Needs you", [(signed_out, [])])
     section("Merged", [("%s (%s)" % (named(entry.pick, entry.pr), entry.tier),
                         ["`%s`" % entry.revert] + entry.pick.scorecard) for entry in merged])
     section("Waiting for you", [("%s: %s" % (named(entry.pick, entry.pr), entry.why), entry.pick.scorecard)

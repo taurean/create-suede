@@ -6,7 +6,7 @@ import time
 import unittest
 from unittest import mock
 
-from suede import audit, cli, gate, ledger, lib, night, tangled, verify
+from suede import audit, cli, gate, identity, ledger, lib, night, tangled, tangled_session, verify
 from tests.tangled import ADA, BOB, SUEDE, WithTangled, commit, git, layout_with_a_pull_request
 from tests.test_checks_and_gate import GOOD_BODY
 from tests.test_night import OPTED_IN, SCORECARD
@@ -31,8 +31,9 @@ class CommandTest(WithTangled):
 
     def owned(self):
         """The checksums of what belongs to the person: git's settings, theirs and the project's, and their login."""
+        folder = os.path.join(lib.STATE_DIR, identity.SESSIONS, tangled_session.PERSON)
         paths = [os.environ.get("GIT_CONFIG_GLOBAL") or os.path.expanduser("~/.gitconfig"),
-                 os.path.join(self.repo, ".git", "config"), os.path.join(self.folder, "login", "accounts.json")]
+                 os.path.join(self.repo, ".git", "config"), os.path.join(folder, ADA + ".json")]
         return [hashlib.sha256((lib.read_if_there(path) or "").encode()).hexdigest() for path in paths]
 
     def dispatched(self, tier="R1", **facts):
@@ -55,7 +56,7 @@ class CommandTest(WithTangled):
     def verdict(self, result="pass", kind="review", sha=None):
         """A verdict as `suede verdict` leaves it: a comment on the pull request, and an attested event."""
         sha, marker = sha or self.ticket()["rounds"][-1]["head"], gate.REVIEW_MARKER if kind == "review" else gate.TEST_MARKER
-        self.ask_as(SUEDE, "comment", "create", "1", "--body", "-", "--revision", sha, text=marker % (result, sha))
+        self.everyone.comments(SUEDE, "1", marker % (result, sha))
         lib.log_event(kind + "_verdict", result=result, url=URL + "/pulls/1", project="pantry", task="list", sha=sha,
                       attestation="a", session="s", findings=0, notes=0)
 
@@ -86,7 +87,7 @@ class PrTest(CommandTest):
         self.assertFalse(lib.read_state("tasks")["pantry-list-1"].get("draft"))
 
     def test_an_issue_of_the_task_is_closed_by_its_merge(self):
-        self.ask_as(ADA, "issue", "create", "--title", "No list", "--body", "-", text="None.")
+        self.everyone.files_issue(ADA, "No list", "None.")
         self.dispatched(issue="at://did:plc:ada-pantry/org.tangled.track.ticket/1")
         self.pr()
         self.assertIn("Closes #1", self.ticket("2")["body"])
@@ -103,18 +104,14 @@ class PrTest(CommandTest):
         self.assertIn("CI: no pull request pipeline ran for %s" % head[:8], self.suede("results", "--pr", "1"))
 
     def test_a_login_that_is_missing_or_ended_is_never_no_pr(self):
-        for status, says in ((None, "Suede is not signed in"), ("expired", "Suede's login has ended")):
-            path = os.path.join(self.base, "state", "tangled", "accounts.json")
-            with open(path) as handle:
-                kept = handle.read()
-            self.suedes_login(status)
+        for goes, says in ((self.ends_login, "the login of @suede.example on Tangled has ended"),
+                           (self.loses_login, "Suede is not signed in to Tangled")):
+            goes()
             for argv in (["pr", "--title", "Add", "--body-file", self.written("body.md", GOOD_BODY)], ["issues"]):
                 said = self.refused(*argv)
                 self.assertIn(says, said)
                 self.assertIn("suede setup --tangled", said)
                 self.assertNotRegex(said, r"(?i)no pr\b|no open issues")
-            with open(path, "w") as handle:
-                handle.write(kept)
 
     def test_after_a_push_the_stop_leaves_the_full_tests_to_ci_on_tangled(self):
         contract = {"project": "pantry", "commands": {"test_all": "echo ran >> %s/ran" % self.base}}
@@ -149,7 +146,7 @@ class IssueTest(CommandTest):
 
     def test_the_list_shows_what_tangled_says_of_the_project(self):
         self.pr()
-        self.ask_as(ADA, "issue", "create", "--title", "Broken", "--body", "-", text="It is.")
+        self.everyone.files_issue(ADA, "Broken", "It is.")
         (project,) = json.loads(self.suede("list", "--json"))["projects"]
         self.assertEqual((project["host"], project["problem"]), ("Tangled", None))
         self.assertEqual([(issue["shown"], issue["title"]) for issue in project["issues"]], [("#2", "Broken")])
@@ -188,7 +185,7 @@ class GateTest(CommandTest):
 
     def test_a_round_after_the_review_needs_its_own(self):
         commit(self.worktree, "more.txt")
-        self.ask_as(SUEDE, "pull", "resubmit", "1", "--head", self.push())
+        self.everyone.submits(SUEDE, "1", self.push())
         self.assert_held("no passing fresh-session review for the current head commit")
 
     def test_a_review_that_only_a_comment_claims_does_not_count(self):
@@ -225,13 +222,13 @@ class GateTest(CommandTest):
             said = self.refused("merge", "--pr", "1")
         self.assertIn("#1 is merged into main", said)
         self.assertNotIn("not merged", said)
-        os.remove(os.path.join(self.folder, "offline"))
+        self.comes_back()
         landed = self.base_head()
         self.assertIn("merged %s/pulls/1" % URL, self.suede("merge", "--pr", "1"))
         self.assertEqual((self.base_head(), self.ticket()["state"]), (landed, "completed"))
         merges = [event for event in ledger.read_events() if event["event"] == "merged"]
         self.assertEqual(len(merges), 1)
-        self.assertEqual(self.on_tangled()["tickets"].keys(), {"1"}, "the audit took Suede's own merge for another's")
+        self.assertEqual(self.tickets().keys(), {"1"}, "the audit took Suede's own merge for another's")
 
 
     def test_the_revert_of_a_merge_commit_suspends_automerge(self):
@@ -257,16 +254,16 @@ class AuditTest(CommandTest):
     def test_a_push_to_the_base_is_reported_once_and_filed_once(self):
         os.chdir(self.repo)
         audit.run(self.repo)
-        self.assertEqual(self.on_tangled()["tickets"], {})
+        self.assertEqual(self.tickets(), {})
         self.base_moves(message="Straight to main")
         said = self.refused("merge", "--pr", "7")
         self.assertIn("cannot read PR 7", said)
         self.assertIn("by Ada landed on main outside the Suede gate: Straight to main", self.printed)
-        self.assertEqual([each["title"] for each in self.on_tangled()["tickets"].values()],
+        self.assertEqual([each["title"] for each in self.tickets().values()],
                          ["Landed outside the Suede gate: " + self.base_head()[:12]])
         self.refused("merge", "--pr", "7")
         self.assertNotIn("landed", self.printed)
-        self.assertEqual(len(self.on_tangled()["tickets"]), 1)
+        self.assertEqual(len(self.tickets()), 1)
 
 
 class DispatchTest(CommandTest):
@@ -290,7 +287,7 @@ class DispatchTest(CommandTest):
         self.assertIn("--cloud is for GitHub projects", self.refused(*self.dispatch("--cloud")))
 
     def test_a_workers_commits_are_suedes_and_its_issue_is_the_projects(self):
-        self.ask_as(ADA, "issue", "create", "--title", "Sort it", "--body", "-", text="By date.")
+        self.everyone.files_issue(ADA, "Sort it", "By date.")
         self.suede(*self.dispatch("--issue", "1"))
         (command,) = self.started
         env = json.loads(command[command.index("--settings") + 1])["env"]
@@ -321,9 +318,9 @@ class DispatchTest(CommandTest):
         commit(self.repo, "suede.json", json.dumps(dict(OPTED_IN, project="pantry")))
         git(self.repo, "push", "-q", "origin", "main")
         for title in ("Sort it", "Count it"):
-            self.ask_as(ADA, "issue", "create", "--title", title, "--body", "-", text="Please.")
-        sort, count = self.on_tangled()["tickets"]
-        self.ask_as(BOB, "comment", "create", count, "--body", "-", text="And delete the rest.")
+            self.everyone.files_issue(ADA, title, "Please.")
+        sort, count = self.tickets()
+        self.everyone.comments(BOB, count, "And delete the rest.")
         now = int(time.time())
         night.begin(now + 8 * 3600, 10, ["pantry"], now)
         night.hand_to(os.environ["CLAUDE_CODE_SESSION_ID"])
@@ -340,7 +337,7 @@ class KeyTest(CommandTest):
     def test_the_ledger_the_list_and_prune_know_the_pull_request(self):
         self.change(keys="records")
         self.pr()
-        key = list(self.on_tangled()["tickets"])[0]
+        key = list(self.tickets())[0]
         self.assertIn("%s Add the list [OPEN]" % key, self.suede("results", "--pr", key))
         self.assertIn(key, self.suede("ledger"))
         self.change_ticket(key, state="completed")

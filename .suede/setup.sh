@@ -4,8 +4,9 @@
 # package.json#packageManager names, and the locked dependencies.
 set -eu
 
-# The Python tests make keys, and almalinux10 comes without ssh-keygen.
+# The Python tests make keys, and almalinux10 comes without ssh-keygen and openssl.
 command -v ssh-keygen || sudo -n dnf install -y -q openssh-clients
+command -v openssl || sudo -n dnf install -y -q openssl
 
 # tsdown needs 22.18 or later.
 NODE_VERSION=22.24.0

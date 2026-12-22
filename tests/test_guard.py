@@ -442,6 +442,60 @@ class GuardTest(unittest.TestCase):
                              ("tangled webhook add x", "`tangled webhook add`: it is not among what")):
             self.assertIn(why, guard.check_command(command, guard.Scope(self.repo)))
 
+    def test_nothing_is_written_to_tangled_with_a_raw_request(self):
+        pds, knot = "https://pds.example/xrpc", "https://knot.example/xrpc"
+        for command in [
+            "curl -X POST %s/com.atproto.repo.createRecord -H \"Authorization: Bearer $T\" -d @comment.json" % pds,
+            "curl -sS --json '{\"repo\":\"did:plc:ada\"}' %s/com.atproto.repo.putRecord" % knot,
+            "curl -XPOST '%s/com.atproto.repo.deleteRecord'" % pds,
+            "curl -X POST --url=%s/com.atproto.repo.applyWrites" % pds,
+            "wget --method=POST %s/com.atproto.repo.applyWrites" % pds,
+            "http POST %s/com.atproto.repo.createRecord repo=did:plc:ada" % pds,
+            "https pds.example/xrpc/com.atproto.repo.createRecord repo=did:plc:ada",
+            "xh post %s/org.tangled.repo.createRepo name=pantry" % knot,
+            "curl \"%s/com.atproto.server.getServiceAuth?aud=did:web:knot.example\"" % pds,
+            "curl -X POST \"$KNOT/xrpc/org.tangled.repo.deleteRepo\"",
+            "curl -X POST ${KNOT}/xrpc/org.tangled.repo.mintToken | jq -r .token",
+            "curl -X POST https://api.tangled.org/xrpc/org.tangled.temp.git.mergeCommit",
+            "curl -X POST %s/org.tangled.review.submitPatch" % knot,
+            "curl -X POST %s/org.tangled.space.refreshLease" % knot,
+            "curl -X POST %s/org.tangled.space.notifyEvent" % knot,
+            "curl -X POST https://ci.example/xrpc/org.tangled.ci.declareRepo",
+            "curl -X POST https://ci.example/xrpc/org.tangled.ci.addSecret",
+            "curl -X POST https://ci.example/xrpc/org.tangled.ci.approvePipeline",
+            "curl -X POST https://ci.example/xrpc/org.tangled.ci.cancel",
+            "curl -X POST https://pocket.example/xrpc/com.bad-example.pocket.putRecord",
+            "curl -X POST https://pocket.example/xrpc/com.bad-example.pocket.deleteRecord",
+            "cd src && T=x /usr/bin/curl -X POST %s/com.atproto.repo.putRecord" % knot,
+            "bash -c 'curl -X POST %s/com.atproto.repo.putRecord'" % knot,
+            "TOKEN=$(curl -s '%s/com.atproto.server.getServiceAuth?aud=did:web:knot.example')" % pds,
+            "curl -d $'{\"title\":\"it\\'s\"}' %s/com.atproto.repo.putRecord" % knot,
+        ]:
+            self.blocked(command)
+        for method in ("com.atproto.repo.putRecord", "org.tangled.temp.git.mergeCommit"):
+            reason = guard.check_command("curl -d '{}' %s/%s" % (knot, method), guard.Scope(self.repo))
+            self.assertIn("`%s`" % method, reason)
+            self.assertIn("use the `suede` command", reason)
+
+    def test_reading_from_tangled_and_about_its_methods_passes(self):
+        for command in [
+            "curl 'https://knot.example/xrpc/com.atproto.repo.getRecord?collection=org.tangled.track.ticket'",
+            "curl 'https://knot.example/xrpc/com.atproto.repo.listRecords?collection=org.tangled.track.ticket'",
+            "curl https://pds.example/xrpc/com.atproto.server.describeServer",
+            "curl -s https://knot.example/xrpc/org.tangled.knot.describeKnot | jq .",
+            "curl 'https://api.tangled.org/xrpc/org.tangled.repo.getRepoByName?name=pantry'",
+            "http https://api.tangled.org/xrpc/org.tangled.temp.review.listPatches",
+            "curl https://api.tangled.org/xrpc/org.tangled.ci.queryPipelines",
+            "curl https://pocket.example/xrpc/com.bad-example.pocket.getRecord",
+            "curl https://tangled.org/tangled.org/core/raw/main/lexicons/org.tangled.repo.createRepo.json",
+            "curl -X POST -d '{}' http://localhost:2583/xrpc/com.atproto.repo.createRecord",
+            "grep -rn '/xrpc/com.atproto.repo.putRecord' plugin",
+            "grep -rn 'curl https://knot.example/xrpc/org.tangled.temp.git.mergeCommit' README.md",
+            "cat lexicons/xrpc/org.tangled.repo.deleteRepo",
+            "git commit -m 'Refuse curl https://knot.example/xrpc/com.atproto.repo.putRecord'",
+        ]:
+            self.allowed(command)
+
     def test_no_command_names_a_folder_with_a_login_on_tangled(self):
         home = os.path.join(os.path.dirname(self.repo), "home")
         suedes, persons = os.path.join(home, ".suede", "tangled"), os.path.join(home, ".local", "state", "tangled")
@@ -450,12 +504,18 @@ class GuardTest(unittest.TestCase):
             for command in ["cat ~/.suede/tangled/secrets.json", "ls ~/.local/state/tangled",
                             "cat < $HOME/.suede/tangled/secrets.json", "cat <%s/secrets.json" % suedes,
                             "cp -r ~/.suede/tangled.new .", "cd ~/.suede && cat tangled/secrets.json",
+                            "ls ~/.suede/tangled-logins", "cat ~/.suede/tangled-logins/suede/did:plc:suede.json",
+                            "cp ~/.suede/tangled-logins/person/did:plc:ada.json.new x",
                             "TANGLED_STATE_DIR=~/.suede/tangled tangled pull list",
                             'env TANGLED_STATE_DIR="$HOME/.suede/tangled" tangled pull list',
                             "export TANGLED_STATE_DIR=%s; tangled issue list" % persons]:
                 self.blocked(command)
-            for path in (os.path.join(suedes, "secrets.json"), os.path.join(persons, "accounts.json")):
-                for tool in ("Read", "Edit"):
+            for path in (os.path.join(suedes, "secrets.json"), os.path.join(persons, "accounts.json"),
+                         os.path.join(suedes + "-logins", "person", "did:plc:ada.json"),
+                         os.path.join(suedes + "-logins", "suede", "did:plc:suede.json.new"),
+                         os.path.join(suedes + ".new", "secrets.json"),
+                         os.path.join(home, ".Suede", "Tangled-Logins", "person", "did:plc:ada.json")):
+                for tool in ("Read", "Edit", "Write"):
                     self.assertIn("login on Tangled", guard.check_file_tool(tool, path))
             for command in ["cat ~/.suede/tangled.json", "TANGLED_STATE_DIR=/tmp/trial tangled pull list",
                             "grep -rn '.suede/tangled' plugin", "ls tangled"]:
@@ -467,7 +527,8 @@ class GuardTest(unittest.TestCase):
         with open(os.path.join(os.path.dirname(__file__), "..", "machine", "managed-settings.json")) as handle:
             settings = json.load(handle)
         credentials = settings["sandbox"]["credentials"]
-        for folder in ("~/.suede/tangled", "~/.suede/tangled.new", "~/.local/state/tangled"):
+        for folder in ("~/.suede/tangled-logins", "~/.suede/tangled", "~/.suede/tangled.new",
+                       "~/.local/state/tangled"):
             self.assertIn("Read(%s/**)" % folder, settings["permissions"]["deny"])
             self.assertIn({"path": folder, "mode": "deny"}, credentials["files"])
         self.assertIn({"name": "TANGLED_PASSWORD", "mode": "deny"}, credentials["envVars"])

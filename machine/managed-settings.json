@@ -31,6 +31,7 @@
       "Read(~/.npmrc)",
       "Read(~/.pypirc)",
       "Read(~/.git-credentials)",
+      "Read(~/.suede/tangled-logins/**)",
       "Read(~/.suede/tangled/**)",
       "Read(~/.suede/tangled.new/**)",
       "Read(~/.local/state/tangled/**)",
@@ -70,6 +71,7 @@
         { "path": "~/.npmrc", "mode": "deny" },
         { "path": "~/.pypirc", "mode": "deny" },
         { "path": "~/.git-credentials", "mode": "deny" },
+        { "path": "~/.suede/tangled-logins", "mode": "deny" },
         { "path": "~/.suede/tangled", "mode": "deny" },
         { "path": "~/.suede/tangled.new", "mode": "deny" },
         { "path": "~/.local/state/tangled", "mode": "deny" }

@@ -15,6 +15,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import type { Context } from './context.ts';
 import { installedVersion } from './version.ts';
 
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
@@ -54,6 +55,8 @@ export class ScratchMachine {
 	readonly tangled = join(this.root, 'tangled');
 	/** Programs that stand in for the real ones, before the rest of PATH. */
 	readonly programs = join(this.root, 'programs');
+	/** The calls of the program `tangled`, which Suede does not use. There is no such file without one. */
+	readonly tangledCalls = join(this.root, 'tangled-calls');
 	/** The git address that `suede new` takes its template from. */
 	template = '';
 	/** Whether the terminals have the shell function that changes their folder. */
@@ -64,11 +67,7 @@ export class ScratchMachine {
 	constructor() {
 		const lock = join(this.root, 'usr', 'local', 'suede');
 		for (const folder of ['bin', 'plugin', 'machine', 'policy', 'templates']) {
-			// With the times, Python takes the bytecode that came along, and need not compile Suede on every start.
-			cpSync(join(PACKAGE, folder), join(lock, folder), {
-				recursive: true,
-				preserveTimestamps: true
-			});
+			cpSync(join(PACKAGE, folder), join(lock, folder), { recursive: true });
 		}
 		write(join(lock, 'SOURCE'), `create-suede ${installedVersion()}\n`);
 		write(join(this.root, '.suede-root'), '');
@@ -78,8 +77,15 @@ export class ScratchMachine {
 			'[user]\n\tname = Someone\n\temail = someone@example.com\n[init]\n\tdefaultBranch = main\n'
 		);
 		for (const folder of [this.github, this.programs]) mkdirSync(folder);
+		// The locked copy writes no bytecode. Without any, each start of it compiles all of Suede and, because Apple's
+		// Python keeps bytecode in the home folder, of the standard library too.
+		execFileSync('/usr/bin/python3', ['-c', 'import suede.cli'], {
+			env: { HOME: this.home, PYTHONPATH: join(lock, 'plugin', 'scripts') },
+			stdio: ['ignore', 'ignore', 'pipe']
+		});
 		// No Claude session is open, and a test never starts the real program.
 		this.program('claude', "echo '[]'");
+		this.program('tangled', `echo "$@" >>'${this.tangledCalls}'\nexit 1`);
 	}
 
 	get environment(): NodeJS.ProcessEnv {
@@ -90,11 +96,26 @@ export class ScratchMachine {
 			SHELL: '/bin/zsh',
 			STAND_IN_GH: this.github,
 			STAND_IN_TANGLED: this.tangled,
+			SUEDE_STAND_IN_FOR_TANGLED: join(STAND_INS, 'tangled-services'),
 			GIT_CONFIG_COUNT: '1',
 			GIT_CONFIG_KEY_0: `url.${this.tangled}/knot/.insteadOf`,
 			GIT_CONFIG_VALUE_0: 'git@tangled.org:',
 			SUEDE_TEMPLATE: this.template,
+			// A test that runs in the process of a Claude session acts as the person too.
+			SUEDE_ACTS_AS: undefined,
 			...this.variables
+		};
+	}
+
+	/** For a test that calls a function of `src/` in its own process, with `environment` in place. */
+	get context(): Context {
+		return {
+			root: this.root,
+			cwd: this.home,
+			moveFile: undefined,
+			canAsk: false,
+			inClaudeSession: false,
+			template: this.template
 		};
 	}
 
@@ -154,12 +175,19 @@ export class ScratchMachine {
 		return result;
 	}
 
-	/** Runs the stand-in for `tangled`, and gives what it prints. */
-	askTangled(...args: string[]): string {
-		return execFileSync(join(STAND_INS, 'tangled'), args, {
-			encoding: 'utf8',
-			env: this.environment
-		});
+	/** Runs the stand-in for Tangled, to do what people do there without Suede. */
+	askTangled(...args: string[]): void {
+		execFileSync(join(STAND_INS, 'tangled-services'), args, { env: this.environment });
+	}
+
+	/** Where the logins on Tangled are that `suede login` or `suede setup --tangled` makes. */
+	loginsOf(whose: 'person' | 'suede'): string {
+		return join(this.home, '.suede', 'tangled-logins', whose);
+	}
+
+	/** Signs the person in to one more account on Tangled, which acts from then on. */
+	signIn(handle: string): void {
+		this.askTangled('sign-in', handle, this.loginsOf('person'));
 	}
 
 	/**
@@ -167,14 +195,8 @@ export class ScratchMachine {
 	 * stand-in for `ssh`, which lets only those push who may.
 	 */
 	signInToTangled(): void {
-		const suedesLogin = join(this.home, '.suede', 'tangled');
-		mkdirSync(suedesLogin, { recursive: true });
-		this.askTangled('auth', 'login', 'ada.example', '--password', 'open-sesame');
-		execFileSync(
-			join(STAND_INS, 'tangled'),
-			['auth', 'login', 'suede.example', '--password', 'open-sesame'],
-			{ env: { ...this.environment, TANGLED_STATE_DIR: suedesLogin } }
-		);
+		this.signIn('ada.example');
+		this.askTangled('sign-in', 'suede.example', this.loginsOf('suede'));
 		const accounts = join(this.tangled, 'accounts.json');
 		const known = JSON.parse(readFileSync(accounts, 'utf8')) as Record<string, { keys: string[] }>;
 		const keyOf = (name: string) => {
@@ -189,22 +211,21 @@ export class ScratchMachine {
 			GIT_SSH_COMMAND: `ssh -i ${keyOf('ada')}`
 		};
 		const record = { handle: 'suede.example', did: 'did:plc:suede', key: keyOf('suede') };
-		write(`${suedesLogin}.json`, JSON.stringify(record));
+		write(join(this.home, '.suede', 'tangled.json'), JSON.stringify(record));
 		writeFileSync(accounts, JSON.stringify(known));
 	}
 
+	/** Suede otherwise waits some seconds before it asks CI again about a private repository. */
+	asksCiAgainAtOnce(): void {
+		const path = join(this.root, 'usr/local/suede/plugin/scripts/suede/tangled_client.py');
+		const waits = 'DECLARED_AFTER = (2, 5)';
+		writeFileSync(path, readFileSync(path, 'utf8').replace(waits, 'DECLARED_AFTER = (0, 0)'));
+	}
+
 	/** An empty repository of the organisation `studio.example`, in which Ada may push and Suede may not. */
-	makeForStudio(name: string): void {
-		const env = { ...this.environment, TANGLED_STATE_DIR: join(this.root, 'studio-login') };
-		for (const args of [
-			['auth', 'login', 'studio.example', '--password', 'open-sesame'],
-			['repo', 'create', name, '--spindle', 'did:web:spindle.example']
-		]) {
-			execFileSync(join(STAND_INS, 'tangled'), args, { env });
-		}
-		this.onTangled(`studio.example/${name}`, (repository) => {
-			repository.collaborators = ['did:plc:ada'];
-		});
+	makeForStudio(name: string, { isPrivate = false } = {}): void {
+		this.askTangled('create', `studio.example/${name}`, ...(isPrivate ? ['private'] : []));
+		this.askTangled('let-in', 'ada.example', `studio.example/${name}`);
 	}
 
 	/** What Tangled holds of `<owner>/<name>`; `change` may alter it. */
@@ -262,6 +283,8 @@ export class ScratchMachine {
 
 interface TangledRepository {
 	visibility: string;
+	/** Whether CI knows it although it is private. */
+	declared: boolean;
 	spindle: string | null;
 	collaborators: string[];
 	/** What CI says of a commit that `commits` does not name. */

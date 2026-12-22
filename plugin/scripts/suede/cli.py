@@ -15,8 +15,8 @@ import time
 from typing import Dict, List, NoReturn, Optional, Set, TextIO, Tuple
 
 from . import agents, attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
-    identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, overview, projects, rogue, session, \
-    sim, tangled, tangled_login, terminal, turn, verify
+    identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, on_tangled, overview, projects, rogue, \
+    session, sim, tangled, tangled_login, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -909,6 +909,11 @@ def cmd_doctor(args) -> None:
     for line in rogue.lines():
         print("note " + line)
     installation.cmd_doctor(args)
+
+
+def cmd_login(args) -> None:
+    person_only("login")
+    tangled_login.log_in_person(args.handle)
 
 
 def cmd_status(_args) -> None:
@@ -1894,7 +1899,8 @@ def cmd_night_start(args) -> None:
              "ends it"))
     if "'AC Power'" not in must(["pmset", "-g", "batt"]):
         fail("no night started: the Mac runs on battery; plug it in and try again")
-    projects = projects_for_the_night()
+    deadline = night.next_at(args.until, now)
+    projects = projects_for_the_night(deadline)
     if last and not night.is_over(last, now):
         print("the keeper of the night that began at %s was killed; ending that night first"
               % night.shown_time(last["started"]))
@@ -1902,7 +1908,7 @@ def cmd_night_start(args) -> None:
         with night.one_at_a_time():
             stop_night_session(last)
         write_night_report(night.settled())
-    tonight = night.begin(night.next_at(args.until, now), args.max_merges, projects, now)
+    tonight = night.begin(deadline, args.max_merges, projects, now)
     lib.log_event("night_started", night=tonight["id"], deadline=tonight["deadline"], max_merges=args.max_merges)
     start_keeper(tonight, place)
     with night.one_at_a_time():
@@ -1914,8 +1920,9 @@ def cmd_night_start(args) -> None:
               % (trouble, night.RETRY_SECONDS // 60))
 
 
-def projects_for_the_night() -> List[str]:
-    """The registered projects that the night may build in; fails when there is none, with what each one lacks."""
+def projects_for_the_night(deadline: int) -> List[str]:
+    """The registered projects that the night may build in; fails when there is none, with what each one lacks, or when
+    Suede's login would end before the night does and one of them needs it."""
     qualified, lacking, events = [], [], ledger.read_events()
     for name in sorted(read_projects()):
         try:
@@ -1928,8 +1935,18 @@ def projects_for_the_night() -> List[str]:
             lacking.append("%s:\n    - %s" % (name, "\n    - ".join(blockers[gate.STANDARD])))
         else:
             qualified.append(name)
+    if any(map(wants_nights_on_tangled, read_projects().values())):
+        trouble = tangled_login.trouble_before(deadline + night.FINISHING_HOURS * 3600)
+        if trouble:
+            fail("no night started: " + trouble)
     return qualified or fail("no night started: no project qualifies.\n  " + "\n  ".join(
         lacking or ["no project is registered"]))
+
+
+def wants_nights_on_tangled(checkout: str) -> bool:
+    contract = lib.load_contract(checkout)  # None until the project is set up
+    return contract is not None and installation.is_on_tangled(checkout) \
+        and night.switched_on(contract, datetime.date.today())
 
 
 def start_keeper(tonight: dict, place: TextIO) -> None:
@@ -2106,7 +2123,10 @@ def write_night_report(tonight: dict) -> None:
                   and (task["project"], task["task"]) == (pick.project, pick.task)][-1]
         waiting.append(night.Waiting(pick, pr, night.waiting_because(tonight, pick, pr, events, worker,
                                                                      shown_status(worker), last_message(worker))))
-    short, full = night.report(tonight, merged, waiting, events, night.keeper_lives(), int(time.time()))
+    projects = read_projects()
+    trouble = tangled_login.known_trouble(time.time()) \
+        if any(installation.is_on_tangled(projects.get(name, "")) for name in tonight["projects"]) else None
+    short, full = night.report(tonight, merged, waiting, events, night.keeper_lives(), int(time.time()), trouble)
     path = lib.state_path("nights", tonight["id"] + ".md")
     with open(path, "w") as handle:
         handle.write("\n".join(full) + "\n")
@@ -2352,7 +2372,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.set_defaults(handler=handler)
         return sub
 
-    for module in (finish, notes, overview, projects, terminal):
+    for module in (finish, notes, on_tangled, overview, projects, terminal):
         module.register(add)
 
     dispatch = add("dispatch", cmd_dispatch, "start a worker session in its own worktree")
@@ -2496,8 +2516,10 @@ def build_parser() -> argparse.ArgumentParser:
                          help="do not back it up, or stop doing so; nothing on GitHub is deleted")
     setup.add_argument("--sign-commits", action="store_true", help="have Claude's commits signed, as your git signs yours")
     setup.add_argument("--tangled", metavar="HANDLE",
-                       help="sign Suede in to Tangled with an account of its own; asks for its app password")
+                       help="sign Suede in to Tangled with an account of its own, in your browser")
     setup.add_argument("--key", metavar="PATH", help="the ssh key of that account; needed the first time")
+    login = add("login", cmd_login, "sign you in to Tangled in your browser; once for each account you have there")
+    login.add_argument("handle", help="the account's name on Tangled, such as ada.example")
     update = add("update", installation.cmd_update, "bring this machine to the npm package's version of Suede")
     update.add_argument("--allow-older", action="store_true", help="also when that version is older")
     add("doctor", cmd_doctor, "check the installation")

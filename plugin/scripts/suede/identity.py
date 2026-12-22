@@ -17,10 +17,9 @@ SUEDE = "suede"
 NAME = "Suede"
 RECORD = "tangled.json"
 LOGIN = "tangled"
+SESSIONS = "tangled-logins"
 KNOWN_HOSTS = "tangled-known-hosts"
 SETUP = "suede setup --tangled <handle> --key <path>"
-# An account or a password from here would act for whoever is meant.
-OF_SOMEONE_ELSE = ("TANGLED_USER", "TANGLED_PASSWORD")
 
 
 class Account(NamedTuple):
@@ -61,7 +60,13 @@ def refuse(why: str) -> NoReturn:
 
 
 def login_folder() -> str:
+    """The login that an earlier Suede made with the `tangled` program. Nothing uses it, and Claude may not either."""
     return os.path.join(lib.STATE_DIR, LOGIN)
+
+
+def sessions_folder() -> str:
+    """Suede's own sign-ins, the person's and that of its account, with what is written there while one is made."""
+    return os.path.join(lib.STATE_DIR, SESSIONS)
 
 
 def recorded() -> Optional[Account]:
@@ -76,24 +81,17 @@ def account() -> Account:
     return found
 
 
-def sign_in_command() -> str:
-    """What signs in whoever acts, as a sentence."""
+def who_on_tangled() -> str:
+    return "Suede's account on Tangled" if is_suede() else "your account on Tangled"
+
+
+def how_to_sign_in(handle: str = "<handle>") -> str:
+    """What signs in whoever acts, as a sentence. A person may have several accounts, and `handle` is the one meant."""
     if is_suede():
         known = recorded()
         return "The person runs `%s` in their own terminal" % (
             "suede setup --tangled " + known.handle if known else SETUP)
-    return "Run `tangled auth login <handle>`"
-
-
-def tangled_environment() -> Dict[str, str]:
-    """For the `tangled` program: whose login it uses, and that it neither asks nor decorates."""
-    env = dict(os.environ, NO_COLOR="1", TANGLED_INTERACTIVE="never", TANGLED_HYPERLINKS="never", TANGLED_PAGER="cat",
-               TANGLED_DIFF_PAGER="cat", TANGLED_CONFIG_ITEMS="ui.graphics=none", GIT_TERMINAL_PROMPT="0")
-    if is_suede():
-        for name in OF_SOMEONE_ELSE:
-            env.pop(name, None)
-        env.update(TANGLED_STATE_DIR=login_folder(), TANGLED_USER=account().did)
-    return env
+    return "Run `suede login %s`" % handle
 
 
 # Git

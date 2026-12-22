@@ -1,0 +1,4 @@
+#!/bin/sh
+# A stand-in for `open`, which would show an address in the person's browser. It writes the page of a sign-in to
+# sign-in.html in the folder that STAND_IN_TANGLED names, for a browser of the tester's own.
+exec "$(dirname "$0")/tangled-services" page "$1"

@@ -1,21 +1,22 @@
-"""A Tangled for the tests: `tests/stand-ins/tangled`, which the hands-on tester uses too, run in this process, with a
+"""A Tangled for the tests: `tests/stand-ins/tangled-services`, which the hands-on tester uses too, run in this process, with a
 repository `pantry` of `ada.example` in which Suede's account is a collaborator."""
 import contextlib
 import importlib.machinery
 import importlib.util
 import io
-import json
 import os
+import shutil
 import subprocess
 import tempfile
 import unittest
 from unittest import mock
 
-from suede import agents, cli, identity, lib, tangled
+from suede import agents, cli, identity, lib, tangled, tangled_client, tangled_session
 from tests.copies import built, copy_into
 from tests.test_checks_and_gate import GOOD_BODY
 
-STAND_IN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stand-ins", "tangled")
+STAND_INS = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stand-ins")
+STAND_IN = os.path.join(STAND_INS, "tangled-services")
 
 
 def load_stand_in():
@@ -27,9 +28,33 @@ def load_stand_in():
 
 stand_in = load_stand_in()
 ADA, SUEDE, BOB, STUDIO = stand_in.ADA, stand_in.SUEDE, stand_in.BOB, stand_in.STUDIO
+NO_KEY = "a key"
 ORIGIN = "git@tangled.org:ada.example/pantry"
-PASSWORD = "open-sesame"
 AS_SUEDE = {identity.SWITCH: identity.SUEDE, "CLAUDE_CODE_SESSION_ID": "a-session"}
+
+
+def send(verb, url, headers, body=None):
+    """What `tangled_client.send` does, with the stand-in in this process."""
+    found = stand_in.answer(os.environ["STAND_IN_TANGLED"], verb, url, headers, (body or b"").decode())
+    if found is None:
+        raise tangled_client.unreached(url.split("/")[2])
+    return tangled_client.Response(found[0], {name.lower(): text for name, text in found[1].items()}, found[2].encode())
+
+
+def listen(url, headers):
+    return tangled_client.heard(send("GET", url, headers), url.split("/")[2])
+
+
+def without_signatures():
+    """For tests that are not about the proofs: making one and checking it start a process each."""
+    return (mock.patch.object(tangled_session, "_signature", lambda _key, _text: ""),
+            mock.patch.object(stand_in.Services, "proved", lambda *_args: NO_KEY))
+
+
+def on_services(signs=True):
+    """What has the client ask the stand-in, for as long as a test runs."""
+    return (mock.patch.object(tangled_client, "send", send), mock.patch.object(tangled_client, "listen", listen),
+            *(() if signs else without_signatures()))
 
 
 def git(cwd, *args, **more):
@@ -54,29 +79,17 @@ def environment(base):
                 STAND_IN_TANGLED=folder)
 
 
-def start(args, env, _seconds, text):
-    """What `tangled.start` does, without a process."""
-    try:
-        said = stand_in.answer(args, env, text)
-    except stand_in.Refused as refused:
-        return subprocess.CompletedProcess(args, refused.code, "", str(refused) + "\n")
-    except stand_in.Warned as warned:
-        return subprocess.CompletedProcess(args, 0, "", "Warning: %s\n" % warned)
-    return subprocess.CompletedProcess(args, 0, said if isinstance(said, str) else json.dumps(said), "")
-
-
 def layout(base, object_format="sha1"):
     """The project `pantry` with its origin on Tangled, and the task `list` on `worktree-list`, not pushed yet."""
     env = environment(base)
-    ada = dict(env, TANGLED_STATE_DIR=os.path.join(env["STAND_IN_TANGLED"], "login"))
-    state = os.path.join(base, "state")
-    for args, whose in ((["auth", "login", "ada.example", "--password", PASSWORD], ada),
-                        (["auth", "login", "suede.example", "--password", PASSWORD],
-                         dict(env, TANGLED_STATE_DIR=os.path.join(state, identity.LOGIN))),
-                        (["repo", "create", "pantry", "--spindle", "did:web:spindle.example"],
-                         dict(ada, STAND_IN_OBJECT_FORMAT=object_format)),
-                        (["repo", "collaborator", "add", "suede.example", "--repo", "ada.example/pantry"], ada)):
-        stand_in.answer(args, whose)
+    folder, state = env["STAND_IN_TANGLED"], os.path.join(base, "state")
+    services = stand_in.Services(folder)
+    with mock.patch.dict(os.environ, STAND_IN_OBJECT_FORMAT=object_format):
+        pantry = services.make(ADA, "pantry")
+    services.keep(dict(services.repository(pantry, ADA), collaborators=[SUEDE]))
+    for handle, whose in (("ada.example", tangled_session.PERSON), ("suede.example", identity.SUEDE)):
+        stand_in.sign_in(folder, handle, os.path.join(state, identity.SESSIONS, whose))
+        stand_in.change_sessions(folder, handle, key=NO_KEY)
     stand_in.save(os.path.join(state, identity.RECORD),
                   {"handle": "suede.example", "did": SUEDE, "key": os.path.join(base, "suede-key")})
     repo = os.path.join(base, "pantry")
@@ -90,7 +103,6 @@ def layout(base, object_format="sha1"):
     worktree = os.path.join(repo, ".claude", "worktrees", "list")
     git(repo, "worktree", "add", "-q", "--no-track", worktree, "-b", "worktree-list", "origin/main")
     commit(worktree, "list.txt")
-    os.remove(os.path.join(env["STAND_IN_TANGLED"], "calls"))
 
 
 def layout_with_a_pull_request(base):
@@ -99,10 +111,42 @@ def layout_with_a_pull_request(base):
     env, worktree = environment(base), os.path.join(base, "pantry", ".claude", "worktrees", "list")
     git(worktree, "push", "-q", "origin", "HEAD:refs/heads/worktree-list", env=env)
     git(worktree, "fetch", "-q", "origin", env=env)
-    stand_in.answer(["pull", "create", "--title", "Add the list", "--body", "-", "--from", "worktree-list", "--to",
-                     "main", "--repo", "ada.example/pantry"],
-                    dict(env, TANGLED_STATE_DIR=os.path.join(base, "state", identity.LOGIN)),
-                    GOOD_BODY + "\n<!-- suede: tier=R1 task=list -->\n")
+    Everyone(env["STAND_IN_TANGLED"]).opens_pull_request(
+        SUEDE, "Add the list", GOOD_BODY + "\n<!-- suede: tier=R1 task=list -->\n", git(worktree, "rev-parse", "HEAD"),
+        "worktree-list")
+
+
+class Everyone:
+    """What people do on Tangled by themselves, on the web or with another program, in `ada.example/pantry`."""
+
+    def __init__(self, folder):
+        self.services = stand_in.Services(folder)
+
+    def _write(self, who, collection, record, **more):
+        pantry = self.services.called("ada.example/pantry")
+        written = self.services.records(pantry, who, "createRecord" if "rkey" not in more else "putRecord", dict(
+            more, collection=collection, record=dict(record, createdAt=self.services.now(pantry))))
+        return written["uri"].rpartition("/")[2]
+
+    def files_issue(self, who, title, body, **more):
+        """Returns the key."""
+        return self._write(who, stand_in.TICKET, dict(more, title={"text": title}, body={"text": body}, state="open"))
+
+    def comments(self, who, key, text):
+        pantry = self.services.called("ada.example/pantry")
+        subject = "at://%s/%s/%s" % (pantry["did"], stand_in.TICKET, key)
+        self._write(who, stand_in.COMMENT, {"subject": {"uri": subject}, "body": {"text": text}})
+
+    def opens_pull_request(self, who, title, body, head, branch):
+        key = self.files_issue(who, title, body, targetBranch="main")
+        self.submits(who, key, head, branch)
+        return key
+
+    def submits(self, who, key, head, branch="worktree-list"):
+        pantry = self.services.called("ada.example/pantry")
+        base = stand_in.git(self.services.stored(pantry), "merge-base", "main", head)
+        self.services.submit(pantry, who, {"ticket": key, "base": {"oid": base}, "head": {"oid": head},
+                                           "sourceBranch": branch})
 
 
 def layout_sha256(base):
@@ -129,7 +173,9 @@ class WithTangled(unittest.TestCase):
         self.patch(mock.patch.dict(os.environ, dict(environment(self.base), **AS_SUEDE)))
         self.patch(mock.patch.object(lib, "STATE_DIR", os.path.join(self.base, "state")))
         self.patch(mock.patch.dict(os.environ, SUEDE_PROJECTS=os.path.join(self.base, "projects.json")))
-        self.patch(mock.patch.object(tangled, "start", start))
+        for patcher in on_services(signs=False):
+            self.patch(patcher)
+        self.everyone = Everyone(self.folder)
         self.patch(mock.patch.object(tangled, "SECONDS_TO_SHOW", 0))
         self.patch(mock.patch.object(agents, "listed", return_value=([], "")))
         tangled.forget()
@@ -184,21 +230,35 @@ class WithTangled(unittest.TestCase):
     def change(self, **facts):
         stand_in.save(self.file, dict(self.on_tangled(), **facts))
 
+    def tickets(self):
+        """The issues and pull requests, by key, each in fewer words than its records have."""
+        records = self.on_tangled()["records"]
+        found = {}
+        for name, held in records.items():
+            collection, _, key = name.partition("/")
+            if collection == stand_in.TICKET:
+                value = held["value"]
+                found[key] = dict({
+                    "author": held["author"], "title": value["title"]["text"], "body": value.get("body", {}).get("text", ""),
+                    "state": value["state"], "labels": [label["key"] for label in value.get("tangledLabels", [])],
+                    "comments": [{"body": said["value"]["body"]["text"], "editor": said["author"], "revision": said[
+                        "value"].get("embed", {}).get("commit", {}).get("oid")} for said in records.values()
+                        if said["value"].get("subject", {}).get("uri", "").endswith("/" + name)]},
+                    **({"rounds": held["rounds"]} if "rounds" in held else {}))
+        return found
+
     def ticket(self, key="1"):
-        return self.on_tangled()["tickets"][key]
+        return self.tickets()[key]
 
-    def change_ticket(self, key="1", **facts):
-        tickets = self.on_tangled()["tickets"]
-        tickets[key].update(facts)
-        self.change(tickets=tickets)
-
-    def ask_as(self, did, *args, text=None):
-        """Someone uses `tangled` or the web by themselves."""
-        folder = os.path.join(self.folder, "logins", did.rsplit(":", 1)[-1])
-        env = dict(os.environ, TANGLED_STATE_DIR=folder)
-        env.pop("TANGLED_USER", None)
-        stand_in.answer(["auth", "login", did, "--password", PASSWORD], env)
-        return stand_in.answer(list(args) + ["--repo", "ada.example/pantry"], env, text)
+    def change_ticket(self, key="1", state=None, body=None, labels=None):
+        records = self.on_tangled()["records"]
+        held = records["%s/%s" % (stand_in.TICKET, key)]
+        value = held["value"]
+        value.update({name: given for name, given in (
+            ("state", state), ("body", None if body is None else {"text": body}),
+            ("tangledLabels", None if labels is None else [{"key": key} for key in labels])) if given is not None})
+        held["cid"] = stand_in.cid(value)
+        self.change(records=records)
 
     def push(self, branch="worktree-list"):
         git(self.worktree, "push", "-q", "-f", "origin", "HEAD:refs/heads/" + branch)
@@ -215,17 +275,19 @@ class WithTangled(unittest.TestCase):
     def base_head(self):
         return git(self.knot, "rev-parse", "main")
 
-    def calls(self):
-        """Each call as `<DID> <arguments>`."""
-        return (lib.read_if_there(os.path.join(self.folder, "calls")) or "").splitlines()
+    def requests(self):
+        """Every request, as `<DID of who made it> <verb> <host> <method or path>`, with the status of a refusal."""
+        return (lib.read_if_there(os.path.join(self.folder, "requests")) or "").splitlines()
 
     def goes_offline(self):
         open(os.path.join(self.folder, "offline"), "w").close()
 
-    def suedes_login(self, status):
-        """Suede's login has another status, or is gone when it is None."""
-        path = os.path.join(self.base, "state", identity.LOGIN, "accounts.json")
-        if status is None:
-            os.remove(path)
-        else:
-            stand_in.save(path, [dict(login, status=status, valid=False) for login in stand_in.load(path)])
+    def comes_back(self):
+        os.remove(os.path.join(self.folder, "offline"))
+
+    def ends_login(self, handle="suede.example"):
+        """As the server ends one some days after the sign-in."""
+        stand_in.change_sessions(self.folder, handle, ends=0, ended=True)
+
+    def loses_login(self, whose=identity.SUEDE):
+        shutil.rmtree(os.path.join(self.base, "state", identity.SESSIONS, whose))

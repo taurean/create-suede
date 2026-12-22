@@ -95,9 +95,9 @@ and `IMPOSSIBLE.md` ship in the npm package.
 - `plugin/scripts/suede/host.py` is what the commands ask about issues, pull
   requests and CI. `host_choice.py` says which host a project is on, by the same
   rule as `src/host.ts`. Only `github.py` and `src/remote.ts` know GitHub: `gh`,
-  its answers, its links and the form of its ids. Only `tangled.py` and
-  `src/tangled-remote.ts` know Tangled in the same way, besides the guard's rules
-  and `tangled_login.py`. Only `git_access.py` beside the
+  its answers, its links and the form of its ids. Only `tangled.py`,
+  `tangled_client.py` and `src/tangled-remote.ts` know Tangled in the same way,
+  besides the guard's rules and `tangled_login.py`. Only `git_access.py` beside the
   first and `src/git-access.ts` run a git command that talks to a remote. A
   change to one of a pair belongs in the other too. `backup.py` has its own of
   both.
@@ -106,6 +106,17 @@ and `IMPOSSIBLE.md` ship in the npm package.
   else. Neither may ever fall back to the other's login or key. No command but
   `suede move` writes to a project's `.git/config`: `suede start` keeps a branch's
   issue in `.git/suede-issues/`, which `worktrees.py` reads.
+- `tangled_client.py` sends every request to Tangled's services through `send`, which
+  tests replace with `tests/stand-ins/tangled-services`. `tangled_session.py` signs in
+  and keeps the logins in `~/.suede/tangled-logins`, which no command may print and
+  Claude may not read. `tangled_stream.py` reads the logs of CI, which come over a
+  WebSocket. Nothing starts the `tangled` program.
+- `on_tangled.py` is what `src/tangled-remote.ts` asks, through the hidden
+  `suede on-tangled`, because only the locked copy may read a person's logins. A
+  repository whose visibility is not known counts as private.
+- `python3 tests/live_tangled.py` checks the client against the real Tangled with real
+  accounts, from the sign-ins to a merge. Only the owner runs it. With the stand-in's path in
+  `SUEDE_STAND_IN_FOR_TANGLED` and a scratch `HOME`, anyone may.
 - `agents.py` is the only file that asks `claude` which sessions are open, or ends one.
   It ends only a background session that Suede's record ties to the task and role, or
   to the night. What a person opened in a terminal is not one.
@@ -117,7 +128,7 @@ and `IMPOSSIBLE.md` ship in the npm package.
 - To see a command work, put `tests/stand-ins` first on `PATH` and use `--root`.
   `tests/stand-ins/terminal --help` runs one in a simulated terminal and prints
   each screen; `tests/stand-ins/gh` stands in for GitHub and
-  `tests/stand-ins/tangled` for Tangled, with `tests/stand-ins/ssh` for its keys.
+  `tests/stand-ins/tangled-services` for Tangled, with `tests/stand-ins/ssh` for its keys.
 - To see a change to `setup`, `update`, `lock`, `install` or `doctor` work, run
   `npm pack`, install the tarball with `npm install -g --prefix <scratch>`, and
   run its `suede --root <scratch folder> setup --no-backup`. For the backup, put
