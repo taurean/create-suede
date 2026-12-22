@@ -65,6 +65,8 @@ CLOSES_LINE = ("This task is %s issue %s. End `## What` in the PR description wi
                "closes the issue.")
 FIX_ROUND_LINE = ("Your PR failed its latest review or hands-on test. Fix what the verdict below found, commit, and "
                   "run `suede pr` to update the PR. The verdict, word for word:")
+RED_CI_LINE = ("CI failed on %s, your PR's head commit. Fix what failed, commit, and run `suede pr` to update the PR. The "
+               "end of each failed check's log:")
 
 SOURCE_ROOT = lib.SOURCE_ROOT
 
@@ -319,9 +321,9 @@ def cmd_dispatch(args) -> None:
         fail("%d workers already running (%s); the cap is %d. Wait, or `suede close <task-id>` a dead one."
              % (len(running), ", ".join(v["task"] for v in running), MAX_WORKERS))
     project = lib.project_name(repo)
-    findings = failed_verdict(repo, args.task) if args.fix_round else None
+    fix = what_to_fix(repo, args.task) if args.fix_round else None
     worktree_path = os.path.join(repo, lib.WORKTREES_DIR, args.task)
-    session, not_resumable = builder_session(project, args.task, worktree_path) if findings else (None, None)
+    session, not_resumable = builder_session(project, args.task, worktree_path) if fix else (None, None)
     increment = continued_increment(repo, project, args) if args.role == "build" else None
     if args.role == "review" and not args.final:
         refuse_review_without_new_commits(repo, args.task)
@@ -333,7 +335,6 @@ def cmd_dispatch(args) -> None:
     prompt = PROMPTS["final" if args.final else args.role] % values
     if args.role == "build" and args.issue:
         prompt += "\n\n" + CLOSES_LINE % (host.name(repo), host.shown(args.issue), host.closing_line(args.issue))
-    fix = FIX_ROUND_LINE + "\n\n" + findings if findings else None
     if fix:
         prompt += "\n\n" + fix
     model = MODELS[args.role][args.tier]
@@ -564,21 +565,29 @@ def build_records(project: str, task: str) -> List[Tuple[str, dict]]:
             if value.get("project") == project and value.get("task") == task and value.get("role") == "build"]
 
 
-def failed_verdict(repo: str, task: str) -> str:
-    """The newest review or hands-on test on the task's open PR, as `suede results` prints it; it must be a fail."""
+def what_to_fix(repo: str, task: str) -> str:
+    """What the builder is told to fix on the task's open PR: the newest review or hands-on test, when that is a fail,
+    and each check that failed on the head commit. A verdict on an older commit was answered by the commits since, so
+    red CI on those takes its place."""
     pr = task_pr(repo, task)
     if not pr or pr.state != host.OPEN:
-        fail("worktree-%s has no open PR; --fix-round answers a failed review or hands-on test on one" % task)
-    for body in reversed(pr.comments):
-        record = latest_record(gate.VERDICT_MARKER, [body]) or latest_record(gate.TEST_RESULT_MARKER, [body])
-        if record:
-            result, sha, text = record
-            if result != "fail":
-                fail("the latest verdict on %s is %s on %s; --fix-round answers a fail, so no session started"
-                     % (pr.url, result, sha[:8]))
-            return text
-    fail("%s has no review or hands-on test verdict; --fix-round answers a failed one, so no session started"
-         % pr.url)
+        fail("worktree-%s has no open PR; --fix-round answers a failed verdict or red CI on one" % task)
+    markers = (gate.VERDICT_MARKER, gate.TEST_RESULT_MARKER)
+    records = (latest_record(marker, [body]) for body in reversed(pr.comments) for marker in markers)
+    verdict = next((record for record in records if record), None)
+    checks_run = ci_checks(repo, pr)
+    logs = failed_logs(repo, checks_run)
+    parts = []
+    if verdict and verdict[0] == "fail" and (verdict[1] == pr.head or not logs):
+        parts += [FIX_ROUND_LINE, verdict[2]]
+    if logs:
+        parts += [RED_CI_LINE % pr.head[:8]] + logs
+    if not parts:
+        fail("no session started: --fix-round answers a failed verdict or red CI. On %s %s, and CI: %s" % (
+            pr.url, "the latest verdict is %s on %s" % (verdict[0], verdict[1][:8]) if verdict
+            else "no verdict is recorded", ci_summary([check.bucket for check in checks_run]) if checks_run
+            else "no checks reported"))
+    return "\n\n".join(parts)
 
 
 def builder_sessions(project: str, task: str) -> Set[str]:
@@ -1403,6 +1412,10 @@ def failed_step_log(root: str, check: host.Check) -> str:
         return "cannot read the log: %s" % failure
 
 
+def failed_logs(root: str, checks_run: List[host.Check]) -> List[str]:
+    return ["Log: %s\n%s" % (check.name, failed_step_log(root, check)) for check in checks_run if failing(check.bucket)]
+
+
 def cmd_results(args) -> None:
     session = lib.task_name(os.getcwd())
     if session.startswith(lib.WORKTREE_PREFIXES["test"]):
@@ -1433,9 +1446,7 @@ def cmd_results(args) -> None:
     for check in checks_run:
         print("  %-8s %s" % (check.bucket, check.name))
     if args.log:
-        for check in checks_run:
-            if failing(check.bucket):
-                print("\nLog: %s\n%s" % (check.name, failed_step_log(root, check)))
+        print("".join("\n%s\n" % log for log in failed_logs(root, checks_run)), end="")
 
 
 def merged_through_gate(root: str, pr: host.PullRequest) -> bool:
@@ -2309,7 +2320,8 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch.add_argument("--fixes", type=host_id, metavar="PR",
                           help="the merged PR on this project that this task repairs; the ledger counts it as a follow-up")
     dispatch.add_argument("--fix-round", action="store_true",
-                          help="resume the task's builder session with the PR's failed review or hands-on test")
+                          help="resume the task's builder session with the PR's failed review or hands-on test, or with the "
+                               "log of each check that failed on its head commit")
     dispatch.add_argument("--issue", type=host_id, metavar="N",
                           help="the issue the task is for, which its merge closes; needed in the night session")
     dispatch.add_argument("--scorecard", metavar="FILE",

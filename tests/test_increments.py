@@ -589,6 +589,7 @@ class FixRoundTest(ScratchRepo):
     """The open PR of `list` has a failed review on its head; the first build ran as session SESSION."""
 
     refuses_resume = ""
+    checks = None
 
     def setUp(self):
         super().setUp()
@@ -715,6 +716,40 @@ class FixRoundTest(ScratchRepo):
                          [{"body": "Looks fine to me."}]):
             self.pr["comments"] = comments
             self.assertIn("--fix-round", self.refusal())
+
+    def red_ci(self):
+        self.checks = [ci_check(name="lint"), ci_check(bucket="fail", link="https://github.com/o/demo/actions/runs/1/job/5")]
+        with open(os.path.join(os.path.dirname(self.claude_log), "bin", "gh"), "w") as handle:
+            handle.write('#!/bin/sh\n[ "$*" = "run view --job 5 --log-failed" ] && echo "FAIL: the list is empty"\n')
+
+    def fake_gh(self, args):
+        return self.checks if args[:2] == ["pr", "checks"] else super().fake_gh(args)
+
+    def test_red_ci_on_the_head_resumes_the_builder_with_the_check_and_its_log(self):
+        """The incident: CI was red on the head, and nothing had been reviewed yet."""
+        self.red_ci()
+        for comments in ([], [verdict("pass", self.head)], [verdict("fail", "0" * 40)]):
+            self.pr["comments"] = comments
+            self.record("demo-list-1")
+            self.fix_round()
+            call = self.claude_calls()[-1]
+            self.assertIn("--resume %s " % SESSION, call)
+            self.assertIn("CI failed on %s" % self.head[:8], call)
+            self.assertTrue(call.rstrip().endswith("Log: test FAIL: the list is empty"), call)
+            lib.write_state("tasks", {})
+
+    def test_a_failed_verdict_and_red_ci_on_the_same_commit_both_reach_the_builder(self):
+        self.red_ci()
+        self.fix_round()
+        (call,) = self.claude_calls()
+        self.assertIn(flattened(FINDINGS), call)
+        self.assertTrue(call.rstrip().endswith("Log: test FAIL: the list is empty"), call)
+
+    def test_with_nothing_failed_it_says_how_both_stand(self):
+        self.pr["comments"] = [verdict("pass", self.head)]
+        self.assertIn("the latest verdict is pass on %s, and CI: no checks reported" % self.head[:8], self.refusal())
+        self.pr["comments"], self.checks = [], [ci_check(bucket="pending")]
+        self.assertIn("no verdict is recorded, and CI: pending", self.refusal())
 
     def test_fix_round_is_refused_in_the_cloud_and_for_reviews_and_tests(self):
         self.assertIn("--cloud", self.refusal(cloud=True))
