@@ -15,7 +15,7 @@ export interface Target {
 	/** The handles of the person's other logins. */
 	otherLogins: string[];
 	isNew: boolean;
-	isPrivate: boolean;
+	visibility: string;
 	hasSpindle: boolean;
 	/** Each ref that it has, with its commit. */
 	refs: Map<string, string>;
@@ -78,9 +78,9 @@ export async function findTarget(
 	const owner = logins.find(({ handle }) => handle === path.split('/')[0]);
 	const otherLogins = logins.filter((login) => login !== owner).map(({ handle }) => handle);
 	if (found) {
-		if (whyPrivate !== undefined && !found.isPrivate) {
+		if (whyPrivate !== undefined && found.visibility !== 'private') {
 			throw new Error(
-				`${path} is public on Tangled, and ${whyPrivate}. Nothing was changed. Move ${project.name} to a new repository, which will be private, or to a private one:\n  suede move ${project.name} <owner>/<name>`
+				`${path} is ${found.visibility} on Tangled, and ${whyPrivate}. Nothing was changed. Move ${project.name} to a new repository, which will be private, or to a private one:\n  suede move ${project.name} <owner>/<name>`
 			);
 		}
 		return { ...found, address, owner, otherLogins, isNew: false, refs: refs ?? new Map() };
@@ -98,9 +98,9 @@ export async function findTarget(
 		);
 	}
 	const url = tangled.pageOf(path);
-	const isPrivate = whyPrivate !== undefined;
+	const visibility = whyPrivate === undefined ? 'public' : 'private';
 	const known = { path, url, address, owner, otherLogins };
-	return { ...known, isNew: true, isPrivate, hasSpindle: true, refs: new Map() };
+	return { ...known, isNew: true, visibility, hasSpindle: true, refs: new Map() };
 }
 
 async function succeeds(checkout: string, args: string[]): Promise<boolean> {

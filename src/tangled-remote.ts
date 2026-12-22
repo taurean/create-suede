@@ -32,7 +32,8 @@ export interface Repository {
 	path: string;
 	url: string;
 	hasSpindle: boolean;
-	isPrivate: boolean;
+	/** `public` or `private`, or a word that Suede does not know yet. */
+	visibility: string;
 }
 
 export interface NewRepository {
@@ -85,11 +86,11 @@ export async function lookUp(context: Context, named: string): Promise<Repositor
 		path: string;
 		url: string;
 		has_spindle: boolean;
-		is_private: boolean;
+		visibility: string;
 	} | null>(context, 'look-up', named);
 	if (!found) return undefined;
-	const { path, url, has_spindle, is_private } = found;
-	return { path, url, hasSpindle: has_spindle, isPrivate: is_private };
+	const { path, url, has_spindle, visibility } = found;
+	return { path, url, hasSpindle: has_spindle, visibility };
 }
 
 /** Each ref with its commit, as git gives them; undefined when git finds no repository there. */

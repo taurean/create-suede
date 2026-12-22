@@ -32,7 +32,7 @@ def look_up(args) -> Optional[dict]:
     except NoAccess:
         return None
     return {"path": repository.path, "url": repository.url, "has_spindle": repository.held.spindle is not None,
-            "is_private": repository.held.is_private}
+            "visibility": repository.held.visibility}
 
 
 def create(args) -> dict:

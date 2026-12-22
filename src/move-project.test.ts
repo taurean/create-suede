@@ -82,6 +82,20 @@ describe('moving a project to a repository of an organisation', { tags: ['slow']
 		expectUntouched();
 	});
 
+	it('refuses one that Tangled calls neither public nor private for a private project', () => {
+		mac.onGitHub('pantry', (project) => (project.visibility = 'PRIVATE'));
+		const now = { visibility: 'unlisted', declared: true, leased: true };
+		mac.onTangled('studio.example/larder', (repository) => Object.assign(repository, now));
+		const { code, said } = move('studio.example/larder', '--yes');
+		mac.onTangled('studio.example/larder', (repository) => (repository.visibility = 'public'));
+		mac.onGitHub('pantry', (project) => (project.visibility = 'PUBLIC'));
+		expect(said).toContain(
+			'studio.example/larder is unlisted on Tangled, and pantry is private on GitHub. Nothing was changed.'
+		);
+		expect(code).toBe(1);
+		expectUntouched();
+	});
+
 	it('refuses while Claude is working in the project', () => {
 		record('running');
 		const { code, said } = move('studio.example/larder', '--yes');

@@ -82,7 +82,7 @@ describe('whether a repository has room for a project', { tags: ['slow'] }, () =
 				...{
 					otherLogins: [],
 					isNew: false,
-					isPrivate: false,
+					visibility: 'public',
 					hasSpindle: true,
 					refs: (await refsAt(address)) as Map<string, string>
 				}

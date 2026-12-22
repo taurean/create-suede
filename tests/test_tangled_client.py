@@ -175,7 +175,7 @@ class WhereTest(OnServices):
         self.assertEqual((tangled_client.account("ada.example"), tangled_client.account(ADA)), (ada, ada))
         found = self.repository(spindle="did:web:spindle.example", leased=True)
         self.assertEqual(found, tangled_client.Repository(
-            "did:plc:ada-diary", ADA, "diary", KNOT, "spindle.example", True))
+            "did:plc:ada-diary", ADA, "diary", KNOT, "spindle.example", "private"))
         self.assertEqual(self.client().repository(ADA, "Diary"), found)
 
     def test_a_handle_that_nobody_has_and_one_that_its_account_does_not_claim(self):

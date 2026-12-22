@@ -82,7 +82,12 @@ class Repository(NamedTuple):
     name: str
     knot: str  # the host that holds it
     spindle: Optional[str]  # the host that runs its CI
-    is_private: bool
+    visibility: str
+
+    @property
+    def is_private(self) -> bool:
+        """One whose visibility Suede does not know is handled as private too."""
+        return self.visibility != "public"
 
 
 class Written(NamedTuple):
@@ -308,10 +313,10 @@ def knot_of(did: str) -> str:
 
 
 def _repository(did: str, knot: str, manifest: dict) -> Repository:
-    """One that does not say who may see it is public, and one that says something new counts as private."""
+    """One that does not say who may see it is public."""
     declared, spindle = manifest["declaration"], manifest.get("spindle")
     return Repository(did, declared["owner"], declared["name"], knot, spindle and host_of(spindle),
-                      manifest.get("visibility", "public") != "public")
+                      manifest.get("visibility", "public"))
 
 
 def parts_of(uri: str) -> List[str]:
@@ -409,7 +414,8 @@ class Client:
         if spindle:
             body["spindle"] = did_of_host(spindle)
         made = self.signed("POST", knot, did_of_host(knot), "org.tangled.repo.createRepo", body=body)
-        repository = Repository(readable(lambda: made["did"], knot), self.session.did, name, knot, spindle, is_private)
+        repository = Repository(readable(lambda: made["did"], knot), self.session.did, name, knot, spindle,
+                                "private" if is_private else "public")
         declared = {"collection": DECLARATION, "rkey": name.lower(), "record": {
             "$type": DECLARATION, "repo": repository.did, "createdAt": now}}
         try:

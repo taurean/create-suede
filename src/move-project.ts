@@ -180,7 +180,6 @@ async function describePush({ project, target, commit, tags }: Plan): Promise<st
 
 async function describe(plan: Plan): Promise<string> {
 	const { project, target, suede, page, whyPrivate, invites } = plan;
-	const visibility = target.isPrivate ? 'private' : 'public';
 	const state = target.isNew
 		? 'and new'
 		: target.refs.size === 0
@@ -190,7 +189,7 @@ async function describe(plan: Plan): Promise<string> {
 		'',
 		paint('bold', `Move ${project.name} from GitHub to Tangled`),
 		`  From      ${page ?? `GitHub, but ${whyPrivate}`}`,
-		`  To        ${target.url}  ${visibility}, ${state}`,
+		`  To        ${target.url}  ${target.visibility}, ${state}`,
 		...(await describePush(plan)),
 		`  Suede     ${suede.handle} ${invites ? 'becomes a collaborator' : 'may push there already'}`,
 		...(target.isNew && target.otherLogins.length > 0
@@ -269,7 +268,7 @@ interface Pushed {
 async function push(context: Context, plan: Plan): Promise<Pushed> {
 	const { project, target, suede, commit, tags } = plan;
 	const { checkout, base } = project;
-	const { path, address, owner, isPrivate } = target;
+	const { path, address, owner, visibility } = target;
 	let hasCi = true;
 	if (target.isNew && owner) {
 		const made = await whileWorking('Making the repository', () =>
@@ -277,7 +276,7 @@ async function push(context: Context, plan: Plan): Promise<Pushed> {
 				context,
 				owner,
 				path.split('/')[1] as string,
-				isPrivate ? 'private' : 'public'
+				visibility === 'private' ? 'private' : 'public'
 			)
 		);
 		sayDone(`Made ${made.url}`);

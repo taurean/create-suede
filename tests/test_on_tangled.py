@@ -39,7 +39,7 @@ class OnTangledTest(WithTangled):
         self.assertEqual((made["visibility"], made["declared"], made["leased"]), ("private", True, True))
         self.assertEqual(self.ask("look-up", "ada.example/diary"), {
             "path": "ada.example/diary", "url": "https://tangled.org/ada.example/diary", "has_spindle": True,
-            "is_private": True})
+            "visibility": "private"})
         self.ask("invite", "ada.example/diary", SUEDE)
         self.assertEqual(self.made("diary")["collaborators"], [SUEDE])
 
@@ -103,6 +103,10 @@ class OnTangledTest(WithTangled):
         services.make(stand_in.STUDIO, "vault", private=True)
         self.assertIsNone(self.ask("look-up", "studio.example/vault"))
         self.assertIsNone(self.ask("look-up", "studio.example/nothing"))
+
+    def test_one_that_may_be_seen_by_whom_suede_does_not_know_is_not_said_to_be_private(self):
+        self.change(visibility="unlisted", declared=True, leased=True)
+        self.assertEqual(self.ask("look-up", "ada.example/pantry")["visibility"], "unlisted")
 
     def test_the_run_of_a_push_names_the_step_that_failed_in_a_private_repository_too(self):
         head = self.base_head()
