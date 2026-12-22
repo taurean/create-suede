@@ -530,6 +530,12 @@ def changes_who_acts(before: List[str], argv: List[str]) -> bool:
         name in wrappers and any(map(flag.fullmatch, before)) for name, flag in CLEARS_ENVIRONMENT.items())
 
 
+def opens_rogue_mode(argv: List[str]) -> bool:
+    """With `--root` between the two words it opens nothing on this Mac."""
+    return any(os.path.basename(program).startswith("suede") and word in ("rogue-mode", "rogue-pass")
+               for program, word in zip(argv, argv[1:]))
+
+
 def check_argv(argv: List[str], scope: Scope) -> Optional[str]:
     given, argv = argv, strip_prefix(list(argv))
     if changes_who_acts(given[:len(given) - len(argv)], argv):
@@ -542,6 +548,8 @@ def check_argv(argv: List[str], scope: Scope) -> Optional[str]:
     name, args = os.path.basename(argv[0]), argv[1:]
     words = non_flags(args)
 
+    if opens_rogue_mode(given):
+        return "only a person opens rogue mode, with `suede rogue-mode` in their own terminal"
     if suede_arguments(name, args) is not None and not scope.marked:
         return ("this session lacks %s, so `suede` would act as the person. `suede update` puts it into Claude's "
                 "settings, which the person runs; then start this session again" % MARKED)
@@ -777,6 +785,59 @@ def attest(event: dict) -> Optional[str]:
 
 def screen(event: dict) -> Optional[str]:
     return check(event) or attest(event)
+
+
+# The one rule of a rogue-mode session
+
+
+INTERPRETERS = ("python", "node", "perl", "ruby", "osascript")
+MERGE_CLIENTS = {"gh", "suede", "tangled", "tng", "tngl", "knot", "curl", "wget", "http", "https"}
+MERGE_TEXT = re.compile(r"(?i)\bgh\b.{0,80}\bmerge\b|\bsuede\b.{0,80}merge\b|\btangled\b.{0,80}merge|"
+                        r"(mergePullRequest|enablePullRequestAutoMerge|pulls/\S+/merge\b)", re.S)
+
+
+def merges(name: str, args: List[str]) -> bool:
+    """Whether `name args` merges a pull request or switches on a host's auto-merge, or hides whether it does."""
+    words, text = non_flags(args), " ".join(args)
+    if name == "suede":
+        return any(word in ("merge", "automerge") for word in words[:3])
+    if name == "gh":
+        if "api" in words[:3]:
+            return "merge" in text.lower() or "--input" in text or bool(re.search(r"=@", text))
+        return "merge" in words if "pr" in words else "alias" in words[:1] and "merge" in text
+    if name in ("curl", "wget", "http", "https"):
+        return bool(re.search(r"(?i)github|tangled|tngl", text)) and "merge" in text.lower()
+    return "merge" in text.lower()
+
+
+def check_merges(command: str) -> bool:
+    text = command.replace("\\\n", " ").replace("\n", " ; ")
+    try:
+        tokens = tokenize(BACKTICK.sub(lambda match: " ; %s ; " % match.group(1), text))
+    except ValueError:
+        return bool(MERGE_TEXT.search(command))
+    argv = []
+    for token in tokens + [";"]:
+        if token not in OPERATORS:
+            argv.append(token)
+            continue
+        names = [os.path.basename(word) for word in argv]
+        if any(name in MERGE_CLIENTS and merges(name, argv[index + 1:]) for index, name in enumerate(names)):
+            return True
+        if any(name in SHELLS or name in ("eval", "su") for name in names) and any(
+                " " in word and check_merges(word) for word in argv):
+            return True
+        if any(name.startswith(INTERPRETERS) for name in names) and MERGE_TEXT.search(" ".join(argv)):
+            return True
+        if any(check_merges(found.group(1)) for found in map(SUBSHELL.search, argv) if found):
+            return True
+        argv = []
+    return False
+
+
+def run_merges(event: dict) -> None:
+    if event.get("tool_name", "").startswith("mcp__") or check_merges((event.get("tool_input") or {}).get("command", "")):
+        lib.block("Blocked by Suede: nothing merges from a rogue-mode session. The person merges, in their own terminal.")
 
 
 def run(event: dict) -> None:

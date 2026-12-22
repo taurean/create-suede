@@ -22,6 +22,8 @@ export interface Command {
 	flags?: Record<string, { kind: FlagKind; help: string }>;
 	/** How many words it takes at most. */
 	words: number;
+	/** Whether everything after its name is passed on as it is, flags too. */
+	passesOn?: boolean;
 	/** Why Claude may not run it, for one that is the person's. */
 	personOnly?: string;
 	run: (context: Context, words: string[], flags: Flags) => Promise<void>;
@@ -165,6 +167,19 @@ export const COMMANDS: Record<string, Command> = {
 		words: 1,
 		personOnly: ASK_THEM,
 		run: runRemove
+	},
+	'rogue-mode': {
+		summary: "Start one Claude session without Suede's rules",
+		usage: '[claude arguments]',
+		words: 0,
+		passesOn: true,
+		personOnly: ASK_THEM,
+		run: async (context, words) => {
+			// Ctrl-C belongs to Claude; the locked copy waits for the session's real end and records it.
+			process.on('SIGINT', () => {});
+			const code = runLocked(context, ['rogue-mode', ...words]);
+			if (code !== 0) throw new Exit(code);
+		}
 	}
 };
 

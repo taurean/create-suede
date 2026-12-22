@@ -1,4 +1,6 @@
 #!/bin/sh
+# Stands down for git that a rogue-mode session runs.
+if /usr/local/suede/plugin/scripts/policy-helper here 2>/dev/null; then exit 0; fi
 if ! command -v gitleaks >/dev/null 2>&1; then
   echo "suede: gitleaks is not installed, so staged changes cannot be scanned for secrets." >&2
   echo "suede: install it with: brew install gitleaks" >&2

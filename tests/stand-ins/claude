@@ -1,0 +1,58 @@
+#!/usr/bin/python3
+"""A stand-in for `claude` under `suede --root <folder>`. Copy it into that folder and put it first on PATH. It works out
+its managed settings as Claude Code does, prints what is in force, and then runs $STAND_IN_RUN as its Bash tool would."""
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+root = os.path.realpath(__file__)
+while not os.path.exists(os.path.join(root, ".suede-root")):
+    root = os.path.dirname(root)
+plugins = os.path.join(root, "home/.claude/plugins")
+
+
+def read(path):
+    return json.load(open(path)) if os.path.exists(path) else {}
+
+
+def write(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    json.dump(data, open(path, "w"))
+
+
+if sys.argv[1:2] == ["plugin"]:
+    words, copy = sys.argv[2:], os.path.join(plugins, "cache/suede")
+    installed = read(plugins + "/installed_plugins.json").get("plugins", {})
+    if words[:2] == ["marketplace", "add"]:
+        write(plugins + "/known_marketplaces.json", {"suede": {"source": {"path": words[2]}}})
+    elif words[0] in ("install", "uninstall"):
+        shutil.rmtree(copy, ignore_errors=True)
+        installed.pop(words[1], None)
+        if words[0] == "install":
+            shutil.copytree(root + "/usr/local/suede/plugin", copy)
+            installed[words[1]] = [{"installPath": copy}]
+        write(plugins + "/installed_plugins.json", {"plugins": installed})
+    print("\n".join(installed))
+    sys.exit()
+
+managed = read(root + "/Library/Application Support/ClaudeCode/managed-settings.json")
+helper = managed.get("policyHelper")
+if helper:
+    ran = subprocess.run(["/bin/sh", "-c", "'%s'" % (root + helper["path"])], stdout=subprocess.PIPE, check=True)
+    managed = json.loads(ran.stdout).get("managedSettings", managed)
+hooks = [hook["args"][-1] for entry in managed.get("hooks", {}).get("PreToolUse", []) for hook in entry["hooks"]]
+print("claude: deny rules %d, sandbox %s, bypass %s, hooks %s" % (
+    len(managed.get("permissions", {}).get("deny", [])), managed.get("sandbox", {}).get("enabled", False),
+    managed.get("permissions", {}).get("disableBypassPermissionsMode", "available"), hooks), flush=True)
+if os.environ.get("STAND_IN_ARGS"):
+    print(json.dumps(sys.argv[1:]), flush=True)
+command = os.environ.pop("STAND_IN_RUN", None)
+if command:
+    for hook in hooks:
+        event = {"tool_name": "Bash", "tool_input": {"command": command}, "cwd": os.getcwd()}
+        if subprocess.run(["/usr/bin/python3", root + "/usr/local/suede/scripts/hook.py", hook],
+                          input=json.dumps(event).encode()).returncode:
+            sys.exit("claude: the hook refused `%s`" % command)
+    subprocess.run(["/bin/bash", "-c", command])
