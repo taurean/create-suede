@@ -53,6 +53,18 @@ class BeforeTest(NightTest):
                           self.refused("night", "start", "--until", "06:30"))
         self.assertEqual(night.nights(), [])
 
+    def test_a_project_on_tangled_that_nobody_set_up_does_not_hold_up_the_others(self):
+        shed, cellar = os.path.join(self.base, "shed"), os.path.join(self.base, "cellar")
+        for folder in (shed, cellar):
+            git(self.base, "init", "-q", folder)
+            git(folder, "remote", "add", "origin", "git@tangled.org:ada.example/" + os.path.basename(folder))
+        with open(os.path.join(cellar, "suede.json"), "w") as contract:
+            contract.write("{")
+        with open(os.path.join(self.base, "projects.json"), "w") as projects:
+            json.dump({"cellar": cellar, "pantry": self.repo, "shed": shed}, projects)
+        with self.as_ada():
+            self.assertIn("in pantry\n", self.suede("night", "start", "--until", "06:30"))
+
     def test_it_holds_up_no_night_without_a_project_on_tangled(self):
         self.ends_login()
         demo = os.path.join(self.base, "demo")

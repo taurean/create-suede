@@ -1944,7 +1944,9 @@ def projects_for_the_night(deadline: int) -> List[str]:
 
 
 def wants_nights_on_tangled(checkout: str) -> bool:
-    return installation.is_on_tangled(checkout) and night.switched_on(lib.load_contract(checkout), datetime.date.today())
+    contract = lib.load_contract(checkout)  # None until the project is set up
+    return contract is not None and installation.is_on_tangled(checkout) \
+        and night.switched_on(contract, datetime.date.today())
 
 
 def start_keeper(tonight: dict, place: TextIO) -> None:
