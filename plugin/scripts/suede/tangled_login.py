@@ -12,7 +12,8 @@ import shlex
 import shutil
 import subprocess
 import sys
-from typing import List, NamedTuple, NoReturn, Optional
+import tempfile
+from typing import List, NamedTuple, NoReturn, Optional, Tuple
 
 from . import git_access, host_choice, identity, lib, tangled
 from .host_types import Failure, NotInstalled, Offline, SignedOut
@@ -72,21 +73,29 @@ def run_program(command: List[str]) -> subprocess.CompletedProcess:
                           universal_newlines=True, timeout=KEY_SECONDS)
 
 
-def check_key(handle: str, key: str) -> None:
-    """Asks Tangled over ssh. It takes a key for the account that the login name says, and greets the account by its
-    handle. As `git`, the login name of its addresses, it knows only the keys of accounts that may push somewhere."""
-    public = run_program(["ssh-keygen", "-y", "-P", "", "-f", key])
-    if public.returncode != 0:
-        stop("cannot use the key %s. Nothing was changed. Suede needs the private half of a key without a passphrase, "
-             "because nobody is there to type one. `ssh-keygen` said:\n%s" % (key, lib.tail(public.stdout)))
+def asked_about_key(handle: str, key: str) -> Tuple[Optional[bool], str]:
+    """Whether the key is on the account, or None when that is not known, and what Tangled said. Over ssh it takes a key
+    for the account that the login name says, and greets the account by its handle. As `git`, the login name of its
+    addresses, it knows only the keys of accounts that may push somewhere."""
     try:
         said = run_program(shlex.split(identity.ssh_command(key)) + [
             "-T", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "%s@%s" % (handle, HOST)]).stdout
     except subprocess.TimeoutExpired:
-        said = "no answer for %d seconds" % KEY_SECONDS
+        return None, "no answer for %d seconds" % KEY_SECONDS
     if re.search(r"@%s(?![\w.-])" % re.escape(handle), said, re.IGNORECASE):
+        return True, said
+    return (False if "Permission denied" in said else None), said
+
+
+def check_key(handle: str, key: str) -> None:
+    public = run_program(["ssh-keygen", "-y", "-P", "", "-f", key])
+    if public.returncode != 0:
+        stop("cannot use the key %s. Nothing was changed. Suede needs the private half of a key without a passphrase, "
+             "because nobody is there to type one. `ssh-keygen` said:\n%s" % (key, lib.tail(public.stdout)))
+    is_known, said = asked_about_key(handle, key)
+    if is_known:
         return
-    if "Permission denied" in said:
+    if is_known is False:
         stop("Tangled does not know the key %s as one of @%s's. Nothing was changed. Signed in there as @%s, add this at "
              "%s, then run this again:\n%s" % (key, handle, handle, KEYS_PAGE, " ".join(public.stdout.split()[:2])))
     stop("cannot tell whether the key %s is one of @%s's on Tangled. Nothing was changed. Check the handle and your "
@@ -168,25 +177,47 @@ def sign_in_advice() -> Optional[str]:
     return None
 
 
-# `suede init` and `suede add`
+# `suede init`, `suede add` and `suede move`
+
+
+def asked_of_suede(checkout: str) -> Tuple[Optional[str], bool]:
+    """Why Suede cannot work on a project on Tangled, with what clears it, or None; and whether that was checked."""
+    try:
+        trouble = tangled.worker_trouble(checkout)
+        if not trouble:
+            with identity.acting_as_suede():
+                git_access.check(checkout)
+        return trouble, True
+    except (Offline, NotInstalled) as failure:
+        return str(failure), False
+    except Failure as failure:
+        return str(failure), True
+    except git_access.Failure as failure:
+        return str(failure), failure.cause not in git_access.AWAY
 
 
 def trouble_in(checkout: str) -> Optional[str]:
-    """Why Suede cannot work on a project, with what clears it, or None. Without an `origin`, or on GitHub, there is
-    nothing to ask."""
-    found = "Suede cannot work on %s yet. %s"
+    """What `asked_of_suede` found, for a person to read. Without an `origin`, or on GitHub, there is nothing to ask."""
     try:
         if not lib.origins(checkout) or not host_choice.is_tangled(checkout):
             return None
-        with identity.acting_as_suede():
-            trouble = tangled.worker_trouble(checkout)
-            if not trouble:
-                git_access.check(checkout)
-                return None
-    except (Offline, NotInstalled) as failure:
-        found = "It was not checked whether Suede can work on %s: %s"
-        trouble = str(failure)
-    except (Failure, git_access.Failure) as failure:
-        trouble = str(failure)
+        trouble, checked = asked_of_suede(checkout)
+    except Failure as failure:
+        trouble, checked = str(failure), True
+    if not trouble:
+        return None
+    found = "Suede cannot work on %s yet. %s" if checked else "It was not checked whether Suede can work on %s: %s"
     return (found + "\nOnce that is cleared, `suede add %s` checks it again.") % (
         lib.project_name(checkout), trouble, shlex.quote(checkout))
+
+
+def asked_at(address: str, object_format: str) -> Tuple[Optional[str], bool]:
+    """What `asked_of_suede` finds for a project with this `origin`, asked from a repository of its own."""
+    with tempfile.TemporaryDirectory(prefix="suede-reach-") as folder:
+        for command in (["init", "--quiet", "--template=", "--object-format=" + object_format],
+                        ["remote", "add", "origin", address]):
+            subprocess.run(["git"] + command, cwd=folder, check=True)
+        # A knot of one's own has an address that does not say that it is Tangled's.
+        lib.replace_file(os.path.join(folder, lib.CONTRACT_FILE),
+                         lib.json_text({host_choice.SETTING: host_choice.TANGLED}))
+        return asked_of_suede(folder)

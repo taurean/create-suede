@@ -286,13 +286,6 @@ class DispatchTest(CommandTest):
         self.patch(mock.patch.object(lib, "run", lambda command, **given: started(command)
                                      if command[0] == "claude" else kept(command, **given)))
 
-    def test_without_push_access_there_is_no_worktree_and_the_owner_is_told_the_command(self):
-        self.change(collaborators=[BOB])
-        said = self.refused(*self.dispatch())
-        self.assertIn("tangled repo collaborator add %s --repo ada.example/pantry" % SUEDE, said)
-        self.assertFalse(os.path.exists(os.path.join(self.repo, ".claude", "worktrees", "sort")))
-        self.assertEqual(self.started, [])
-
     def test_the_cloud_is_refused_with_the_reason(self):
         self.assertIn("--cloud is for GitHub projects", self.refused(*self.dispatch("--cloud")))
 

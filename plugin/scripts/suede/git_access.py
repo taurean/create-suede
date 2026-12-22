@@ -35,23 +35,35 @@ PROGRESS = re.compile(r"(remote: )?((Enumerating|Counting|Compressing|Receiving|
                       r"using|Total \d+ \(delta)")
 NO_ANSWER = "no answer"
 REFUSED = "login refused"
+MISSING = "no such repository"
+UNKNOWN_HOST = "unknown host"
+NO_CONNECTION = "cannot connect"
+# The remote was not reached, so it said nothing of who may do what.
+AWAY = (NO_ANSWER, UNKNOWN_HOST, NO_CONNECTION)
+# What Tangled's git says to an account that it knows.
+MAY_NOT_PUSH = "aren't authorized to push"
 # The first pattern that git's words match names the cause.
 CAUSES = tuple((cause, re.compile(pattern, re.IGNORECASE)) for cause, pattern in (
-    ("unknown host", r"could not resolve (host|proxy)|nodename nor servname|name or service not known"),
+    (UNKNOWN_HOST, r"could not resolve (host|proxy)|nodename nor servname|name or service not known"),
     (NO_ANSWER, r"timed out during banner exchange|operation too slow|operation timed out after"),
     (REFUSED, r"permission denied \(|permission to \S+ denied|authentication failed|terminal prompts disabled|"
               r"could not read (username|password)|access denied|returned error: 40[13]|"
-              r"too many authentication failures|aren't authorized to push"),
-    ("no such repository", r"repository\b.*\bnot found|does not appear to be a git repository|returned error: 404"),
+              r"too many authentication failures|" + MAY_NOT_PUSH),
+    (MISSING, r"repository\b.*\bnot found|does not appear to be a git repository|returned error: 404"),
     ("cannot connect, because the key of this host is not known here or has changed; connect to it once with `ssh`",
      r"host key verification failed"),
-    ("cannot connect", r"failed to connect|couldn't connect|connect to host|"
-                       r"connection (refused|closed|reset|timed out)|tunnel failed|network is unreachable|no route to host|\bssl\b|\btls\b|certificate"),
+    (NO_CONNECTION, r"failed to connect|couldn't connect|connect to host|"
+                    r"connection (refused|closed|reset|timed out)|tunnel failed|network is unreachable|no route to host|\bssl\b|\btls\b|certificate"),
 ))
 
 
 class Failure(Exception):
-    """A remote was not reached, or refused. The message names it, the likely cause, and what git said."""
+    """A remote was not reached, or refused. The message names it, the likely cause, and what git said. `cause` is one of
+    CAUSES, or None. `may_not_push` says that a refusal was of the push alone, and not of the login."""
+
+    def __init__(self, message: str, cause: Optional[str] = None, may_not_push: bool = False):
+        super().__init__(message)
+        self.cause, self.may_not_push = cause, may_not_push
 
 
 def environment(cwd: Optional[str]) -> Dict[str, str]:
@@ -92,14 +104,19 @@ def address_of(remote: str, cwd: str, env: Dict[str, str], pushes: bool = False)
 
 
 def over_ssh(address: str) -> List[Tuple[str, str]]:
-    """The git setting that makes an address on Tangled one for ssh as `git`; none when it is that already. Tangled
-    knows an account there by its key. Under a handle it takes only the keys of that one account."""
-    web = WEB_HOST.match(address)
-    if web:
-        host = web.group(2).lower()
-        return [("url.git@%s:.insteadOf" % ("tangled.org" if TANGLED_KNOT.fullmatch(host) else host), web.group(0))]
-    start, as_git = _login(address)
+    """The git setting that makes an address on Tangled one for ssh as `git`; none when it is that already."""
+    start, as_git = _as_git(address)
     return [("url.%s.insteadOf" % as_git, start)] if start != as_git else []
+
+
+def _as_git(address: str) -> Tuple[str, str]:
+    """What an address on Tangled has before its path, and what leads there over ssh as `git`. Tangled knows an account
+    there by its key. Under a handle it takes only the keys of that one account."""
+    web = WEB_HOST.match(address)
+    if not web:
+        return _login(address)
+    host = web.group(2).lower()
+    return web.group(0), "git@%s:" % ("tangled.org" if TANGLED_KNOT.fullmatch(host) else host)
 
 
 def _login(address: str) -> Tuple[str, str]:
@@ -125,37 +142,57 @@ def cause_of(said: str) -> Optional[str]:
 
 def run(args: List[str], cwd: str, remote: str = "origin", more: Optional[Dict[str, str]] = None) -> str:
     """Runs `git <args>` against the remote and returns what it printed, without its progress. `more` is what the
-    environment has besides."""
+    environment has besides. When Tangled does not let whoever acts in, the failure says what does."""
+    env = environment(cwd)
+    try:
+        return _run(args, cwd, remote, env, more or {})
+    except Failure as failure:
+        raise Failure(str(failure) + _way_in(cwd, remote, env, failure), failure.cause, failure.may_not_push)
+
+
+def _run(args: List[str], cwd: str, remote: str, env: Dict[str, str], more: Dict[str, str]) -> str:
     # A list of refs is short, so there a pause is as good as no answer.
     stall = STALL_SECONDS if args[0] in TRANSFERS else ANSWER_SECONDS
-    env = environment(cwd)
     with tempfile.TemporaryDirectory(prefix="suede-git-") as folder:
         attempt = _Attempt(folder)
-        silent = attempt.wait(args, cwd, stall, dict(env, **(more or {})))
+        silent = attempt.wait(args, cwd, stall, dict(env, **more))
         if silent is None and attempt.code == 0:
             return "\n".join(line for line in attempt.lines() if not PROGRESS.match(line)).strip()
         lines = attempt.lines()
         address = address_of(remote, cwd, env, args[0] == "push")
         if silent is not None:
-            cause = "%s for %d seconds" % (NO_ANSWER, round(silent))
+            cause, detail = NO_ANSWER, " for %d seconds" % round(silent)
         else:
             lines = [line for line in lines if not PROGRESS.match(line)]
             # What a hook printed says nothing about the remote.
-            cause = None if attempt.ran_a_hook() else cause_of("\n".join(lines))
-        if cause and cause.startswith(NO_ANSWER) and protocol_of(address) == "ssh":
-            cause += "; a key or its agent may be waiting for your approval"
-        raise Failure("`git %s` failed with %s (%s, over %s)%s\n%s%s" % (
-            args[0], without_sign_in(remote), address, protocol_of(address), ": " + cause if cause else "",
-            "Git said:\n" + without_sign_in("\n".join(lines).strip()) if any(lines) else "Git said nothing.",
-            _way_in(cwd, address_of(remote, cwd, env)) if cause == REFUSED else ""))
+            cause, detail = None if attempt.ran_a_hook() else cause_of("\n".join(lines)), ""
+        if cause == NO_ANSWER and protocol_of(address) == "ssh":
+            detail += "; a key or its agent may be waiting for your approval"
+        raise Failure("`git %s` failed with %s (%s, over %s)%s\n%s" % (
+            args[0], without_sign_in(remote), address, protocol_of(address), ": " + cause + detail if cause else "",
+            "Git said:\n" + without_sign_in("\n".join(lines).strip()) if any(lines) else "Git said nothing."),
+            cause, cause == REFUSED and any(MAY_NOT_PUSH in line for line in lines))
 
 
-def _way_in(cwd: str, address: str) -> str:
-    """What lets whoever acts in, after Tangled refused their login."""
-    if not host_choice.is_tangled(cwd):
+def check_push(cwd: str) -> None:
+    """Raises Failure unless whoever acts may push to the project's `origin` on Tangled. It opens what a push opens and
+    leaves after the list of branches, so nothing changes there, and no hook of the project runs. A push that sends
+    nothing does not do: git fails it on a repository without commits."""
+    env = environment(cwd)
+    address = address_of("origin", cwd, env, pushes=True)
+    start, as_git = _as_git(address)
+    address = as_git + address[len(start):]
+    _run(["ls-remote", "--upload-pack=git-receive-pack", address], cwd, address, env, {})
+
+
+def _way_in(cwd: str, remote: str, env: Dict[str, str], failure: Failure) -> str:
+    if failure.cause not in (REFUSED, MISSING) or not host_choice.is_tangled(cwd):
         return ""
     if identity.is_suede():
-        return "\nTangled refused Suede's own key. " + _suedes_way_in(cwd)
+        return _suedes_way_in(cwd)
+    if failure.cause == MISSING or failure.may_not_push:
+        return ""
+    address = address_of(remote, cwd, env)
     start, as_git = _login(address)
     if start == as_git:
         return ""
@@ -168,10 +205,10 @@ def _suedes_way_in(cwd: str) -> str:
     # Every hook loads this module, and no hook needs a host.
     from . import host
     try:
-        return host.worker_trouble(cwd) \
-            or "Its account may push there, so the key is not on that account. " + identity.sign_in_command()
+        trouble = host.worker_trouble(cwd)
     except host_types.Failure as failure:
-        return str(failure)
+        trouble = str(failure)
+    return "\n" + trouble if trouble else ""
 
 
 def check(cwd: str, remote: str = "origin") -> None:

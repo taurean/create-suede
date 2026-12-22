@@ -15,8 +15,8 @@ import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
 from . import attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
-    identity, installation, ledger, lib, local_changes, lsp, night, notes, overview, projects, rogue, session, sim, \
-    tangled_login, terminal, turn, verify
+    identity, installation, ledger, lib, local_changes, lsp, night, notes, overview, projects, rogue, session, \
+    sim, tangled, tangled_login, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -313,7 +313,7 @@ def cmd_dispatch(args) -> None:
     if args.fix_round and (args.cloud or args.role != "build"):
         fail("--fix-round resumes a local builder session; it cannot be combined with %s"
              % ("--cloud" if args.cloud else "--role " + args.role))
-    hosts = committed_allowed_hosts(repo)
+    hosts = worker_hosts(repo)
     running = [value for value in load_tasks().values() if value.get("status") == "running"]
     if len(running) >= MAX_WORKERS and not args.force:
         fail("%d workers already running (%s); the cap is %d. Wait, or `suede close <task-id>` a dead one."
@@ -430,6 +430,13 @@ def worker_authorship(repo: str) -> Dict[str, str]:
     """On Tangled a worker's commits are Suede's."""
     with explained("no session started"):
         return identity.authorship() if host.name(repo) == host.TANGLED else {}
+
+
+def worker_hosts(repo: str) -> List[str]:
+    """The hosts that a worker reaches besides those of the machine's settings, which have GitHub's."""
+    hosts = committed_allowed_hosts(repo)
+    with explained("no session started"):
+        return list(dict.fromkeys(hosts + tangled.worker_hosts(repo))) if host.name(repo) == host.TANGLED else hosts
 
 
 def needs_scorecard(args) -> bool:

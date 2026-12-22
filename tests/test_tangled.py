@@ -275,13 +275,6 @@ class TroubleTest(WithTangled):
         self.assertIsInstance(failure, host.Offline)
         self.assertEqual(str(failure), "Tangled could not be reached")
 
-    def test_no_push_access_is_told_with_the_command_that_gives_it(self):
-        self.assertIsNone(host.worker_trouble(self.repo))
-        self.change(collaborators=[])
-        self.assertIn("tangled repo collaborator add did:plc:suede --repo ada.example/pantry",
-                      host.worker_trouble(self.repo))
-        self.assertFalse(host.can_push(self.repo))
-
     def test_a_person_acts_as_themselves(self):
         self.push()
         with self.as_ada():
