@@ -11,8 +11,6 @@ import subprocess
 import sys
 import tempfile
 import time
-import urllib.parse
-import urllib.request
 import xml.etree.ElementTree as ElementTree
 from typing import Dict, List, NamedTuple, Optional
 
@@ -253,6 +251,9 @@ def pr_body() -> Optional[str]:
 
 
 def tangled_body(uri: str) -> str:
+    # Every hook of a session loads this module, and these would make each of them start a quarter slower.
+    import urllib.parse
+    import urllib.request
     try:
         with urllib.request.urlopen(TANGLED_PULL_REQUEST + urllib.parse.quote(uri, safe=""), timeout=30) as answer:
             ticket = json.load(answer)
