@@ -116,7 +116,7 @@ and `IMPOSSIBLE.md` ship in the npm package.
   repository whose visibility is not known counts as private.
 - `python3 tests/live_tangled.py` checks the client against the real Tangled with real
   accounts, from the sign-ins to a merge. Only the owner runs it. With the stand-in's path in
-  `SUEDE_STAND_IN_FOR_TANGLED`, anyone may.
+  `SUEDE_STAND_IN_FOR_TANGLED` and a scratch `HOME`, anyone may.
 - `agents.py` is the only file that asks `claude` which sessions are open, or ends one.
   It ends only a background session that Suede's record ties to the task and role, or
   to the night. What a person opened in a terminal is not one.

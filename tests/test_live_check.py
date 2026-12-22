@@ -1,5 +1,6 @@
 """The check that the owner runs against the real Tangled, run here against the stand-in."""
 import contextlib
+import glob
 import io
 import os
 import re
@@ -8,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from suede import identity, lib, tangled, tangled_client
+from suede import guard, identity, lib, tangled, tangled_client
 from tests import live_tangled, services
 from tests.tangled import ADA, STAND_IN, environment, send, stand_in, without_signatures
 
@@ -28,7 +29,7 @@ class LiveCheckTest(unittest.TestCase):
         run = lib.run
         self.addCleanup(lib.set_root, "")
         for patcher in (mock.patch.dict(os.environ, {
-                            **environment(base), tangled_client.STAND_IN: STAND_IN,
+                            **environment(base), "HOME": os.path.join(base, "home"), tangled_client.STAND_IN: STAND_IN,
                             "SUEDE_STATE_DIR": self.state, identity.SWITCH: identity.SUEDE}),
                         mock.patch.object(tangled_client, "send", self.send),
                         mock.patch.object(lib, "run", lambda command, **how: self.browser.open(command[1])
@@ -74,6 +75,23 @@ class LiveCheckTest(unittest.TestCase):
         for session in services.oauth(self.folder)["sessions"]:
             for secret in (session["access"], session["refresh"]):
                 self.assertNotIn(secret, self.said)
+
+    def test_claude_can_read_neither_login_while_it_runs(self):
+        found = {}
+
+        def look():
+            found.update({who: glob.glob(os.path.join(lib.STATE_DIR, "tangled-logins", who, "did:*.json"))
+                          for who in ("person", "suede")})
+            raise tangled_client.NoAccess("both are signed in, which is enough here")
+        self.happens = {"/xrpc/org.tangled.repo.createRepo": look}
+        self.run_check()
+        lib.set_root("")  # as in the session that would read them
+        denied = os.path.join(os.path.expanduser("~"), ".suede", "tangled-logins")  # what the managed settings name
+        for who in ("person", "suede"):
+            (login,) = found[who]
+            self.assertTrue(login.startswith(denied + os.sep), login)
+            self.assertIn("login on Tangled", guard.check_file_tool("Read", login))
+        self.assertEqual(os.listdir(denied), [])
 
     def assert_cleaned_up_after(self, part, does, said):
         """`does` happens once, when a request that has `part` is made."""

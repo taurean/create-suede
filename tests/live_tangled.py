@@ -5,10 +5,11 @@
 
 Both accounts are asked for in the browser. It makes a private repository for you and lets Suede in. There Suede opens an
 issue and a pull request, waits for its CI and merges it. You push with the ssh key that git uses for you, and Suede with
-its own. Then the repository is deleted. The logins are in a folder of their own, so it neither uses nor changes the ones
-of this Mac, and it ends them. Clean-up takes only what it made, also after a failure or Ctrl-C.
+its own. Then the repository is deleted. The logins are in a folder of their own beside the ones of this Mac, where Claude
+can read neither, so it neither uses nor changes those, and it ends its own. Clean-up takes only what it made, also after a failure or Ctrl-C.
 
-With SUEDE_STAND_IN_FOR_TANGLED set to tests/stand-ins/tangled-services, it runs against that instead.
+With SUEDE_STAND_IN_FOR_TANGLED set to tests/stand-ins/tangled-services, and HOME to a scratch folder, it runs against
+that instead.
 """
 import contextlib
 import os
@@ -242,10 +243,13 @@ def main(words):
     if lib.in_claude_session() and not os.environ.get(tangled_client.STAND_IN):
         sys.exit("This signs in to real accounts and writes to Tangled, so it is for the owner to run, in their own "
                  "terminal.")
-    with tempfile.TemporaryDirectory(prefix="suede-live-check-") as folder:
-        # They would lead to logins that are in use, and have Suede act where the person does.
-        for name in ("SUEDE_STATE_DIR", identity.SWITCH):
-            os.environ.pop(name, None)
+    # They would lead to logins that are in use, and have Suede act where the person does.
+    for name in ("SUEDE_STATE_DIR", identity.SWITCH):
+        os.environ.pop(name, None)
+    lib.set_root("")
+    # The guard, the sandbox and the `Read` rules keep Claude out of this folder and all that is in it.
+    os.makedirs(identity.sessions_folder(), 0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="live-check-", dir=identity.sessions_folder()) as folder:
         lib.set_root(folder)
         os.makedirs(lib.STATE_DIR)
         tangled.Client = tangled_client.Client = Remembering
