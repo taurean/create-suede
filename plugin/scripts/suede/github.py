@@ -442,6 +442,10 @@ def sign_in_advice() -> Optional[str]:
     return None
 
 
+def recorded_merges() -> List[str]:
+    return []
+
+
 def landed(_root: str, _pr: PullRequest) -> bool:
     """GitHub merges in one step."""
     return False

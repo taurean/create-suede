@@ -3,6 +3,7 @@ repository `pantry` of `ada.example` in which Suede's account is a collaborator.
 import contextlib
 import importlib.machinery
 import importlib.util
+import io
 import json
 import os
 import subprocess
@@ -10,8 +11,9 @@ import tempfile
 import unittest
 from unittest import mock
 
-from suede import identity, lib, tangled
+from suede import cli, identity, lib, tangled
 from tests.copies import built, copy_into
+from tests.test_checks_and_gate import GOOD_BODY
 
 STAND_IN = os.path.join(os.path.dirname(os.path.abspath(__file__)), "stand-ins", "tangled")
 
@@ -27,7 +29,7 @@ stand_in = load_stand_in()
 ADA, SUEDE, BOB = stand_in.ADA, stand_in.SUEDE, stand_in.BOB
 ORIGIN = "git@tangled.org:ada.example/pantry"
 PASSWORD = "open-sesame"
-AS_SUEDE = {identity.SWITCH: identity.SUEDE}
+AS_SUEDE = {identity.SWITCH: identity.SUEDE, "CLAUDE_CODE_SESSION_ID": "a-session"}
 
 
 def git(cwd, *args, **more):
@@ -90,6 +92,18 @@ def layout(base, object_format="sha1"):
     os.remove(os.path.join(env["STAND_IN_TANGLED"], "calls"))
 
 
+def layout_with_a_pull_request(base):
+    """The task's branch is pushed, and Suede opened its pull request, which is green."""
+    layout(base)
+    env, worktree = environment(base), os.path.join(base, "pantry", ".claude", "worktrees", "list")
+    git(worktree, "push", "-q", "origin", "HEAD:refs/heads/worktree-list", env=env)
+    git(worktree, "fetch", "-q", "origin", env=env)
+    stand_in.answer(["pull", "create", "--title", "Add the list", "--body", "-", "--from", "worktree-list", "--to",
+                     "main", "--repo", "ada.example/pantry"],
+                    dict(env, TANGLED_STATE_DIR=os.path.join(base, "state", identity.LOGIN)),
+                    GOOD_BODY + "\n<!-- suede: tier=R1 task=list -->\n")
+
+
 def layout_sha256(base):
     layout(base, "sha256")
 
@@ -113,12 +127,37 @@ class WithTangled(unittest.TestCase):
         self.knot = os.path.join(self.folder, "knot", "ada.example", "pantry")
         self.patch(mock.patch.dict(os.environ, dict(environment(self.base), **AS_SUEDE)))
         self.patch(mock.patch.object(lib, "STATE_DIR", os.path.join(self.base, "state")))
+        self.patch(mock.patch.dict(os.environ, SUEDE_PROJECTS=os.path.join(self.base, "projects.json")))
         self.patch(mock.patch.object(tangled, "start", start))
         self.patch(mock.patch.object(tangled, "SECONDS_TO_SHOW", 0))
+        self.patch(mock.patch.object(cli, "listed_sessions", return_value=([], "")))
         tangled.forget()
         self.addCleanup(tangled.forget)
         self.addCleanup(os.chdir, os.getcwd())
         os.chdir(self.worktree)
+
+    def suede(self, *argv):
+        """Runs a command as `suede` does; returns what it printed, or fails the test with why it stopped."""
+        said, stopped = self.suede_ends(*argv)
+        self.assertIsNone(stopped, said)
+        return said
+
+    def refused(self, *argv):
+        """Why the command stopped."""
+        said, stopped = self.suede_ends(*argv)
+        self.assertIsNotNone(stopped, said)
+        return stopped
+
+    def suede_ends(self, *argv):
+        tangled.forget()
+        printed, stopped = io.StringIO(), None
+        with contextlib.redirect_stdout(printed), contextlib.redirect_stderr(printed):
+            try:
+                cli.main(list(argv))
+            except SystemExit as error:
+                stopped = str(error)
+        self.printed = printed.getvalue()
+        return self.printed, stopped
 
     def patch(self, patcher):
         patcher.start()
@@ -127,7 +166,8 @@ class WithTangled(unittest.TestCase):
     @contextlib.contextmanager
     def as_ada(self):
         with mock.patch.dict(os.environ):
-            del os.environ[identity.SWITCH]
+            for name in AS_SUEDE:
+                del os.environ[name]
             tangled.forget()
             yield
         tangled.forget()
@@ -166,7 +206,7 @@ class WithTangled(unittest.TestCase):
     def base_moves(self, name="elsewhere.txt", message=None):
         """Someone else pushes to the base, from a clone of their own."""
         clone = os.path.join(self.base, "clone-of-" + name)
-        git(self.base, "clone", "-q", self.knot, clone)
+        git(self.base, "clone", "-q", "-c", "user.name=Ada", "-c", "user.email=ada@example.com", self.knot, clone)
         pushed = commit(clone, name, message=message)
         git(clone, "push", "-q", "origin", "main")
         return pushed

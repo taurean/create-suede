@@ -587,7 +587,11 @@ def _push_base(root: str, tree: str, pr: PullRequest, commit: str) -> None:
         git_access.run(["push", "origin", "%s:refs/heads/%s" % (commit, pr.base)], tree, more={ALLOW_BASE_PUSH: "1"})
     except git_access.Failure as failure:
         # The connection can drop after the push has landed.
-        _fetch(root, pr.base)
+        try:
+            _fetch(root, pr.base)
+        except Failure:
+            raise Unfinished("%s may be merged: the connection dropped during the push. Run the same command again, "
+                             "which finds out and goes on from there\n%s" % (pr.shown, failure))
         if _is_on_base(root, commit, pr.base):
             return
         moved = _git(root, ["rev-parse", "origin/" + pr.base]) != before

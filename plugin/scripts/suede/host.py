@@ -116,6 +116,11 @@ def merge(root: str, pr: PullRequest) -> None:
     _of(root).merge(root, pr)
 
 
+def recorded_merges(root: str) -> List[str]:
+    """The merge commits that Suede made on this Mac, where it makes them itself."""
+    return _of(root).recorded_merges()
+
+
 def landed(root: str, pr: PullRequest) -> bool:
     return _of(root).landed(root, pr)
 

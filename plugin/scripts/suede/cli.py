@@ -14,7 +14,7 @@ import tempfile
 import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
-from . import attestation, backup, checks, clock, finish, gate, git_access, home, host, host_choice, identity, installation, ledger, lib, \
+from . import attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, identity, installation, ledger, lib, \
     lsp, night, notes, overview, projects, session, sim, terminal, turn, verify
 from .installation import fail, read_text
 
@@ -303,6 +303,7 @@ def cmd_dispatch(args) -> None:
     except git_access.Failure as failure:
         fail("no session started: %s" % failure)
     args.issue, args.fixes = (resolved(repo, ident, "no session started") for ident in (args.issue, args.fixes))
+    audit.run(repo)
     if tonight:
         refuse_night_dispatch(repo, args, tonight)
     register_project(repo)
@@ -1591,6 +1592,7 @@ def merge(args, automatic: bool) -> Tuple[str, host.PullRequest]:
     tonight = night_here()
     root = repo_here(args)
     contract = lib.load_contract(lib.main_checkout(root))
+    audit.run(root)
     pr = find_pr(root, args.pr) or fail("cannot read PR %s" % args.pr)
     with explained("not merged"):
         # The gate has passed already, and the merge is on the base. Only what follows it is left.
@@ -1839,6 +1841,7 @@ def projects_for_the_night() -> List[str]:
     qualified, lacking, events = [], [], ledger.read_events()
     for name in sorted(read_projects()):
         try:
+            audit.run(project_repo(name))
             blockers = night_project_blockers(project_repo(name), name, events)
         except SystemExit as unreadable:  # one project that cannot be read does not hold up the others
             lacking.append("%s: %s" % (name, unreadable))
@@ -2404,6 +2407,9 @@ def build_parser() -> argparse.ArgumentParser:
     whether.add_argument("--no-backup", action="store_true",
                          help="do not back it up, or stop doing so; nothing on GitHub is deleted")
     setup.add_argument("--sign-commits", action="store_true", help="have Claude's commits signed, as your git signs yours")
+    setup.add_argument("--tangled", metavar="HANDLE",
+                       help="sign Suede in to Tangled with an account of its own; asks for its app password")
+    setup.add_argument("--key", metavar="PATH", help="the ssh key of that account; needed the first time")
     update = add("update", installation.cmd_update, "bring this machine to the npm package's version of Suede")
     update.add_argument("--allow-older", action="store_true", help="also when that version is older")
     add("doctor", installation.cmd_doctor, "check the installation")
