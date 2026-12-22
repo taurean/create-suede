@@ -105,6 +105,8 @@ TANGLED_ALLOWED = {
 }
 # The label that marks a stopped pull request, by its name or its key.
 TANGLED_STOPPED = re.compile(r"suede\W+stopped", re.IGNORECASE)
+# A key like this does not tell which label it is, so it may be that one.
+TANGLED_RECORD_KEY = r"[2-7][2-7a-z]{12}"
 TANGLED_REASONS = {
     "auth": "credentials are the user's to manage",
     "git": "this prints a credential",
@@ -379,9 +381,12 @@ def check_tangled(args: List[str]) -> Optional[str]:
     kind, verb = (kinds + [None])[0], (words[1:] + [None])[0]
     if kind == "api":
         return check_tangled_api(args)
-    if "label" in (kind, verb) and ("--clear" in args or any(map(TANGLED_STOPPED.search, args))):
+    if "label" in (kind, verb) and (
+            "--clear" in args or any(map(TANGLED_STOPPED.search, args))
+            or re.search(r"(^|\s)(--remove|-[qv]*r)[=\s]?%s(\s|$)" % TANGLED_RECORD_KEY, " ".join(args))
+            or (kind, verb) == ("label", "edit") and any(re.fullmatch(TANGLED_RECORD_KEY, word) for word in words)):
         return "`tangled` may not change the label `suede: stopped`: it holds the merge of a stopped task, and " \
-            "`suede pr` puts it on and takes it off"
+            "`suede pr` puts it on and takes it off. Name any other label by its name"
     if verb is None or kind == "help" or kind in TANGLED_ALLOWED and verb in TANGLED_READS | TANGLED_ALLOWED[kind]:
         return None
     if (kind, verb) in (("repo", "create"), ("repo", "new")):
