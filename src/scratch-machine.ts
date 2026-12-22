@@ -1,4 +1,4 @@
-/** For the tests: a folder that stands in for a Mac with Suede set up, and a stand-in for GitHub. */
+/** For the tests: a folder that stands in for a Mac with Suede set up, and stand-ins for GitHub and Tangled. */
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import {
 	chmodSync,
@@ -45,6 +45,7 @@ export class ScratchMachine {
 	readonly root = realpathSync(mkdtempSync(join(tmpdir(), 'suede-machine-')));
 	readonly home = join(this.root, 'home');
 	readonly github = join(this.root, 'github');
+	readonly tangled = join(this.root, 'tangled');
 	/** Programs that stand in for the real ones, before the rest of PATH. */
 	readonly programs = join(this.root, 'programs');
 	/** The git address that `suede new` takes its template from. */
@@ -81,6 +82,10 @@ export class ScratchMachine {
 			TMPDIR: process.env.TMPDIR,
 			SHELL: '/bin/zsh',
 			STAND_IN_GH: this.github,
+			STAND_IN_TANGLED: this.tangled,
+			GIT_CONFIG_COUNT: '1',
+			GIT_CONFIG_KEY_0: `url.${this.tangled}/knot/.insteadOf`,
+			GIT_CONFIG_VALUE_0: 'git@tangled.org:',
 			SUEDE_TEMPLATE: this.template,
 			...this.variables
 		};
@@ -139,6 +144,14 @@ export class ScratchMachine {
 		const result = change(project);
 		write(path, JSON.stringify(project));
 		return result;
+	}
+
+	/** Runs the stand-in for `tangled`, and gives what it prints. */
+	askTangled(...args: string[]): string {
+		return execFileSync(join(STAND_INS, 'tangled'), args, {
+			encoding: 'utf8',
+			env: this.environment
+		});
 	}
 
 	private run(folder: string, program: string, args: string[]): Ran {

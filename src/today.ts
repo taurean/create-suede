@@ -99,6 +99,11 @@ function actions(context: Context, overview: Overview): Choice<Action>[] {
 	];
 }
 
+function hostsOf(overview: Overview): string {
+	const hosts = usable(overview).filter(({ on_github }) => on_github);
+	return [...new Set(hosts.map(({ host }) => host))].sort().join(' and ') || 'your projects';
+}
+
 /** How many rows the lines take in this terminal, which wraps a long one. */
 function rowsOf(lines: string[]): number {
 	const width = process.stdout.columns;
@@ -107,12 +112,12 @@ function rowsOf(lines: string[]): number {
 		.reduce((sum, rows) => sum + rows, 0);
 }
 
-/** Shows what this Mac knows while GitHub is asked, and takes it away again for the full answer. */
+/** Shows what this Mac knows while the hosts are asked, and takes it away again for the full answer. */
 async function readWithPreview(context: Context): Promise<Overview> {
 	let preview: string[] = [];
 	try {
 		return await readOverviewInSteps(context, (known) => {
-			preview = [...linesOf(needs(context, known)), paint('dim', 'Asking GitHub…')];
+			preview = [...linesOf(needs(context, known)), paint('dim', `Asking ${hostsOf(known)}…`)];
 			console.log(preview.join('\n'));
 		});
 	} finally {
@@ -124,7 +129,7 @@ async function readWithPreview(context: Context): Promise<Overview> {
 export async function runToday(context: Context): Promise<void> {
 	const overview = context.canAsk
 		? await readWithPreview(context)
-		: await readOverview(context, { askGitHub: true });
+		: await readOverview(context, { askHost: true });
 	const found = needs(context, overview);
 	if (overview.github) {
 		console.log(`${overview.github}, so this is what this Mac knows.`);

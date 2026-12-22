@@ -4,16 +4,19 @@ import { join } from 'node:path';
 import { register } from './add.ts';
 import { askText, choose } from './ask.ts';
 import type { Context } from './context.ts';
+import { isInstalled } from './exec.ts';
+import { clone, nameOf } from './host.ts';
 import { readOverview } from './projects.ts';
-import { clone, listRepositories, nameOf } from './remote.ts';
+import { listRepositories } from './remote.ts';
 import { sayDone, tildify, whileWorking } from './style.ts';
 
-const MISSING = 'suede clone needs a repository: a URL, or <owner>/<name> on GitHub';
+const MISSING = 'suede clone needs a repository: its URL on Tangled or GitHub, or <owner>/<name>';
 
 async function chooseRepository(context: Context, listed: Set<string>): Promise<string> {
-	const yours = context.canAsk
-		? await whileWorking('Asking GitHub for your repositories', listRepositories)
-		: [];
+	const yours =
+		context.canAsk && (await isInstalled('gh'))
+			? await whileWorking('Asking GitHub for your repositories', listRepositories)
+			: [];
 	const chosen = await choose<string | undefined>(context, {
 		message: 'Clone which repository?',
 		missing: MISSING,

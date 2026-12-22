@@ -1,13 +1,13 @@
 import type { Flags } from './args.ts';
 import { askYesOrNo, choose, chooseMany, requireSomeoneToAsk } from './ask.ts';
 import { Exit, type Context } from './context.ts';
+import { issueIn, linkIn, NO_REMOTE, withoutLink } from './host.ts';
 import { askLocked, runLocked } from './locked-copy.ts';
 import {
 	chooseProject,
 	findProject,
 	findTask,
-	issueNumber,
-	numberIn,
+	keyOf,
 	projectHere,
 	readOverview,
 	requireProject,
@@ -17,13 +17,13 @@ import {
 	type Reference
 } from './projects.ts';
 import { paint, whileWorking } from './style.ts';
-import { withGitHub } from './target.ts';
+import { withHost } from './target.ts';
 
 /** What removing a task's worktree would mean, from `as_data` in `plugin/scripts/suede/removal.py`. */
 interface Candidate {
 	name: string;
 	label: string;
-	/** Null when a squash merge is possible and GitHub could not say. */
+	/** Null when a squash merge is possible and the host could not say. */
 	merged: boolean | null;
 	/** What would be deleted for good, as one line; empty when nothing would. */
 	losses: string;
@@ -61,9 +61,9 @@ function hintFor({ merged, losses }: Candidate): string {
 	return losses ? 'merged, but holds more' : 'merged';
 }
 
-function sayWhatStays(kept: Candidate[]): void {
+function sayWhatStays(kept: Candidate[], { host }: Project): void {
 	for (const { label, merged, keep } of kept) {
-		const why = keep ?? 'it may be merged, but GitHub could not be asked';
+		const why = keep ?? `it may be merged, but ${host} could not be asked`;
 		if (merged !== false || keep) console.log(paint('dim', `Kept ${label}: ${why}.`));
 	}
 }
@@ -89,7 +89,10 @@ export async function runPrune(context: Context, words: string[], flags: Flags):
 	);
 	const { worktrees } = JSON.parse(said) as { worktrees: Candidate[] };
 	const removable = worktrees.filter(({ merged, keep }) => merged !== null && keep === null);
-	sayWhatStays(worktrees.filter((candidate) => !removable.includes(candidate)));
+	sayWhatStays(
+		worktrees.filter((candidate) => !removable.includes(candidate)),
+		project
+	);
 	if (removable.length === 0) {
 		console.log('Nothing to prune.');
 		return;
@@ -118,13 +121,13 @@ async function chooseIssue(
 	overview: Overview,
 	project: Project
 ): Promise<string> {
-	const { name, issues } = await withGitHub(context, project, 'Nothing closed.');
-	if (!issues) throw new Error(`${name} has no GitHub remote, so it has no issues.`);
+	const { name, issues } = await withHost(context, project, 'Nothing closed.');
+	if (!issues) throw new Error(`${name} ${NO_REMOTE}, so it has no issues.`);
 	const here = project === projectHere(overview) ? taskHere(overview)?.issue : undefined;
 	if (issues.length === 0) throw new Error(`${name} has no open issues.`);
 	const { id } = await choose(context, {
 		message: 'Close which issue?',
-		missing: `suede close needs an issue of ${name}: ${issues.map(({ shown }) => numberIn(shown)).join(', ')}`,
+		missing: `suede close needs an issue of ${name}: ${issues.map(({ shown }) => keyOf(shown)).join(', ')}`,
 		options: issues
 			.sort((a, b) => Number(b.id === here) - Number(a.id === here))
 			.map((value) => ({
@@ -136,9 +139,11 @@ async function chooseIssue(
 	return String(id);
 }
 
-/** The id of an issue, or the number typed for one that no task here was started for. */
-function readIssue(project: Project, text: string): string {
-	const issue = findTask(project, text)?.issue ?? issueNumber(text);
+/** The id of an issue, or what was typed for one that no task here was started for. */
+async function readIssue(project: Project, given: string): Promise<string> {
+	const text = await withoutLink(project.checkout, given);
+	// The locked copy refuses a link into another repository.
+	const issue = findTask(project, text)?.issue ?? issueIn(text) ?? (linkIn(text) && text);
 	if (issue === undefined) {
 		throw new Error(`${project.name} has no task called ${text} that has an issue.`);
 	}
@@ -154,10 +159,11 @@ async function readClosing(
 	const named = first === undefined ? undefined : findProject(overview, first);
 	if (first !== undefined && second !== undefined) {
 		const project = requireProject(overview, first);
-		return { project: project.name, issue: readIssue(project, second) };
+		return { project: project.name, issue: await readIssue(project, second) };
 	}
 	const here = named ?? projectHere(overview);
-	if (first !== undefined && !named && !issueNumber(first) && !(here && findTask(here, first))) {
+	const isIssue = first !== undefined && Boolean(issueIn(first) ?? linkIn(first));
+	if (first !== undefined && !named && !isIssue && !(here && findTask(here, first))) {
 		return undefined;
 	}
 	const project =
@@ -166,7 +172,7 @@ async function readClosing(
 	const issue =
 		first === undefined || named
 			? await chooseIssue(context, overview, project)
-			: readIssue(project, first);
+			: await readIssue(project, first);
 	return { project: project.name, issue };
 }
 

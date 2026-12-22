@@ -5,7 +5,8 @@ import { TEMPLATE_ADDRESS } from '../template.ts';
 export function readContext(root?: string): Context {
 	const { env, stdin, stdout } = process;
 	const inClaudeSession =
-		root === undefined && Boolean(env.CLAUDECODE || env.CLAUDE_CODE_SESSION_ID);
+		root === undefined &&
+		Boolean(env.CLAUDECODE || env.CLAUDE_CODE_SESSION_ID || env.SUEDE_ACTS_AS);
 	const moveFile = env.SUEDE_MOVE_TO;
 	// What a command starts, such as an install or Claude, has no say in where this terminal goes.
 	delete env.SUEDE_MOVE_TO;

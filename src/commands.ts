@@ -83,7 +83,7 @@ export const COMMANDS: Record<string, Command> = {
 		summary: 'Merge and tidy up',
 		usage: '[project] [task]',
 		flags: {
-			pr: { kind: 'string', help: 'The number of the pull request, in place of the task' },
+			pr: { kind: 'string', help: 'The pull request, by its number or key, in place of the task' },
 			project: { kind: 'string', help: 'The project that --pr is in' },
 			repo: { kind: 'string', help: 'The folder of the project that --pr is in' },
 			'without-test': {
@@ -131,7 +131,13 @@ export const COMMANDS: Record<string, Command> = {
 			if (code !== 0) throw new Exit(code);
 		}
 	},
-	new: { summary: 'Create a project', usage: '[name]', words: 1, run: runNew },
+	new: {
+		summary: 'Create a project',
+		usage: '[name]',
+		flags: { host: { kind: 'string', help: 'Where its repository goes: tangled or github' } },
+		words: 1,
+		run: runNew
+	},
 	clone: {
 		summary: 'Download a project from a URL or your GitHub',
 		usage: '[url]',

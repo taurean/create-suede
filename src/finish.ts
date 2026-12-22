@@ -1,6 +1,7 @@
 import type { Flags } from './args.ts';
 import { askYesOrNo, choose } from './ask.ts';
 import { Exit, type Context } from './context.ts';
+import { withoutLink } from './host.ts';
 import { askLocked, NeedsYes, runLocked } from './locked-copy.ts';
 import {
 	findProject,
@@ -53,16 +54,16 @@ function pullRequestOf(project: Project, task: Task | undefined): PullRequest {
 	return { checkout: project.checkout, id: task.pr.id };
 }
 
-function readPullRequest(
+async function readPullRequest(
 	overview: Overview,
 	first: string,
 	second?: string
-): PullRequest | Project {
+): Promise<PullRequest | Project> {
 	const named = findProject(overview, first);
 	if (named && second === undefined) return named;
 	const project = second === undefined ? projectHere(overview) : requireProject(overview, first);
 	const wanted = second ?? first;
-	const task = project && findTask(project, wanted);
+	const task = project && findTask(project, await withoutLink(project.checkout, wanted));
 	if (!project) throw new Error(`No project called ${first}. Try suede list.`);
 	if (!task) throw new Error(`${project.name} has no task called ${wanted}.`);
 	return pullRequestOf(project, task);
@@ -96,11 +97,11 @@ async function choosePullRequest(context: Context, projects: Project[]): Promise
 }
 
 async function findPullRequest(context: Context, [first, second]: string[]): Promise<PullRequest> {
-	const overview = await readOverview(context, { askGitHub: true });
+	const overview = await readOverview(context, { askHost: true });
 	if (overview.github) throw new Error(`${overview.github}. ${NOTHING_MERGED}`);
 	const here = projectHere(overview);
 	if (first !== undefined) {
-		const found = readPullRequest(overview, first, second);
+		const found = await readPullRequest(overview, first, second);
 		return 'id' in found ? found : choosePullRequest(context, [found]);
 	}
 	if (here && overview.here?.task) return pullRequestOf(here, taskHere(overview));

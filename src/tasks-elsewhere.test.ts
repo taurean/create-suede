@@ -28,14 +28,16 @@ describe('work in projects that differ from most', { tags: ['slow'] }, () => {
 		);
 	});
 
-	it('makes a worktree without an issue for a project that is on another host than GitHub', () => {
+	it('makes a worktree without an issue for a project that is on another host than GitHub or Tangled', () => {
 		const wick = mac.project('wick');
 		const elsewhere = join(mac.root, 'origins', 'on-another-host');
 		git(mac.root, 'clone', '--quiet', '--bare', wick, elsewhere);
 		git(wick, 'remote', 'set-url', 'origin', elsewhere);
 
 		const titled = mac.suede(pantry, 'start', 'wick', 'Trim the wick');
-		expect(titled.said).toContain('wick has no GitHub remote, so there is no issue for it.');
+		expect(titled.said).toContain(
+			'wick has no GitHub or Tangled remote, so there is no issue for it.'
+		);
 		expect([titled.code, titled.movedTo]).toEqual([
 			0,
 			join(wick, '.claude', 'worktrees', 'trim-the-wick')

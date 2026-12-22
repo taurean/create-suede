@@ -1,12 +1,12 @@
 import { askText, askYesOrNo, choose } from './ask.ts';
 import type { Context } from './context.ts';
+import { issueIn, linkIn, withoutLink } from './host.ts';
 import {
 	chooseProject,
 	findProject,
 	findTask,
 	inProgress,
-	issueNumber,
-	numberIn,
+	keyOf,
 	projectHere,
 	readOverview,
 	requireProject,
@@ -17,7 +17,7 @@ import {
 } from './projects.ts';
 
 /** What someone wants to work on. A title has no issue yet. */
-export type Subject = { task: Task } | { issueNumber: string } | { title: string };
+export type Subject = { task: Task } | { issue: string } | { title: string };
 
 interface Target {
 	project: Project;
@@ -27,11 +27,13 @@ interface Target {
 	asked: boolean;
 }
 
-function readSubject(project: Project, text: string): Subject {
+async function readSubject(project: Project, given: string): Promise<Subject> {
+	const text = await withoutLink(project.checkout, given);
+	if (linkIn(text)) throw new Error(`${text} is not in the repository of ${project.name}.`);
 	const task = findTask(project, text);
 	if (task?.folder) return { task };
-	const number = issueNumber(text);
-	return number === undefined ? { title: text } : { issueNumber: number };
+	const issue = issueIn(text);
+	return issue === undefined ? { title: text } : { issue };
 }
 
 /**
@@ -53,19 +55,19 @@ export async function readTarget(
 	}
 	if (second !== undefined) {
 		const project = requireProject(overview, first);
-		return { project, subject: readSubject(project, second), asked: false };
+		return { project, subject: await readSubject(project, second), asked: false };
 	}
 	const named = findProject(overview, first);
 	if (named) return { project: named, subject: undefined, asked: false };
 
-	const isOneWord = !/\s/.test(first.trim()) && issueNumber(first) === undefined;
+	const isOneWord = !/\s/.test(first.trim()) && !issueIn(first) && !linkIn(first);
 	const here = projectHere(overview);
 	if (!here) {
 		if (isOneWord) requireProject(overview, first);
 		const project = await chooseProject(context, overview, { command, message: question });
-		return { project, subject: readSubject(project, first), asked: true };
+		return { project, subject: await readSubject(project, first), asked: true };
 	}
-	const subject = readSubject(here, first);
+	const subject = await readSubject(here, first);
 	if ('title' in subject && isOneWord) {
 		const yes = await askYesOrNo(context, {
 			message: here.on_github
@@ -79,16 +81,16 @@ export async function readTarget(
 }
 
 /**
- * The project again, now with what GitHub says: its open issues, or that it is not on GitHub. Stops
- * when GitHub cannot say.
+ * The project again, now with what its host says: its open issues, or that it is on neither host.
+ * Stops when the host cannot say.
  */
-export async function withGitHub(
+export async function withHost(
 	context: Context,
 	project: Project,
 	nothing: string
 ): Promise<Project> {
 	if (!project.on_github) return project;
-	const overview = await readOverview(context, { project: project.name, askGitHub: true });
+	const overview = await readOverview(context, { project: project.name, askHost: true });
 	if (overview.github) throw new Error(`${overview.github}. ${nothing}`);
 	const asked = requireProject(overview, project.name);
 	const problem = unanswered(asked);
@@ -123,5 +125,5 @@ export async function chooseIssue(
 	});
 	if (issue === undefined) return { title: await askTitle(context, missing) };
 	const task = project.tasks.find((candidate) => candidate.issue === issue.id && candidate.folder);
-	return task ? { task } : { issueNumber: numberIn(issue.shown) };
+	return task ? { task } : { issue: keyOf(issue.shown) };
 }

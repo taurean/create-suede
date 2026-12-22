@@ -1,13 +1,12 @@
 /**
- * The host of a person's repositories, which is GitHub. Only this module knows the commands of `gh`,
- * its answers and GitHub's links. `plugin/scripts/suede/github.py` is the same for the locked copy.
+ * GitHub as the host of a person's repositories. Only this module knows the commands of `gh`, its
+ * answers and GitHub's links. `plugin/scripts/suede/github.py` is the same for the locked copy.
  */
 import { readdirSync, statSync } from 'node:fs';
 import { join } from 'node:path';
-import { isInstalled, run } from './exec.ts';
+import { run } from './exec.ts';
 import { attempt, failureOf, LIMITS, runGit } from './git-access.ts';
-
-export type Visibility = 'private' | 'public';
+import type { IssueLink, Visibility } from './host.ts';
 
 export interface Repository {
 	name: string;
@@ -15,8 +14,8 @@ export interface Repository {
 	address: string;
 }
 
-const NOT_INSTALLED =
-	'GitHub was not asked: `gh` is not installed. Install it with `brew install gh`';
+export const NOT_INSTALLED = '`gh` is not installed. Install it with `brew install gh`';
+const LINK = /^https:\/\/[^/]+\/([^/]+\/[^/]+)\/(?:pull|issues)\/(\d+)(?:[/?#].*)?$/;
 const OFFLINE = 'GitHub could not be reached';
 /** `gh`'s warnings and its update notice, which can come before the error. */
 const NOT_A_REASON =
@@ -56,13 +55,9 @@ function isMissing(error: unknown): boolean {
 async function gh(args: string[], cwd?: string): Promise<string> {
 	return run('gh', args, cwd).catch(({ cause }: Error) => {
 		throw isMissing(cause)
-			? new Error(NOT_INSTALLED, { cause })
+			? new Error(`GitHub was not asked: ${NOT_INSTALLED}`, { cause })
 			: failureFrom((cause as { stderr: string }).stderr);
 	});
-}
-
-export async function canCreateRemote(): Promise<boolean> {
-	return isInstalled('gh');
 }
 
 /** Creates the GitHub repository, adds it as `origin`, and pushes `main`. */
@@ -91,10 +86,9 @@ export async function listRepositories(): Promise<Repository[]> {
 	return found.map(({ name, nameWithOwner }) => ({ name, address: nameWithOwner }));
 }
 
-/** `tide-clock` for `https://github.com/someone/tide-clock.git` and for `someone/tide-clock`. */
-export function nameOf(address: string): string | undefined {
-	const name = /([\w.-]+?)(?:\.git)?\/*$/.exec(address)?.[1];
-	return address.startsWith('-') || name === undefined || /^\.+$/.test(name) ? undefined : name;
+export function linkIn(text: string): IssueLink | undefined {
+	const [, repository, key] = LINK.exec(text) ?? [];
+	return repository && key ? { repository, key } : undefined;
 }
 
 /** The size of what git has fetched into a new clone so far. */
@@ -115,7 +109,9 @@ export async function clone(address: string, folder: string): Promise<void> {
 		stall: LIMITS.withoutProgress,
 		growing: () => packsIn(folder)
 	}).catch((error: Error) => {
-		throw isMissing(error) ? new Error(NOT_INSTALLED, { cause: error }) : error;
+		throw isMissing(error)
+			? new Error(`GitHub was not asked: ${NOT_INSTALLED}`, { cause: error })
+			: error;
 	});
 	if (ran.succeeded) return;
 	const started = ran.events.find(({ argv }) => argv?.includes('clone'))?.argv;

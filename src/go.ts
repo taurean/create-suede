@@ -1,5 +1,6 @@
 import { choose, type Choice } from './ask.ts';
 import type { Context } from './context.ts';
+import { withoutLink } from './host.ts';
 import { moveTo } from './move.ts';
 import {
 	currentFirst,
@@ -51,29 +52,34 @@ function hasFolder(task: Task): task is Task & { folder: string } {
 	return task.folder !== null;
 }
 
-function findPlace(project: Project, wanted: string): Place | undefined {
-	const task = findTask(project, wanted);
+async function findPlace(project: Project, wanted: string): Promise<Place | undefined> {
+	const task = findTask(project, await withoutLink(project.checkout, wanted));
 	return task && hasFolder(task) ? placeOf(project, task) : undefined;
 }
 
-function readPlace(overview: Overview, first: string, second: string | undefined): Place {
+async function readPlace(
+	overview: Overview,
+	first: string,
+	second: string | undefined
+): Promise<Place> {
 	if (first === HOME && second === undefined) return home(overview);
 	const project = findProject(overview, first);
 	if (project && second === undefined) return mainCheckout(project);
 	if (project && second !== undefined) {
-		const place = findPlace(project, second);
+		const place = await findPlace(project, second);
 		if (place) return place;
 		throw new Error(
 			`${first} has no task called ${second}. ${NO_HARM}. To make it: suede start ${first} ${second}`
 		);
 	}
 	const here = projectHere(overview);
-	const inThisProject = here && second === undefined ? findPlace(here, first) : undefined;
+	const inThisProject = here && second === undefined ? await findPlace(here, first) : undefined;
 	if (inThisProject) return inThisProject;
-	const elsewhere =
+	const found =
 		second === undefined
-			? usable(overview).flatMap((candidate) => findPlace(candidate, first) ?? [])
+			? await Promise.all(usable(overview).map((candidate) => findPlace(candidate, first)))
 			: [];
+	const elsewhere = found.filter((place) => place !== undefined);
 	const [only, ...others] = elsewhere;
 	if (only && others.length === 0) return only;
 	if (only) {
@@ -111,10 +117,12 @@ async function choosePlace(context: Context, overview: Overview): Promise<Place>
 export async function runGo(context: Context, words: string[]): Promise<void> {
 	const [first, second] = words;
 	const overview = await readOverview(context, {
-		askGitHub: first === undefined && context.canAsk
+		askHost: first === undefined && context.canAsk
 	});
 	const place =
-		first === undefined ? await choosePlace(context, overview) : readPlace(overview, first, second);
+		first === undefined
+			? await choosePlace(context, overview)
+			: await readPlace(overview, first, second);
 	if (place.warning) console.log(paint('yellow', place.warning));
 	const { folder, arrived, words: shortcut } = place;
 	await moveTo(context, folder, { arrived, terminal: overview.terminal });

@@ -1,5 +1,6 @@
 import { askText, askYesOrNo } from './ask.ts';
 import type { Context } from './context.ts';
+import { NO_REMOTE } from './host.ts';
 import { askLocked, NeedsYes } from './locked-copy.ts';
 import {
 	projectHere,
@@ -30,7 +31,7 @@ export async function fileIssue(
 	title: string
 ): Promise<FiledIssue | undefined> {
 	if (!project.on_github) {
-		throw new Error(`${project.name} has no GitHub remote, so an issue cannot be filed for it.`);
+		throw new Error(`${project.name} ${NO_REMOTE}, so an issue cannot be filed for it.`);
 	}
 	const issue = await file(context, project, title).catch(async (error: Error) => {
 		if (!(error instanceof NeedsYes)) throw error;
@@ -53,12 +54,10 @@ export async function runIssue(context: Context, words: string[]): Promise<void>
 		return;
 	}
 	const { project, subject } = target;
-	if (subject && 'issueNumber' in subject) {
-		throw new Error(
-			`#${subject.issueNumber} is a number. suede issue takes a title for a new issue.`
-		);
-	}
 	const given = words.at(-1);
+	if (subject && 'issue' in subject) {
+		throw new Error(`${given} names an issue. suede issue takes a title for a new one.`);
+	}
 	const title =
 		subject && given !== undefined
 			? given

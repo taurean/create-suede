@@ -1,22 +1,15 @@
 import { spawnSync } from 'node:child_process';
 import type { Context } from './context.ts';
 import { Exit } from './context.ts';
-import {
-	isForIssue,
-	issueOf,
-	numberIn,
-	readOverview,
-	type Project,
-	type Task
-} from './projects.ts';
+import { isForIssue, issueOf, keyOf, readOverview, type Project, type Task } from './projects.ts';
 import { chooseSubject, readWork, type Work } from './start.ts';
-import { readTarget, withGitHub, type Subject } from './target.ts';
+import { readTarget, withHost, type Subject } from './target.ts';
 
 function openTask({ tasks }: Project, subject: Subject): Task | undefined {
 	const task =
 		'task' in subject
 			? subject.task
-			: tasks.find((each) => 'issueNumber' in subject && isForIssue(each, subject.issueNumber));
+			: tasks.find((each) => 'issue' in subject && isForIssue(each, subject.issue));
 	return task?.state === 'merged' ? undefined : task;
 }
 
@@ -38,7 +31,7 @@ export async function runDelegate(context: Context, words: string[]): Promise<vo
 		console.log('Nothing delegated.');
 		return;
 	}
-	const project = await withGitHub(context, target.project, 'Nothing was delegated.');
+	const project = await withHost(context, target.project, 'Nothing was delegated.');
 	let subject = target.subject ?? (await chooseSubject(context, project, 'delegate'));
 	const task = openTask(project, subject);
 	if (task) {
@@ -48,7 +41,7 @@ export async function runDelegate(context: Context, words: string[]): Promise<vo
 	}
 	// What is left of a merged task is no reason not to have its open issue done again.
 	const issue = 'task' in subject ? issueOf(subject.task) : undefined;
-	if (issue) subject = { issueNumber: numberIn(issue.shown) };
+	if (issue) subject = { issue: keyOf(issue.shown) };
 	const work = await readWork(context, project, subject);
 	if (!work) {
 		console.log('Nothing delegated.');
