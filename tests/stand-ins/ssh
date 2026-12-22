@@ -36,6 +36,14 @@ def offered(args):
                           stdout=subprocess.PIPE, universal_newlines=True).stdout.split()[:2]
 
 
+def unreachable(host):
+    return 255, "ssh: Could not resolve hostname %s: nodename nor servname provided, or not known\n" % host
+
+
+def refs(repository):
+    return subprocess.run(["git", "--git-dir", repository, "for-each-ref"], stdout=subprocess.PIPE).stdout
+
+
 def known(accounts, key):
     """The DIDs of the accounts that have the key."""
     return [did for did, each in accounts.items() if key in [line.split()[:2] for line in each["keys"]]]
@@ -48,6 +56,8 @@ def serve(args, env):
         log.write("%s %s %s\n" % (login, host, args[args.index("-i") + 1]))
     with open(os.path.join(folder, "accounts.json")) as handle:
         accounts = json.load(handle)
+    if os.path.exists(os.path.join(folder, "offline")):
+        return unreachable(host)
     dids = [did for did in known(accounts, offered(args)) if login in ("git", accounts[did]["handle"])]
     if not dids:
         return refused(login, host)
@@ -57,9 +67,17 @@ def serve(args, env):
             repository = json.load(handle)
         name = "%s/%s" % (accounts[repository["owner"]]["handle"], repository["name"])
         if path.strip("/") in (name, repository["did"]):
-            if program == "git-receive-pack" and dids[0] not in [repository["owner"]] + repository["collaborators"]:
+            may_push = dids[0] in [repository["owner"]] + repository["collaborators"]
+            if repository.get("visibility") == "private" and not may_push:
+                break
+            if program == "git-receive-pack" and not may_push:
                 return 1, "knot: you aren't authorized to push to this repository.\n"
-            os.execvp("git", ["git", program[len("git-"):], os.path.join(folder, "knot", name)])
+            stored = os.path.join(folder, "knot", name)
+            before = refs(stored)
+            code = subprocess.run(["git", program[len("git-"):], stored]).returncode
+            if os.path.exists(os.path.join(folder, "offline-after-push")) and refs(stored) != before:
+                os.rename(os.path.join(folder, "offline-after-push"), os.path.join(folder, "offline"))
+            return code, ""
     return 1, "knot: repository %s not found\n" % path
 
 
@@ -69,7 +87,7 @@ def answer(args, env):
     if not folder or host != HOST or "-i" not in args:
         return 2, "stand-in ssh: Suede makes no call `ssh %s`\n" % " ".join(args)
     if os.path.exists(os.path.join(folder, "offline")):
-        return 255, "ssh: Could not resolve hostname %s: nodename nor servname provided, or not known\n" % HOST
+        return unreachable(HOST)
     with open(os.path.join(folder, "accounts.json")) as handle:
         accounts = json.load(handle).values()
     account = next((each for each in accounts if each["handle"] == login), None)

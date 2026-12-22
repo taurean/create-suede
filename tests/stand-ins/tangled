@@ -11,6 +11,7 @@ Put its folder first on PATH, name a folder of its own in STAND_IN_TANGLED, and 
 The folder stands for Tangled, and is made when it is new:
 
   offline            while there is a file of this name, Tangled cannot be reached
+  offline-after-push the same from the next push over ssh on, once that push has landed
   calls              every call that was made, one per line, each after the DID of who made it
   accounts.json      by DID: handle, password, `private`, whether the account may make private repositories, and
                      `keys`, the public halves of its ssh keys, by which the stand-in for `ssh` beside this one knows it
@@ -19,6 +20,8 @@ The folder stands for Tangled, and is made when it is new:
   repositories/<owner>.<name>.json   the rest of each, made with `repo create`. Change it to change what Tangled says:
 
     keys             `numbers`, or `records` for record keys that are not numbers
+    visibility       `public`, or `private`: then `tangled` finds it for nobody, as Tangled's does, and only git reaches it
+    spindle          what runs its CI, or null for none
     collaborators    the DIDs that may push besides the owner
     ci               what CI says of a round that `commits` does not name: success, failed, pending, running, blocked,
                      timeout, cancelled, or null for no pipeline
@@ -26,8 +29,9 @@ The folder stands for Tangled, and is made when it is new:
     workflows        the workflows that CI runs, suede-ci.yml unless you say otherwise
     tickets          the issues and pull requests, by key
 
-There are two accounts: `ada.example`, a person, and `suede.example`, for Suede. The password of each is `open-sesame`.
-A login is a file accounts.json in its folder; set its `status` to `expired` to end it.
+The accounts are `ada.example` and `bob.example`, people, `suede.example`, for Suede, and `studio.example`, an
+organisation, which people sign in to as to their own. The password of each is `open-sesame`. A login is a file
+accounts.json in its folder; set its `status` to `expired` to end it.
 
   STAND_IN_TANGLED=<folder> tangled auth login ada.example --password open-sesame
 
@@ -40,16 +44,16 @@ import re
 import subprocess
 import sys
 
-ADA, SUEDE, BOB = "did:plc:ada", "did:plc:suede", "did:plc:bob"
+ADA, SUEDE, BOB, STUDIO = "did:plc:ada", "did:plc:suede", "did:plc:bob", "did:plc:studio"
 ACCOUNTS = {ADA: {"handle": "ada.example", "password": "open-sesame", "private": False},
             SUEDE: {"handle": "suede.example", "password": "open-sesame", "private": False},
-            BOB: {"handle": "bob.example", "password": "open-sesame", "private": False}}
+            BOB: {"handle": "bob.example", "password": "open-sesame", "private": False},
+            STUDIO: {"handle": "studio.example", "password": "open-sesame", "private": False}}
 for account in ACCOUNTS.values():
     account["keys"] = []
 TICKET = "org.tangled.track.ticket"
 STARTED = datetime.datetime(2026, 12, 1, 10, 0, 0)
 KEY_LETTERS = "234567abcdefghijklmnopqrstuvwxyz"
-SPINDLE = "https://spindle.example"
 NOT_SIGNED_IN = "Not logged in; run `tangled auth login <handle>`"
 LABEL_KEY = re.compile(r"[^a-z0-9]+")
 # By its `--help`, what each command that Suede runs takes: the least and the most words after its name, its flags with a
@@ -59,14 +63,14 @@ TAKES = {
     ("auth", "status"): (0, 0, "template", ""),
     ("util", "api"): (1, 1, "field", ""),
     ("repo", "view"): (0, 0, "template", ""),
-    ("repo", "create"): (1, 1, "visibility default-branch knot template", ""),
+    ("repo", "create"): (1, 1, "visibility default-branch knot spindle template", ""),
     ("repo", "collaborator", "list"): (0, 0, "limit template", ""),
     ("repo", "collaborator", "add"): (1, 1, "template", ""),
     ("label", "list"): (0, 0, "limit template", ""),
     ("label", "create"): (1, 1, "template", ""),
     ("comment", "create"): (1, 1, "body revision template", ""),
     ("pipeline", "list"): (0, 0, "revision trigger limit template", ""),
-    ("pipeline", "logs"): (0, 9, "pipeline", ""),
+    ("pipeline", "logs"): (0, 9, "pipeline", "json"),
     ("issue", "list"): (0, 0, "state limit template", ""),
     ("issue", "view"): (1, 1, "template", "comments"),
     ("issue", "create"): (0, 0, "title body label template", ""),
@@ -156,7 +160,8 @@ class Tangled:
     def session(self):
         """The login that a call uses, or None."""
         wanted = self.env.get("TANGLED_USER")
-        return next((login for login in self.logins() if (login["did"] == wanted if wanted else login["current"])), None)
+        return next((login for login in self.logins()
+                     if (wanted in (login["did"], login["handle"]) if wanted else login["current"])), None)
 
     def me(self):
         login = self.session()
@@ -188,14 +193,16 @@ class Tangled:
     # Repositories
 
     def repository(self, name):
+        owner, _, last = name.rpartition("/")
         for file in sorted(os.listdir(self.path("repositories"))) if os.path.isdir(self.path("repositories")) else []:
             data = load(self.path("repositories", file))
             if name in (data["did"], "%s/%s" % (self.handle(data["owner"]), data["name"]),
-                        "%s/%s" % (data["owner"], data["name"])):
+                        "%s/%s" % (data["owner"], data["name"])) and data.get("visibility") != "private":
                 return Repository(self, data)
-        raise Refused("repository `%s` was not found" % name)
+        raise Refused("Repository `%s` of `%s` was not found" % (last, self.did(owner)) if owner
+                      else "repository `%s` was not found" % name)
 
-    def create(self, name, visibility, branch, object_format="sha1"):
+    def create(self, name, visibility, branch, spindle, object_format="sha1"):
         me = self.me()
         if visibility == "private" and not self.accounts[me]["private"]:
             raise forbidden("private repositories are invite-only for now")
@@ -206,7 +213,7 @@ class Tangled:
                         "--object-format=" + self.env.get("STAND_IN_OBJECT_FORMAT", object_format), path], check=True)
         did = "did:plc:%s-%s" % (self.handle(me).split(".")[0], name)
         Repository(self, {"did": did, "owner": me, "name": name, "visibility": visibility, "branch": branch,
-                          "keys": "numbers", "collaborators": [], "labels": {}, "ci": "success", "commits": {},
+                          "spindle": spindle,                          "keys": "numbers", "collaborators": [], "labels": {}, "ci": "success", "commits": {},
                           "workflows": ["suede-ci.yml"], "tickets": {}, "pipelines": [], "clock": 0}).save()
         return {"did": did, "name": name, "private": visibility == "private",
                 "declaration": "at://%s/org.tangled.repo.declaration/%s" % (me, name),
@@ -238,7 +245,7 @@ class Repository:
         has_commits = bool(self.head(self.data["branch"]))
         return {"did": self.data["did"], "owner": self.data["owner"], "ownerHandle": self.name.split("/")[0],
                 "name": self.data["name"], "knot": "knot.example", "description": None, "website": None,
-                "spindle": SPINDLE, "topics": [], "defaultBranch": self.data["branch"],
+                "spindle": self.data["spindle"], "topics": [], "defaultBranch": self.data["branch"],
                 "objectFormat": git(self.git, "rev-parse", "--show-object-format") if has_commits else None,
                 "source": None, "contributionPolicy": "anyone", "createdAt": "2026-12-01T10:00:00Z", "url": self.url,
                 "uri": "at://%s/org.tangled.repo.declaration/%s" % (self.data["owner"], self.data["name"]),
@@ -323,7 +330,7 @@ class Repository:
         base = git(self.git, "merge-base", "refs/heads/" + ticket["to"], head)
         ticket["rounds"].append({"head": head, "base": base, "branch": branch, "created": self.now()})
         said = self.data["commits"].get(head, self.data["ci"])
-        if said:
+        if said and self.data["spindle"]:
             self.run(head, said, {"$type": "org.tangled.event.pullRequest", "pull": self.uri(key),
                                   "action": "opened" if len(ticket["rounds"]) == 1 else "synchronize",
                                   "sourceBranch": branch, "sourceSha": head, "targetBranch": ticket["to"]})
@@ -339,7 +346,7 @@ class Repository:
         """A push to the base starts one too, which is found out when someone asks."""
         base = self.data["branch"]
         head = self.head(base)
-        if head and not any(run["commit"] == head and run["trigger"]["$type"].endswith("push")
+        if head and self.data["spindle"] and not any(run["commit"] == head and run["trigger"]["$type"].endswith("push")
                             for run in self.data["pipelines"]):
             said = self.data["commits"].get(head, "success")
             if said:
@@ -385,7 +392,7 @@ def words_and_flags(args):
             words.append(arg)
         elif name in switches.split() and not tied:
             flags[name] = True
-        elif arg.startswith("--") and name in with_value.split() + ["repo"]:
+        elif arg.startswith("--") and name in with_value.split() + ["repo", "user"]:
             value = value if tied else next(rest, "")
             if not tied and value.startswith("-") and value != "-":
                 raise Refused("error: unexpected argument '%s' found" % value, 2)
@@ -484,6 +491,8 @@ def about_project(tangled, args, flag, flags, words, text):
         return repository.pipelines(flag("revision"), flag("trigger"), int(flag("limit", "30")))
     if (kind, verb) == ("pipeline", "logs"):
         run = next(run for run in repository.data["pipelines"] if run["id"] == flag("pipeline"))
+        if "json" in flags:
+            return "\n".join(json.dumps(frame) for frame in frames(run["workflows"][0]))
         return "\u25b8 checks\n%s: FAIL: 1 test failed\n" % run["commit"][:8]
     if (kind, verb) == ("repo", "collaborator") and rest[0] == "list":
         return [{"addedBy": repository.data["owner"], "cid": "bafycollab", "createdAt": "2026-12-01T10:00:00Z",
@@ -496,6 +505,17 @@ def about_project(tangled, args, flag, flags, words, text):
         repository.save()
         return repository.written(repository.uri(rest[1], "org.tangled.graph.collaborator"), url=repository.url)
     return None
+
+
+def frames(workflow):
+    """The log of a run in which the project's tests failed, as the spindle sends it."""
+    def step(number, name, **more):
+        return dict({"kind": "user", "step": number, "content": name, "workflow": workflow}, **more)
+
+    return [step(1, "Project setup", status="start"), step(1, "Project setup", status="end", outcome="success"),
+            step(2, "Suede checks", status="start"),
+            {"step": 2, "stream": "stderr", "content": "FAIL: 1 test failed\n", "workflow": workflow},
+            step(2, "Suede checks", status="end", outcome="failed")]
 
 
 def patches(tangled, fields):
@@ -516,6 +536,8 @@ def answer(args, env, text=None):
     folder = env.get("STAND_IN_TANGLED")
     if not folder:
         raise Refused("stand-in tangled: name a folder in STAND_IN_TANGLED")
+    if "--user" in args:
+        env = dict(env, TANGLED_USER=args[args.index("--user") + 1])
     tangled = Tangled(folder, env)
     login = tangled.session()
     with open(tangled.path("calls"), "a") as handle:
@@ -535,7 +557,8 @@ def answer(args, env, text=None):
     if words[:2] == ["auth", "login"]:
         return tangled.log_in(words[2], flag("password") or env.get("TANGLED_PASSWORD"))
     if words[:2] == ["repo", "create"]:
-        return tangled.create(words[2], flag("visibility", "public"), flag("default-branch", "main"))
+        return tangled.create(words[2], flag("visibility", "public"), flag("default-branch", "main"),
+                              flag("spindle"))
     if words == ["util", "api", "org.tangled.temp.review.listPatches"]:
         return patches(tangled, flags["field"])
     found = about_project(tangled, args, flag, flags, words, text) if len(words) > 1 and flag("repo") else None
