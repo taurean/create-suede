@@ -450,11 +450,14 @@ class GuardTest(unittest.TestCase):
             for command in ["cat ~/.suede/tangled/secrets.json", "ls ~/.local/state/tangled",
                             "cat < $HOME/.suede/tangled/secrets.json", "cat <%s/secrets.json" % suedes,
                             "cp -r ~/.suede/tangled.new .", "cd ~/.suede && cat tangled/secrets.json",
+                            "ls ~/.suede/tangled-logins", "cat ~/.suede/tangled-logins/suede/did:plc:suede.json",
+                            "cp ~/.suede/tangled-logins/person/did:plc:ada.json.new x",
                             "TANGLED_STATE_DIR=~/.suede/tangled tangled pull list",
                             'env TANGLED_STATE_DIR="$HOME/.suede/tangled" tangled pull list',
                             "export TANGLED_STATE_DIR=%s; tangled issue list" % persons]:
                 self.blocked(command)
-            for path in (os.path.join(suedes, "secrets.json"), os.path.join(persons, "accounts.json")):
+            for path in (os.path.join(suedes, "secrets.json"), os.path.join(persons, "accounts.json"),
+                         os.path.join(suedes + "-logins", "person", "did:plc:ada.json")):
                 for tool in ("Read", "Edit"):
                     self.assertIn("login on Tangled", guard.check_file_tool(tool, path))
             for command in ["cat ~/.suede/tangled.json", "TANGLED_STATE_DIR=/tmp/trial tangled pull list",
@@ -467,7 +470,8 @@ class GuardTest(unittest.TestCase):
         with open(os.path.join(os.path.dirname(__file__), "..", "machine", "managed-settings.json")) as handle:
             settings = json.load(handle)
         credentials = settings["sandbox"]["credentials"]
-        for folder in ("~/.suede/tangled", "~/.suede/tangled.new", "~/.local/state/tangled"):
+        for folder in ("~/.suede/tangled-logins", "~/.suede/tangled", "~/.suede/tangled.new",
+                       "~/.local/state/tangled"):
             self.assertIn("Read(%s/**)" % folder, settings["permissions"]["deny"])
             self.assertIn({"path": folder, "mode": "deny"}, credentials["files"])
         self.assertIn({"name": "TANGLED_PASSWORD", "mode": "deny"}, credentials["envVars"])

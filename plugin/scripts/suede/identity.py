@@ -17,6 +17,7 @@ SUEDE = "suede"
 NAME = "Suede"
 RECORD = "tangled.json"
 LOGIN = "tangled"
+SESSIONS = "tangled-logins"
 KNOWN_HOSTS = "tangled-known-hosts"
 SETUP = "suede setup --tangled <handle> --key <path>"
 # An account or a password from here would act for whoever is meant.
@@ -61,7 +62,13 @@ def refuse(why: str) -> NoReturn:
 
 
 def login_folder() -> str:
+    """What the `tangled` program keeps of Suede's login."""
     return os.path.join(lib.STATE_DIR, LOGIN)
+
+
+def sessions_folder() -> str:
+    """Suede's own sign-ins, the person's and that of its account, with what is written there while one is made."""
+    return os.path.join(lib.STATE_DIR, SESSIONS)
 
 
 def recorded() -> Optional[Account]:
@@ -76,13 +83,22 @@ def account() -> Account:
     return found
 
 
-def sign_in_command() -> str:
-    """What signs in whoever acts, as a sentence."""
+def who_on_tangled() -> str:
+    return "Suede's account on Tangled" if is_suede() else "your account on Tangled"
+
+
+def how_to_sign_in(handle: str = "<handle>") -> str:
+    """What signs in whoever acts, as a sentence. A person may have several accounts, and `handle` is the one meant."""
     if is_suede():
         known = recorded()
         return "The person runs `%s` in their own terminal" % (
             "suede setup --tangled " + known.handle if known else SETUP)
-    return "Run `tangled auth login <handle>`"
+    return "Run `suede login %s`" % handle
+
+
+def sign_in_command() -> str:
+    """The same for the login that the `tangled` program uses."""
+    return how_to_sign_in() if is_suede() else "Run `tangled auth login <handle>`"
 
 
 def tangled_environment() -> Dict[str, str]:

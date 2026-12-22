@@ -12,7 +12,7 @@ import shlex
 import tempfile
 from typing import List, Optional
 
-from . import attestation, cli, identity, lib, night, passes, tangled_login
+from . import attestation, cli, identity, lib, night, passes
 from .secret_files import secret_in
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
@@ -406,9 +406,10 @@ def check_tangled_api(args: List[str]) -> Optional[str]:
 
 
 def tangled_logins() -> List[str]:
-    """The folders with Suede's login on Tangled, also while `suede setup` makes a new one, and with the person's."""
+    """The folder with the logins that Suede makes, and those of the `tangled` program: Suede's, one that an older `suede
+    setup` was stopped in, and the person's."""
     state = os.environ.get("XDG_STATE_HOME") or os.path.join(lib.HOME, ".local", "state")
-    return [identity.login_folder(), tangled_login.staging_folder(),
+    return [identity.sessions_folder(), identity.login_folder(), identity.login_folder() + ".new",
             os.environ.get("TANGLED_STATE_DIR") or os.path.join(state, "tangled")]
 
 

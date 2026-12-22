@@ -1,0 +1,525 @@
+#!/usr/bin/env python3
+"""A stand-in for Tangled's services, and for the server and the sign-in of the accounts there, so that Suede can be
+tried without them. It answers one request, given as JSON on stdin, from the files in the folder that STAND_IN_TANGLED
+names, and opens no socket. Tests call `answer` in their own process.
+
+Suede asks it only under `--root`, with its path in SUEDE_STAND_IN_FOR_TANGLED. The folder is the one of the stand-in
+for `tangled` beside this one, which describes `accounts.json`, `offline`, `knot/` and `repositories/`. This adds:
+
+  requests           every request that was made, one per line: the DID of who made it or `-`, the verb, the host and the
+                     method or path
+  sign-in.html       the page of the latest sign-in, once `open` (beside this one) was given its address. It has a link
+                     to approve as each account, and one to deny
+  oauth.json         what the server of the accounts holds: sign-ins that wait, sessions and their tokens
+  pocket.json        by DID: the records that only that account sees, such as where its private repositories are
+  public.json        by DID: the records that everyone sees
+  repositories/<owner>.<name>.json   also has
+
+    records          the records on the knot, by <collection>/<key>, each with `cid` and `value`
+    leased           whether the index may read it while it is private
+
+All accounts are on the server pds.example, and new repositories on knot.example. knot.old.example is a knot from before
+private repositories.
+
+  tangled-services expire <handle>   its access tokens end now, as they do after some minutes
+  tangled-services end <handle>      its sessions end, as they do some days after a sign-in
+  tangled-services page <address>    writes sign-in.html for the address of a sign-in, and prints where it is
+"""
+import base64
+import contextlib
+import fcntl
+import hashlib
+import html
+import importlib.machinery
+import importlib.util
+import json
+import os
+import re
+import secrets
+import subprocess
+import sys
+import time
+import urllib.parse
+
+
+def beside(name):
+    path = os.path.join(os.path.dirname(os.path.realpath(__file__)), name)
+    loader = importlib.machinery.SourceFileLoader("stand_in_" + name.replace("-", "_"), path)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
+files = beside("tangled")
+load, save = files.load, files.save
+
+INDEX, SERVER, KNOT, OLD_KNOT = "api.tangled.org", "pds.example", "knot.example", "knot.old.example"
+ISSUER = "https://" + SERVER
+INDEX_DID, POCKET = "did:web:" + INDEX, "did:web:tangled.org#tangled_pocket"
+CLIENT_ID = "https://tangled.org/oauth-cli-client-metadata.json"
+ACCESS_SECONDS, VIEWER_SECONDS = 900, 3600
+TICKET, MANIFEST = "org.tangled.track.ticket", "org.tangled.repo.manifest"
+# As Tangled publishes it for its command line, of 22 December 2026.
+SCOPE = (
+    "atproto blob:*/* identity:handle account:*?action=manage repo:org.tangled.feed.comment repo:org.tangled.feed.star "
+    "repo:org.tangled.graph.attestation repo:org.tangled.repo.declaration repo:org.tangled.key.sshKey "
+    "rpc:com.atproto.repo.createRecord?aud=* rpc:com.atproto.repo.deleteRecord?aud=* "
+    "rpc:com.atproto.repo.getRecord?aud=* rpc:com.atproto.repo.putRecord?aud=* "
+    "rpc:org.tangled.temp.viewer.createSession?aud=* rpc:org.tangled.temp.viewer.createToken?aud=* "
+    "rpc:org.tangled.ci.declareRepo?aud=* rpc:org.tangled.repo.createRepo?aud=* rpc:org.tangled.repo.deleteRepo?aud=* "
+    "rpc:org.tangled.repo.mintToken?aud=* rpc:org.tangled.review.submitPatch?aud=* "
+    "rpc:org.tangled.space.listSpaces?aud=* rpc:org.tangled.space.refreshLease?aud=* "
+    "rpc:com.bad-example.pocket.getRecord?aud=did:web:tangled.org%23tangled_pocket "
+    "rpc:com.bad-example.pocket.putRecord?aud=did:web:tangled.org%23tangled_pocket "
+    "rpc:com.bad-example.pocket.deleteRecord?aud=did:web:tangled.org%23tangled_pocket")
+# What comes before the two numbers of a P-256 point in the form that `openssl` reads.
+PUBLIC_KEY = bytes.fromhex("3059301306072a8648ce3d020106082a8648ce3d03010703420004")
+
+
+class Refused(Exception):
+    def __init__(self, status, name, message="", **headers):
+        super().__init__(message or name)
+        self.status, self.headers = status, headers
+        self.said = {"error": name, "message": message or name}
+
+
+class OAuthRefused(Refused):
+    def __init__(self, name, message, status=400, **headers):
+        super().__init__(status, name, message, **headers)
+        self.said = {"error": name, "error_description": message}
+
+
+def unbase64(text):
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def to_base64(data):
+    return base64.urlsafe_b64encode(data).rstrip(b"=").decode()
+
+
+def digest(value):
+    return hashlib.sha256(json.dumps(value, sort_keys=True).encode()).hexdigest()
+
+
+def openssl(args, *pipes, data=b""):
+    """Each of `pipes` is the content of a file, which `args` names as {0} and {1}."""
+    ends = [os.pipe() for _ in pipes]
+    try:
+        for (_, writing), content in zip(ends, pipes):
+            os.write(writing, content)
+            os.close(writing)
+        named = [arg.format(*("/dev/fd/%d" % reading for reading, _ in ends)) for arg in args]
+        return subprocess.run(["openssl"] + named, input=data, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+                              pass_fds=[reading for reading, _ in ends]).returncode == 0
+    finally:
+        for reading, _ in ends:
+            os.close(reading)
+
+
+def whole(number):
+    """An integer as DER writes it."""
+    data = number.lstrip(b"\0")
+    data = b"\0" + data if data[0] & 0x80 else data
+    return bytes([2, len(data)]) + data
+
+
+class Services:
+    def __init__(self, folder):
+        self.folder = os.path.abspath(folder)
+        self.accounts = files.Tangled(folder, {}).accounts
+        self.caller = "-"
+
+    def path(self, *parts):
+        return os.path.join(self.folder, *parts)
+
+    @contextlib.contextmanager
+    def changing(self, name):
+        """The content of a file, written back at the end, while no other process changes it."""
+        with open(self.path(name + ".lock"), "w") as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            data = load(self.path(name), {})
+            yield data
+            save(self.path(name), data)
+
+    def did(self, name):
+        return next((did for did, each in self.accounts.items() if name.lower() in (did, each["handle"])), None)
+
+    # Repositories
+
+    def repositories(self):
+        folder = self.path("repositories")
+        for name in sorted(os.listdir(folder)) if os.path.isdir(folder) else []:
+            if name.endswith(".json"):
+                yield load(os.path.join(folder, name))
+
+    def repository(self, did, who):
+        """The repository `did`, or a refusal that is the same for one that `who` may not see and one that is not."""
+        found = next((each for each in self.repositories() if each["did"] == did), None)
+        if not found or not may_see(found, who):
+            raise Refused(400, "RepoNotFound", "couldn't find repo: %s" % did)
+        return found
+
+    def keep(self, repository):
+        owner = self.accounts[repository["owner"]]["handle"]
+        save(self.path("repositories", "%s.%s.json" % (owner, repository["name"])), repository)
+
+    # The server of the accounts: signing in
+
+    def proved(self, verb, url, headers, token=None, refuse=OAuthRefused):
+        """Checks the proof of a request, and returns the fingerprint of its key."""
+        with self.changing("oauth.json") as state:
+            word = state.setdefault("nonce", "word-1")
+        said = {"DPoP-Nonce": word}
+        try:
+            head, claims, signature = headers["dpop"].split(".")
+            opened, claimed = json.loads(unbase64(head)), json.loads(unbase64(claims))
+            key, raw = opened["jwk"], unbase64(signature)
+            numbers = whole(raw[:32]) + whole(raw[32:])
+            der = PUBLIC_KEY + unbase64(key["x"]) + unbase64(key["y"])
+            pem = b"-----BEGIN PUBLIC KEY-----\n" + base64.encodebytes(der) + b"-----END PUBLIC KEY-----\n"
+            good = openssl(["dgst", "-sha256", "-verify", "{0}", "-signature", "{1}"], pem,
+                           bytes([0x30, len(numbers)]) + numbers, data=("%s.%s" % (head, claims)).encode())
+        except (KeyError, ValueError, IndexError):
+            raise refuse("invalid_dpop_proof", "the request has no proof that can be read", **said)
+        ath = to_base64(hashlib.sha256(token.encode()).digest()) if token else None
+        wanted = ("dpop+jwt", "ES256", verb, url.split("?")[0], ath)
+        given = (opened["typ"], opened["alg"], claimed["htm"], claimed["htu"], claimed.get("ath"))
+        if not good or given != wanted or abs(claimed["iat"] - time.time()) > 60 or "d" in key:
+            raise refuse("invalid_dpop_proof", "the proof is not one of this request", **said)
+        if claimed.get("nonce") != word:
+            raise refuse("use_dpop_nonce", "the proof lacks the server's word", **said)
+        return digest({name: key[name] for name in ("crv", "kty", "x", "y")})
+
+    def sign_in(self, verb, path, url, headers, form):
+        if path == "/.well-known/oauth-protected-resource":
+            return {"resource": ISSUER, "authorization_servers": [ISSUER]}
+        if path == "/.well-known/oauth-authorization-server":
+            return {"issuer": ISSUER, "authorization_endpoint": ISSUER + "/oauth/authorize",
+                    "token_endpoint": ISSUER + "/oauth/token", "revocation_endpoint": ISSUER + "/oauth/revoke",
+                    "pushed_authorization_request_endpoint": ISSUER + "/oauth/par",
+                    "authorization_response_iss_parameter_supported": True}
+        steps = {"/oauth/par": self.push, "/oauth/token": self.token, "/oauth/revoke": self.revoke}
+        if verb != "POST" or path not in steps:
+            raise Refused(404, "NotFound")
+        if form.get("client_id") != CLIENT_ID:
+            raise OAuthRefused("invalid_client", "the server does not know the client %s" % form.get("client_id"))
+        fingerprint = self.proved(verb, url, headers)
+        with self.changing("oauth.json") as state:
+            return steps[path](form, fingerprint, state)
+
+    def push(self, form, fingerprint, state):
+        if not re.fullmatch(r"http://127\.0\.0\.1:\d+/oauth/callback", form["redirect_uri"]) \
+                or form["response_type"] != "code" or form["code_challenge_method"] != "S256" or not form["state"]:
+            raise OAuthRefused("invalid_request", "the sign-in was asked for in a form that is not taken")
+        if not set(form["scope"].split()) <= set(SCOPE.split()) or "atproto" not in form["scope"].split():
+            raise OAuthRefused("invalid_scope", "the client asks for more than it published")
+        name = "urn:ietf:params:oauth:request_uri:req-" + secrets.token_hex(8)
+        state.setdefault("waiting", {})[name] = dict(form, key=fingerprint)
+        return {"request_uri": name, "expires_in": 299}
+
+    def token(self, form, fingerprint, state):
+        sessions = state.setdefault("sessions", [])
+        if form["grant_type"] == "refresh_token":
+            given = form["refresh_token"]
+            session = next((each for each in sessions if given in [each["refresh"]] + each["spent"]), None)
+            if not session or session["ended"] or session["key"] != fingerprint:
+                raise OAuthRefused("invalid_grant", "Session expired" if session else "Invalid refresh token")
+            if given in session["spent"]:
+                session["ended"] = True
+                save(self.path("oauth.json"), state)
+                raise OAuthRefused("invalid_grant", "Refresh token replayed")
+            session["spent"].append(session["refresh"])
+            state["refreshes"] = state.get("refreshes", 0) + 1
+        else:
+            name, _, did = form["code"].partition("|")
+            asked = state.get("waiting", {}).pop(name, None)
+            challenge = to_base64(hashlib.sha256(form["code_verifier"].encode()).digest())
+            if not asked or (asked["code_challenge"], asked["redirect_uri"], asked["key"]) != (
+                    challenge, form["redirect_uri"], fingerprint):
+                raise OAuthRefused("invalid_grant", "the code is not one of this sign-in")
+            session = {"did": did, "key": fingerprint, "scope": asked["scope"], "spent": [], "ended": False}
+            sessions.append(session)
+        session.update(access="access-" + secrets.token_hex(12), refresh="refresh-" + secrets.token_hex(12),
+                       ends=time.time() + ACCESS_SECONDS)
+        return {"access_token": session["access"], "refresh_token": session["refresh"], "token_type": "DPoP",
+                "expires_in": ACCESS_SECONDS, "scope": session["scope"], "sub": session["did"]}
+
+    def revoke(self, form, _fingerprint, state):
+        for session in state.get("sessions", []):
+            if form["token"] in (session["refresh"], session["access"]):
+                session["ended"] = True
+        return {}
+
+    def page(self, address):
+        """Writes the page at the address of a sign-in, and returns the file."""
+        name = dict(urllib.parse.parse_qsl(urllib.parse.urlsplit(address).query))["request_uri"]
+        asked = load(self.path("oauth.json"))["waiting"][name]
+
+        def back(**more):
+            return html.escape("%s?%s" % (asked["redirect_uri"], urllib.parse.urlencode(
+                dict(more, state=asked["state"], iss=ISSUER))))
+
+        first = asked["login_hint"]
+        links = ['<p><a id="%s" href="%s">Approve as @%s</a></p>' % (
+            "approve" if did == first else each["handle"], back(code="%s|%s" % (name, did)), each["handle"])
+            for did, each in sorted(self.accounts.items(), key=lambda pair: pair[0] != first)]
+        with open(self.path("sign-in.html"), "w") as handle:
+            handle.write('<!doctype html>\n<html lang="en"><meta charset="utf-8"><title>Sign in</title><h1>Tangled CLI '
+                         'wants to sign in to pds.example</h1>\n%s\n<p><a id="deny" href="%s">Deny</a></p></html>\n'
+                         % ("\n".join(links), back(error="access_denied", error_description="The user denied it")))
+        return self.path("sign-in.html")
+
+    # The server of the accounts: what a session asks of it
+
+    def of_session(self, verb, url, headers, params, body):
+        token = headers.get("authorization", "").partition("DPoP ")[2]
+
+        def refuse(name, message, **more):
+            return Refused(401, name, message, **dict(
+                more, **{"WWW-Authenticate": 'DPoP error="%s", error_description="%s"' % (name, message)}))
+
+        fingerprint = self.proved(verb, url, headers, token, refuse)
+        found = next((each for each in load(self.path("oauth.json"))["sessions"] if each["access"] == token), None)
+        if not found or found["ended"] or found["ends"] < time.time() or found["key"] != fingerprint:
+            raise refuse("invalid_token", "Token expired")
+        self.caller, scope = found["did"], found["scope"].split()
+        method = urllib.parse.urlsplit(url).path.rpartition("/")[2]
+        if method == "com.atproto.server.getServiceAuth":
+            granted = {urllib.parse.unquote(each) for each in scope}
+            if not granted & {"rpc:%s?aud=%s" % (params["lxm"], aud) for aud in ("*", params["aud"])}:
+                raise Refused(403, "ScopeMissingError", "Missing required scope \"rpc:%(lxm)s?aud=%(aud)s\"" % params)
+            if int(params["exp"]) > time.time() + 61:
+                raise Refused(400, "BadExpiration", "cannot request a token with an expiration more than a minute away")
+            return {"token": to_base64(json.dumps(dict(params, iss=self.caller, jti=secrets.token_hex(8))).encode())}
+        if (verb, method) == ("POST", "com.atproto.repo.putRecord"):
+            if "repo:" + body["collection"] not in scope or body["repo"] != self.caller:
+                raise Refused(403, "ScopeMissingError", "Missing required scope \"repo:%(collection)s\"" % body)
+            with self.changing("public.json") as records:
+                records.setdefault(self.caller, {})["%(collection)s/%(rkey)s" % body] = body["record"]
+            return {"uri": "at://%(repo)s/%(collection)s/%(rkey)s" % body, "cid": cid(body["record"])}
+        raise Refused(501, "MethodNotImplemented", "the stand-in has no %s" % method)
+
+    # The services
+
+    def token_of(self, headers, audiences, method, once=False):
+        """Who sends a request with a token for one of `audiences`."""
+        try:
+            token = headers["authorization"].partition("Bearer ")[2]
+            claims = json.loads(unbase64(token))
+            good = claims["aud"] in audiences and claims["lxm"] == method and int(claims["exp"]) > time.time()
+        except (KeyError, ValueError):
+            raise Refused(401, "AuthenticationRequired", "Missing or malformed Bearer authorization header")
+        if not good:
+            raise Refused(401, "AuthenticationRequired", "the token is for %(lxm)s at %(aud)s" % claims)
+        if once:
+            with self.changing("used.json") as used:
+                if token in used:
+                    raise Refused(401, "AuthenticationRequired", "the token was used before")
+                used[token] = True
+        self.caller = claims["iss"]
+        return self.caller
+
+    def index(self, verb, method, headers, params, body):
+        if method == "blue.microcosm.identity.resolveMiniDoc":
+            did = self.did(params["identifier"])
+            if not did:
+                raise Refused(404, "RecordNotFound", "record not found")
+            return {"did": did, "handle": self.accounts[did]["handle"], "pds": ISSUER}
+        if (verb, method) == ("POST", "org.tangled.temp.viewer.createToken"):
+            who = self.token_of(headers, [INDEX_DID], method, once=True)
+            ends = time.time() + VIEWER_SECONDS
+            return {"token": to_base64(json.dumps({"viewer": who, "ends": ends}).encode()),
+                    "expiresAt": time.strftime("%Y-%m-%dT%H:%M:%S.123Z", time.gmtime(ends))}
+        if method.startswith("com.bad-example.pocket."):
+            return self.pocket(method, self.token_of(headers, [POCKET], method, once=True), params, body)
+        if method == "org.tangled.repo.getRepoByName":
+            viewer = json.loads(unbase64(headers["x-tangled-viewer"])) if "x-tangled-viewer" in headers else {"ends": 0}
+            self.caller = viewer["viewer"] if viewer["ends"] > time.time() else "-"
+            for each in self.repositories():
+                if (each["owner"], each["name"].lower()) == (params["owner"], params["name"].lower()) and may_see(
+                        each, self.caller) and (each["visibility"] == "public" or each.get("leased")):
+                    return dict(manifest(each), knot=each.get("knot", KNOT))
+            raise Refused(404, "RecordNotFound", "record not found")
+        raise Refused(404, "MethodNotImplemented", "the stand-in has no %s" % method)
+
+    def pocket(self, method, who, params, body):
+        with self.changing("pocket.json") as records:
+            mine, given = records.setdefault(who, {}), params or body
+            name = "%(collection)s/%(rkey)s" % given
+            if method.endswith(".putRecord"):
+                mine[name] = body["record"]
+            elif name not in mine:
+                raise Refused(404, "RecordNotFound", "record not found")
+            elif method.endswith(".deleteRecord"):
+                del mine[name]
+            else:
+                return {"uri": "at://%s/%s" % (who, name), "value": mine[name]}
+            return {}
+
+    def knot(self, host, verb, method, headers, params, body):
+        if method == "org.tangled.knot.describeKnot":
+            return {"did": "did:web:" + host, "version": "v1.20.2",
+                    "capabilities": ["tangled1.0"] + (["knot-private-repos"] if host == KNOT else [])}
+        given = body or params
+        about, itself = given.get("repo"), "did:web:" + host
+        if verb == "GET" and "authorization" not in headers:
+            who = None
+        else:
+            who = self.token_of(headers, [about] + ([itself] if method.startswith("org.tangled.repo.") else []), method)
+        if method == "org.tangled.repo.createRepo":
+            return self.create(host, who, body)
+        if method == "org.tangled.repo.deleteRepo":
+            return self.delete(who, about)
+        repository = self.repository(about, who)
+        if method == "org.tangled.space.refreshLease":
+            must_write(repository, who)
+            self.keep(dict(repository, leased=True))
+            return {"leases": [{"indexer": INDEX_DID, "expiresAt": "2026-12-31T00:00:00Z"}]}
+        return self.records(repository, who, method, given)
+
+    def create(self, host, who, body):
+        handle = self.accounts[who]["handle"]
+        did = "did:plc:%s-%s" % (handle.split(".")[0], body["name"].lower())
+        if any(each["did"] == did for each in self.repositories()):
+            raise Refused(409, "Conflict", "%s exists already" % body["name"])
+        self.keep({"did": did, "owner": who, "name": body["name"], "branch": "main", "knot": host,
+                   # A knot that does not know the word for it makes a public one.
+                   "visibility": "private" if body.get("private") and host == KNOT else "public",
+                   "spindle": body.get("spindle"), "keys": "numbers", "collaborators": [], "labels": {}, "ci": "success",
+                   "commits": {}, "workflows": ["suede-ci.yml"], "tickets": {}, "pipelines": [], "clock": 0,
+                   "records": {}})
+        return {"did": did}
+
+    def delete(self, who, did):
+        try:
+            found = self.repository(did, who)
+        except Refused:
+            return {}
+        if who != found["owner"]:
+            raise Refused(403, "Forbidden", "only repository owner or a knot admin may delete it")
+        os.remove(self.path("repositories", "%s.%s.json" % (self.accounts[who]["handle"], found["name"])))
+        return {}
+
+    def records(self, repository, who, method, given):
+        collection, held = given["collection"], repository.setdefault("records", {})
+        if method == "com.atproto.repo.createRecord":
+            numbers = [int(name.rpartition("/")[2]) for name in held if name.startswith(collection + "/")
+                       and name.rpartition("/")[2].isdigit()]
+            given = dict(given, rkey=given.get("rkey") or str(max(numbers, default=0) + 1))
+        name = "%s/%s" % (collection, given["rkey"])
+        uri = "at://%s/%s" % (repository["did"], name)
+        found = manifest(repository) if name == MANIFEST + "/self" else held.get(name)
+        if method == "com.atproto.repo.getRecord":
+            if not found:
+                raise Refused(400, "RecordNotFound", "couldn't locate record: " + uri)
+            return dict(found, uri=uri)
+        if collection != TICKET or found and found["value"]["x-tngl-editor"] != who:
+            must_write(repository, who)
+        if method == "com.atproto.repo.putRecord" and given.get("swapRecord") != (found or {}).get("cid"):
+            raise Refused(409, "InvalidSwap", "%s is at another version" % uri)
+        if "x-tngl-editor" in given["record"]:
+            raise Refused(400, "InvalidRequest", "x-tngl-editor is the knot's to write")
+        value = dict(given["record"], **{"x-tngl-editor": who})
+        held[name] = {"cid": cid(value), "value": value}
+        self.keep(repository)
+        return {"uri": uri, "cid": held[name]["cid"], "x-tngl-change": digest([uri, value])[:40]}
+
+    def document(self, did):
+        account = self.accounts.get(did)
+        if account:
+            return {"id": did, "alsoKnownAs": ["at://" + account["handle"]], "service": [
+                {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": ISSUER}]}
+        found = next((each for each in self.repositories() if each["did"] == did), None)
+        if not found:
+            raise Refused(404, "NotFound", "DID not registered: " + did)
+        address = "https://" + found.get("knot", KNOT)
+        return {"id": did, "alsoKnownAs": [], "service": [
+            {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": address},
+            {"id": "#tangled_knot", "type": "TangledKnot", "serviceEndpoint": address}]}
+
+    def answered(self, verb, url, headers, body):
+        place = urllib.parse.urlsplit(url)
+        params = dict(urllib.parse.parse_qsl(place.query))
+        headers = {name.lower(): text for name, text in headers.items()}
+        is_form = headers.get("content-type") == "application/x-www-form-urlencoded"
+        given = dict(urllib.parse.parse_qsl(body)) if is_form else json.loads(body or "{}")
+        method = place.path.partition("/xrpc/")[2]
+        if url == CLIENT_ID:
+            return {"client_id": CLIENT_ID, "client_name": "Tangled CLI", "scope": SCOPE,
+                    "redirect_uris": ["http://127.0.0.1/oauth/callback"]}
+        if place.netloc == "plc.directory":
+            return self.document(place.path[1:])
+        if place.netloc == SERVER:
+            return self.of_session(verb, url, headers, params, given) if method \
+                else self.sign_in(verb, place.path, url, headers, given)
+        if place.netloc == INDEX and method:
+            return self.index(verb, method, headers, params, given)
+        if place.netloc in (KNOT, OLD_KNOT) and method:
+            return self.knot(place.netloc, verb, method, headers, params, given)
+        raise Refused(404, "NotFound", "the stand-in has nothing at %s" % url)
+
+
+def cid(value):
+    return "bafy" + digest(value)[:24]
+
+
+def manifest(repository):
+    value = {"$type": MANIFEST, "createdAt": "2026-12-01T10:00:00Z",
+             "declaration": {"name": repository["name"], "owner": repository["owner"]}}
+    value.update({name: repository[name] for name in ("spindle",) if repository[name]})
+    if repository["visibility"] != "public":
+        value["visibility"] = repository["visibility"]
+    return {"uri": "at://%s/%s/self" % (repository["did"], MANIFEST), "cid": cid(value), "value": value}
+
+
+def may_see(repository, who):
+    return repository["visibility"] == "public" or who in [repository["owner"]] + repository["collaborators"]
+
+
+def must_write(repository, who):
+    if who not in [repository["owner"]] + repository["collaborators"]:
+        raise Refused(403, "Forbidden", "only the owner and collaborators can do that")
+
+
+def answer(folder, verb, url, headers, body):
+    """The status, the headers and the text of the answer, or None when nobody answers."""
+    if os.path.exists(os.path.join(folder, "offline")):
+        return None
+    services = Services(folder)
+    try:
+        status, more, said = 200, {}, services.answered(verb, url, headers, body)
+    except Refused as refused:
+        status, more, said = refused.status, refused.headers, refused.said
+    place = urllib.parse.urlsplit(url)
+    with open(services.path("requests"), "a") as handle:
+        handle.write("%s %s %s %s%s\n" % (services.caller, verb, place.netloc, place.path.replace("/xrpc/", ""),
+                                          "" if status == 200 else " %d" % status))
+    return status, dict(more, **{"Content-Type": "application/json"}), json.dumps(said)
+
+
+def change_sessions(folder, handle, **facts):
+    services = Services(folder)
+    with services.changing("oauth.json") as state:
+        for session in state.get("sessions", []):
+            if session["did"] == services.did(handle):
+                session.update(facts)
+
+
+def main(words):
+    folder = os.environ.get("STAND_IN_TANGLED") or sys.exit("name the stand-in's folder in STAND_IN_TANGLED")
+    if words[:1] == ["expire"] and len(words) == 2:
+        change_sessions(folder, words[1], ends=0)
+    elif words[:1] == ["end"] and len(words) == 2:
+        change_sessions(folder, words[1], ends=0, ended=True)
+    elif words[:1] == ["page"] and len(words) == 2:
+        print(Services(folder).page(words[1]))
+    elif not words:
+        asked = json.load(sys.stdin)
+        found = answer(folder, asked["verb"], asked["url"], asked["headers"], asked["body"])
+        print(json.dumps(found and dict(zip(("status", "headers", "body"), found))))
+    else:
+        sys.exit(__doc__)
+
+
+if __name__ == "__main__":
+    main(sys.argv[1:])
