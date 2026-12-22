@@ -809,8 +809,10 @@ def sign_in(folder, handle, logins):
 
 
 def main(words):
+    if words in ([], ["--help"]):
+        sys.exit(__doc__)
     folder = os.environ.get("STAND_IN_TANGLED") or sys.exit("name the stand-in's folder in STAND_IN_TANGLED")
-    services, (does, *rest) = Services(folder), words or ["--help"]
+    services, (does, *rest) = Services(folder), words
     if (does, len(rest)) == ("expire", 1):
         change_sessions(folder, rest[0], ends=0)
     elif (does, len(rest)) == ("end", 1):
