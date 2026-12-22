@@ -1,4 +1,4 @@
-import { existsSync, mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, realpathSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { basename, join } from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
@@ -7,8 +7,6 @@ import { requireRoomFor } from './move-target.ts';
 import type { Project } from './projects.ts';
 import { git, remotes, ScratchMachine, write } from './scratch-machine.ts';
 import { refsAt } from './tangled-remote.ts';
-
-const SPINDLE = 'did:web:spindle.example';
 
 describe('moving a project to a repository that is not there yet', { tags: ['slow'] }, () => {
 	let mac: ScratchMachine;
@@ -81,7 +79,12 @@ describe('whether a repository has room for a project', { tags: ['slow'] }, () =
 			project,
 			{
 				...{ path: `studio.example/${basename(address)}`, url: '', address, owner: undefined },
-				...{ isNew: false, hasSpindle: true, refs: (await refsAt(address)) as Map<string, string> }
+				...{
+					isNew: false,
+					isPrivate: false,
+					hasSpindle: true,
+					refs: (await refsAt(address)) as Map<string, string>
+				}
 			},
 			git(project.checkout, 'rev-parse', 'HEAD')
 		);
@@ -145,8 +148,8 @@ describe('the result of CI on main', { tags: ['slow'] }, () => {
 
 	beforeAll(() => {
 		mac = new ScratchMachine();
-		mac.askTangled('auth', 'login', 'ada.example', '--password', 'open-sesame');
-		mac.askTangled('repo', 'create', 'pantry', '--spindle', SPINDLE);
+		mac.signIn('ada.example');
+		mac.askTangled('create', 'ada.example/pantry');
 		const pantry = mac.project('pantry');
 		git(pantry, 'push', '--quiet', join(mac.tangled, 'knot', 'ada.example', 'pantry'), 'main');
 		head = git(pantry, 'rev-parse', 'HEAD');
@@ -163,7 +166,7 @@ describe('the result of CI on main', { tags: ['slow'] }, () => {
 	it('is a link when CI takes too long or has not started, and the reason when it cannot run', async () => {
 		const report = (hasSpindle: boolean) => {
 			const repository = { path: 'ada.example/pantry', hasSpindle };
-			return reportCi({ name: 'pantry', base: 'main' }, repository, head);
+			return reportCi(mac.context, { name: 'pantry', base: 'main' }, repository, head);
 		};
 		const ciSays = (state: string | null) =>
 			mac.onTangled('ada.example/pantry', ({ commits }) => (commits[head] = state));

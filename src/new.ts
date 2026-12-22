@@ -3,6 +3,7 @@ import type { Flags } from './args.ts';
 import { askText, choose } from './ask.ts';
 import { bootstrapSteps, type Home } from './bootstrap.ts';
 import type { Context } from './context.ts';
+import type { Visibility } from './host.ts';
 import { isUsable } from './locked-copy.ts';
 import { moveTo } from './move.ts';
 import { findMissingTools, REQUIRED_TOOLS } from './preflight.ts';
@@ -26,10 +27,10 @@ function validateDestination(name: string): string | undefined {
 	return existsSync(projectDir) ? `${tildify(projectDir)} already exists.` : undefined;
 }
 
-async function makeOnTangled(name: string) {
-	const login = await tangled.signedIn();
+async function makeOnTangled(context: Context, name: string, visibility: Visibility) {
+	const [login] = await tangled.logins(context);
 	await tangled.requireFree(login, name);
-	return { login, repository: await tangled.createRepository(login, name) };
+	return tangled.createRepository(context, login, name, visibility);
 }
 
 export async function runNew(context: Context, [given]: string[], flags: Flags): Promise<void> {
@@ -40,9 +41,9 @@ export async function runNew(context: Context, [given]: string[], flags: Flags):
 	}
 	const problem = given === undefined ? undefined : validateDestination(given);
 	if (problem) throw new Error(problem);
-	const host = await readHost(flags);
+	const host = await readHost(context, flags);
 	if (context.canAsk) console.log(`\n${wordmark()}\n`);
-	const hosts = host ? [host] : await offeredHosts();
+	const hosts = host ? [host] : await offeredHosts(context);
 
 	const name =
 		given ??
@@ -69,11 +70,13 @@ export async function runNew(context: Context, [given]: string[], flags: Flags):
 	);
 	const made =
 		place?.host === 'Tangled'
-			? await whileWorking('Creating the repository on Tangled', () => makeOnTangled(name))
+			? await whileWorking('Creating the repository on Tangled', () =>
+					makeOnTangled(context, name, place.visibility)
+				)
 			: undefined;
 	const home: Home = {
 		host: place?.host === 'GitHub' ? 'github' : 'tangled',
-		objectFormat: made?.repository.objectFormat
+		objectFormat: made?.objectFormat
 	};
 	const version = defaultVersion(versioning);
 	const fields = { name, version, versioning, description, suedeTag: tag };
@@ -82,7 +85,7 @@ export async function runNew(context: Context, [given]: string[], flags: Flags):
 			const leftover = existsSync(projectDir)
 				? `\n\nWhat was made so far is in ${tildify(projectDir)}.`
 				: '';
-			const empty = made ? `\n${made.repository.url} is there too, and empty.` : '';
+			const empty = made ? `\n${made.url} is there too, and empty.` : '';
 			throw new Error(`${title} failed: ${error.message}${leftover}${empty}`, { cause: error });
 		});
 	}
@@ -91,7 +94,7 @@ export async function runNew(context: Context, [given]: string[], flags: Flags):
 	const overview = isListed ? await readOverview(context, { project: name }) : undefined;
 	if (made) {
 		const suede = overview?.suede_on_tangled ?? null;
-		await fillOnTangled(projectDir, made.repository, made.login, suede);
+		await fillOnTangled(context, projectDir, made, suede);
 	} else if (place) await addOnGitHub(projectDir, name, place.visibility);
 
 	if (!isListed) {

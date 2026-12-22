@@ -1,12 +1,11 @@
-import { execFileSync } from 'node:child_process';
+import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hostOf, isOnTangled, withoutLink } from './host.ts';
+import { readHost } from './new-repository.ts';
 import { runRelease } from './release.ts';
 import { git, ScratchMachine, write } from './scratch-machine.ts';
-import { createRepository, requireFree, signedIn } from './tangled-remote.ts';
-
-const NOTHING_BUT_GIT = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
+import { logins, requireFree } from './tangled-remote.ts';
 
 describe('which host is meant', () => {
 	it.each([
@@ -27,7 +26,7 @@ describe('which host is meant', () => {
 });
 
 describe('Tangled when it cannot do what was asked', () => {
-	const ADA = { handle: 'ada.example', did: 'did:plc:ada', current: true };
+	const ADA = { handle: 'ada.example', did: 'did:plc:ada' };
 	let mac: ScratchMachine;
 	const failureOf = (running: Promise<unknown>) =>
 		running.then(
@@ -37,7 +36,7 @@ describe('Tangled when it cannot do what was asked', () => {
 
 	beforeAll(() => {
 		mac = new ScratchMachine();
-		mac.askTangled('auth', 'login', 'ada.example', '--password', 'open-sesame');
+		mac.signIn('ada.example');
 	});
 	beforeEach(() => {
 		for (const [name, value] of Object.entries(mac.environment)) vi.stubEnv(name, value);
@@ -45,27 +44,31 @@ describe('Tangled when it cannot do what was asked', () => {
 	afterEach(() => vi.unstubAllEnvs());
 	afterAll(() => mac.remove());
 
-	it('says how to install `tangled`', async () => {
-		vi.stubEnv('PATH', NOTHING_BUT_GIT);
-		expect(await failureOf(signedIn())).toBe(
-			'Tangled was not asked: `tangled` is not installed. Install it with `brew tap tangled/tap https://tangled.org/tangled.org/homebrew-tap && brew install tangled/tap/tangled`'
+	it('needs a Suede that is set up, from this version of the package', async () => {
+		const elsewhere = { ...mac.context, root: join(mac.root, 'elsewhere') };
+		expect(await failureOf(readHost(elsewhere, { host: 'tangled' }))).toContain(
+			'Suede is not set up in'
 		);
-	});
-
-	it('names the account whose login has ended', async () => {
-		const ended = join(mac.root, 'ended');
-		const login = { ...ADA, status: 'expired' };
-		write(join(ended, 'accounts.json'), JSON.stringify([login]));
-		vi.stubEnv('TANGLED_STATE_DIR', ended);
-		expect(await failureOf(signedIn())).toBe(
-			'Tangled was not asked: your login has ended (expired). Run `tangled auth login ada.example`'
+		const source = join(mac.root, 'usr', 'local', 'suede', 'SOURCE');
+		const current = readFileSync(source, 'utf8');
+		write(source, 'create-suede 0.0.1\n');
+		expect(await failureOf(readHost(mac.context, { host: 'tangled' }))).toContain(
+			'The installed Suede is not from this version of the package'
 		);
+		write(source, current);
 	});
 
 	it('says that Tangled cannot be reached', async () => {
-		vi.stubEnv('STAND_IN_TANGLED', join(mac.root, 'away'));
-		write(join(mac.root, 'away', 'offline'), '');
-		expect(await failureOf(signedIn())).toBe('Tangled could not be reached');
+		write(join(mac.tangled, 'offline'), '');
+		expect(await failureOf(logins(mac.context))).toContain('Tangled could not be reached');
+		rmSync(join(mac.tangled, 'offline'));
+	});
+
+	it('names the account whose login has ended', async () => {
+		mac.askTangled('end', 'ada.example');
+		expect(await failureOf(logins(mac.context))).toContain(
+			'the login of @ada.example on Tangled has ended. Run `suede login ada.example`'
+		);
 	});
 
 	it('stops before it makes a repository that git could not push to', async () => {
@@ -78,7 +81,7 @@ describe('Tangled when it cannot do what was asked', () => {
 	});
 
 	it('does not take a name that is in use', async () => {
-		await createRepository(ADA, 'tide');
+		mac.askTangled('create', 'ada.example/tide', 'private');
 		expect(await failureOf(requireFree(ADA, 'tide'))).toBe(
 			'You already have ada.example/tide on Tangled'
 		);

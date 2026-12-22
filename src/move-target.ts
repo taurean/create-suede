@@ -13,6 +13,7 @@ export interface Target {
 	/** The person's login that owns it, or undefined when it is someone else's, such as an organisation's. */
 	owner: tangled.Login | undefined;
 	isNew: boolean;
+	isPrivate: boolean;
 	hasSpindle: boolean;
 	/** Each ref that it has, with its commit. */
 	refs: Map<string, string>;
@@ -50,13 +51,17 @@ async function askPath(
 	);
 }
 
-/** Finds the repository, or sees that it can be made. Changes nothing. */
+/**
+ * Finds the repository, or sees that it can be made. Changes nothing. `whyPrivate` says why the project counts as
+ * private, and is undefined for a public one.
+ */
 export async function findTarget(
 	context: Context,
 	project: Project,
-	wanted: string | undefined
+	wanted: string | undefined,
+	whyPrivate: string | undefined
 ): Promise<Target> {
-	const logins = await tangled.logins();
+	const logins = await tangled.logins(context);
 	const named = wanted ?? (await askPath(context, project, logins));
 	const repository = tangled.repositoryIn(named);
 	if (!repository) {
@@ -64,27 +69,34 @@ export async function findTarget(
 			`${named} is not a repository on Tangled, such as ada.example/${project.name}.`
 		);
 	}
-	const found = await tangled.lookUp(repository);
+	const found = await tangled.lookUp(context, repository);
 	const path = found?.path ?? repository;
 	const address = tangled.addressOf(path);
 	const refs = await tangled.refsAt(address);
 	const owner = logins.find(({ handle }) => handle === path.split('/')[0]);
 	if (found) {
+		if (whyPrivate !== undefined && !found.isPrivate) {
+			throw new Error(
+				`${path} is public on Tangled, and ${whyPrivate}. Nothing was changed. Move ${project.name} to a new repository, which will be private, or to a private one:\n  suede move ${project.name} <owner>/<name>`
+			);
+		}
 		return { ...found, address, owner, isNew: false, refs: refs ?? new Map() };
 	}
 	if (refs) {
+		const { handle } = owner ?? logins[0];
 		throw new Error(
-			`${path} is private. ${tangled.NO_PRIVATE}, so ${project.name} stays where it is, on GitHub.`
+			`Git reaches ${path} with your ssh key, but Tangled does not show it to you as @${handle}. Nothing was changed. Sign in as an account that may see it, then run this again:\n  suede login <handle>\n  suede move ${project.name} ${path}`
 		);
 	}
 	if (!owner) {
 		const [handle] = path.split('/');
 		throw new Error(
-			`There is no ${path} on Tangled that you can see, and you are not signed in as ${handle} to make it. Nothing was changed. Sign in as ${handle}, then run this again:\n  tangled auth login ${handle}\n  suede move ${project.name} ${path}`
+			`There is no ${path} on Tangled that you can see, and you are not signed in as ${handle} to make it. Nothing was changed. Sign in as ${handle}, then run this again:\n  suede login ${handle}\n  suede move ${project.name} ${path}`
 		);
 	}
 	const url = tangled.pageOf(path);
-	return { path, url, address, owner, isNew: true, hasSpindle: true, refs: new Map() };
+	const isPrivate = whyPrivate !== undefined;
+	return { path, url, address, owner, isNew: true, isPrivate, hasSpindle: true, refs: new Map() };
 }
 
 async function succeeds(checkout: string, args: string[]): Promise<boolean> {

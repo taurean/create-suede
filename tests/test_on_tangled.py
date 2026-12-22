@@ -101,6 +101,11 @@ class OnTangledTest(WithTangled):
                 self.assertIn("https://tangled.org/ada.example/pantry/pipelines/", run["link"])
         self.assertIsNone(self.ask("pipeline", "ada.example/pantry", "0" * 40))
 
+    def test_a_private_repository_that_ci_was_never_told_of_has_the_page_to_do_it_on(self):
+        self.change(visibility="private", leased=True, declared=False)
+        self.assertEqual(self.ask("pipeline", "ada.example/pantry", self.base_head()), {
+            "link": "https://tangled.org/ada.example/pantry/settings/pipelines", "state": "unknown", "failed_step": None})
+
     def test_it_is_the_persons(self):
         self.assertIn("is for the person only", self.refused("on-tangled", "logins"))
         self.assertEqual(self.requests(), [])

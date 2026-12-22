@@ -246,4 +246,12 @@ export const FOR_CLAUDE: Record<string, string> = {
 };
 
 /** Steps that other commands run, which no help page names. */
-export const STEPS = ['install', 'terminal', 'versioning', 'reach', 'move-files', 'moved'];
+export const STEPS = [
+	'install',
+	'terminal',
+	'versioning',
+	'reach',
+	'move-files',
+	'moved',
+	'on-tangled'
+];

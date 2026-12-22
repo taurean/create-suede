@@ -59,9 +59,15 @@ def invite(args) -> dict:
 
 
 def pipeline(args) -> Optional[dict]:
-    """The newest run that the push of this commit started, or None when there is none yet."""
+    """The newest run that the push of this commit started, or None when there is none yet. It is `unknown` for a private
+    repository that its CI was never told of, with the page where its owner does that."""
     client, repository = tangled.reached(args.repository)
-    runs = client.pipelines(repository.held, [args.commit], tangled.PUSH_EVENT, 1)
+    try:
+        runs = client.pipelines(repository.held, [args.commit], tangled.PUSH_EVENT, 1)
+    except NoAccess:
+        if not repository.held.is_private:
+            raise
+        return {"link": tangled.ci_settings(repository.path), "state": "unknown", "failed_step": None}
     if not runs:
         return None
     page, workflows = "%s/pipelines/%s" % (repository.url, runs[0]["id"]), runs[0]["workflows"]
