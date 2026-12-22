@@ -11,7 +11,7 @@ import urllib.error
 import urllib.request
 from unittest import mock
 
-from suede import installation, lib, tangled, tangled_login, tangled_session
+from suede import host_types, installation, lib, tangled, tangled_login, tangled_session
 from tests import services
 from tests.machine import ScratchMachine, read, write
 from tests.tangled import ADA, AS_SUEDE, STAND_INS, SUEDE, environment, git, on_services, stand_in, without_signatures
@@ -246,10 +246,32 @@ class LoginThatStaysTest(OnTangled):
         with mock.patch.object(self.browser, "open", open_after_a_stranger):
             self.assertIn("\u2713 You are signed in", self.log_in())
 
-    def test_suede_keeps_no_login_of_the_account_it_had_before(self):
+    def takes_another_account(self):
+        """Suede acts as `ada.example` from now on. Returns what was said, and whether the server ended the earlier login."""
         self.change_account(ADA, keys=[read(self.key() + ".pub")])
-        self.sign_in(handle="ada.example")
-        self.assertEqual((self.record()["did"], self.logins(AS_SUEDE)), (ADA, ["ada.example"]))
+        said = self.sign_in(handle="ada.example")
+        self.assertEqual((self.code, self.record()["did"], self.logins(AS_SUEDE)), (0, ADA, ["ada.example"]), said)
+        return said, services.oauth(self.tangled)["sessions"][0]["ended"]
+
+    def test_the_login_of_the_account_that_suede_had_before_ends_here_and_at_the_server(self):
+        said, ended = self.takes_another_account()
+        self.assertTrue(ended)
+        self.assertNotIn("could not be ended", said)
+
+    def test_when_the_server_does_not_end_the_earlier_login_it_says_how_long_that_lasts(self):
+        with mock.patch.object(tangled_session, "_revoke", side_effect=host_types.Offline("pds.example did not answer")):
+            said, ended = self.takes_another_account()
+        self.assertFalse(ended)
+        self.assertRegex(said, r"The earlier login of @suede\.example could not be ended at its server: pds\.example did not "
+                               r"answer\. It is gone from this Mac, and ends there about \w{3} \d\d \w{3} at ")
+
+    def test_an_earlier_login_that_had_ended_already_is_no_trouble(self):
+        path = os.path.join(lib.STATE_DIR, "tangled-logins", "suede", SUEDE + ".json")
+        held = stand_in.load(path)
+        del held["tokens"]
+        stand_in.save(path, held)
+        said, _ = self.takes_another_account()
+        self.assertNotIn("could not be ended", said)
 
 
 class RefusedTest(OnTangled):

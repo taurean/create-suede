@@ -108,10 +108,21 @@ def log_in(asked: Asked) -> None:
 
     with identity.acting_as_suede():
         in_browser(asked.handle, keep, "Suede's login on Tangled is as it was." if before else "Nothing was stored.")
+        print("\u2713 Suede is signed in to Tangled as @%s" % asked.handle)
         for login in tangled_session.logins():
             if login.did != identity.account().did:
-                tangled_session.forget(login.did)
-    print("\u2713 Suede is signed in to Tangled as @%s" % asked.handle)
+                end_earlier(login)
+
+
+def end_earlier(login: tangled_session.Login) -> None:
+    """Ends the login of an account that Suede had before, at the server first, and forgets it either way."""
+    if not login.has_ended:
+        try:
+            tangled_session.Session(login.did).end()
+        except Failure as failure:
+            print("The earlier login of @%s could not be ended at its server: %s. It is gone from this Mac, and ends there "
+                  "about %s." % (login.handle, failure, shown_moment(login.ends)))
+    tangled_session.forget(login.did)
 
 
 # `suede login`
