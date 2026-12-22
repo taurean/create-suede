@@ -20,10 +20,10 @@ class WaitForCiTest(ScratchRepo):
         self.head = self.commit(self.worktree, "increment two")
         self.checks, self.shown_head, self.later, self.pauses = None, self.head, [], 0
         self.now = time.time()
-        for name, fake in (("sleep", self.pause), ("time", lambda: self.now)):
-            patcher = mock.patch.object(time, name, fake)
-            patcher.start()
-            self.addCleanup(patcher.stop)
+        # Only the clock of `cli`: Python's own wait for a `git` that lingers sleeps too, and is no pause of `suede wait`.
+        clock = mock.patch.object(cli, "time", mock.Mock(wraps=time, sleep=self.pause, time=lambda: self.now))
+        clock.start()
+        self.addCleanup(clock.stop)
         self.record("demo-list-1", pr_head=self.head, pr_opened=int(self.now), started=int(self.now))
 
     def fake_gh(self, args):
