@@ -100,8 +100,11 @@ TANGLED_ALLOWED = {
     "issue": TANGLED_TICKET_WRITES, "pull": TANGLED_TICKET_WRITES | {"resubmit"}, "label": {"create", "new", "edit"},
     "pipeline": {"trigger", "cancel", "retry", "rerun"}, "reaction": {"create", "new"}, "repo": {"fork", "set-default"},
     "attestation": {"pending"}, "event": {"listen"},
+    "config": {"get", "path", "templates"}, "skill": {"path"},
     "auth": set(), "git": set(), "comment": set(), "secret": set(), "artifact": set(), "collaborator": set(),
 }
+# The label that marks a stopped pull request, by its name or its key.
+TANGLED_STOPPED = re.compile(r"suede\W+stopped", re.IGNORECASE)
 TANGLED_REASONS = {
     "auth": "credentials are the user's to manage",
     "git": "this prints a credential",
@@ -376,7 +379,10 @@ def check_tangled(args: List[str]) -> Optional[str]:
     kind, verb = (kinds + [None])[0], (words[1:] + [None])[0]
     if kind == "api":
         return check_tangled_api(args)
-    if verb is None or verb in TANGLED_READS or verb in TANGLED_ALLOWED.get(kind, {verb}):
+    if "label" in (kind, verb) and ("--clear" in args or any(map(TANGLED_STOPPED.search, args))):
+        return "`tangled` may not change the label `suede: stopped`: it holds the merge of a stopped task, and " \
+            "`suede pr` puts it on and takes it off"
+    if verb is None or kind == "help" or kind in TANGLED_ALLOWED and verb in TANGLED_READS | TANGLED_ALLOWED[kind]:
         return None
     if (kind, verb) in (("repo", "create"), ("repo", "new")):
         return None if option_values(args, {"--visibility"}) == ["private"] else \

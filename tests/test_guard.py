@@ -375,6 +375,17 @@ class GuardTest(unittest.TestCase):
             "tangled util api org.tangled.repo.delete --method POST",
             "tangled util api -qX post org.tangled.repo.delete",
             "tangled util attest flush",
+            "tangled pull label --remove 'suede: stopped' 5",
+            "tangled pr label 5 --remove='suede: stopped'",
+            "tangled pull label 5 -r suede-stopped",
+            "tangled pull label 5 -qr'Suede: Stopped'",
+            "tangled issue label 5 --clear",
+            "tangled pull label 5 --clear bug",
+            "tangled label edit 'suede: stopped' --name paused",
+            "tangled config set ui.color never",
+            "tangled skill install",
+            "tangled webhook add https://ci.example",
+            "tangled webhook list",
         ]:
             self.blocked(command)
 
@@ -396,11 +407,18 @@ class GuardTest(unittest.TestCase):
             "tangled util api org.tangled.repo.getRepo -f repo=did:plc:pantry",
             "tangled util api org.tangled.repo.getRepo --method get",
             "tangled config list --show-origin",
+            "tangled config get templates.default.ticket_list",
+            "tangled config path",
+            "tangled config templates",
+            "tangled skill show",
+            "tangled skill path",
             "tangled help pull merge",
             "tangled --version",
             "tangled",
             "tangled pull create --title x --body y",
             "tangled issue create --title 'merge the lists' --body y",
+            "tangled issue create --title 'suede: stopped is never cleared' --body y",
+            "tangled pull label 5 --remove bug",
             "tangled pull label 5 bug",
             "tangled repo create pantry --visibility private",
             "grep -rn 'tangled pull merge' README.md",
@@ -411,7 +429,9 @@ class GuardTest(unittest.TestCase):
         for command, why in (("tangled pr merge 5", "`tangled pull merge`: merges go through `suede merge`"),
                              ("tangled comment create 5 -b x", "may be a recorded verdict"),
                              ("tangled git credential get", "prints a credential"),
-                             ("tangled issue delete 5", "deleting is permanent")):
+                             ("tangled issue delete 5", "deleting is permanent"),
+                             ("tangled pull label 5 --clear", "`suede pr` puts it on and takes it off"),
+                             ("tangled webhook add x", "`tangled webhook add`: it is not among what")):
             self.assertIn(why, guard.check_command(command, guard.Scope(self.repo)))
 
     def test_no_command_names_a_folder_with_a_login_on_tangled(self):
