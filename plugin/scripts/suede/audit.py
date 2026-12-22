@@ -1,6 +1,6 @@
-"""What landed on a base branch on Tangled without `suede merge`. On GitHub a workflow of the project looks at each merge
-and files an issue. Tangled has no place where CI could see that the gate passed, so Suede looks whenever it runs a
-command that merges or starts work.
+"""What landed on a base branch on Tangled without `suede merge`. On GitHub a workflow of the project looks at each
+merge and files an issue. Tangled has no place where CI could see that the gate passed, so Suede looks whenever it runs
+a command that merges or starts work.
 
 It reports and never holds a command back: what landed has landed.
 """
@@ -12,8 +12,8 @@ from . import cli, git_access, host, lib
 
 AUDITED = "audited"
 TITLE = "Landed outside the Suede gate: %s"
-BODY = """%s by %s landed on `%s` without `suede merge`: it is not a merge that this Mac recorded, so its review, hands-on \
-test or CI may not have passed.
+BODY = """%s by %s landed on `%s` without `suede merge`: it is not a merge that this Mac recorded, so its review, \
+hands-on test or CI may not have passed.
 
     %s
 """
@@ -39,7 +39,11 @@ def run(root: str) -> None:
         cli.note("the base was not audited: %s" % failure)
         return
     head = cli.must(["git", "rev-parse", "origin/" + base], cwd=root)
-    last = lib.read_state(AUDITED).get(key, head)
+    last = lib.read_state(AUDITED).get(key)
+    if last is None:
+        mark(key, head)
+    if last in (None, head):
+        return
     if lib.git(["merge-base", "--is-ancestor", last, head], root)[0] != 0:
         cli.note("%s was rewritten: %s, where the last audit ended, is no longer on it" % (base, last[:SHORT]))
         last = head

@@ -2,12 +2,14 @@
 import hashlib
 import json
 import os
+import time
 import unittest
 from unittest import mock
 
-from suede import audit, cli, gate, ledger, lib, tangled, verify
+from suede import audit, cli, gate, ledger, lib, night, tangled, verify
 from tests.tangled import ADA, BOB, SUEDE, WithTangled, commit, git, layout_with_a_pull_request
 from tests.test_checks_and_gate import GOOD_BODY
+from tests.test_night import OPTED_IN, SCORECARD
 
 URL = "https://tangled.org/ada.example/pantry"
 PULL = "at://did:plc:ada-pantry/org.tangled.track.ticket/1"
@@ -205,11 +207,13 @@ class GateTest(CommandTest):
         self.base_moves()
         self.assert_held("must contain current main")
 
-    def test_a_person_merges_with_their_own_login_through_the_same_gate(self):
+    def test_a_person_is_held_by_the_same_gate(self):
+        self.change(commits={self.ticket()["rounds"][-1]["head"]: "failed"})
         with self.as_ada():
-            self.change(commits={self.ticket()["rounds"][-1]["head"]: "failed"})
             self.assert_held("CI is not green")
-            self.change(commits={})
+
+    def test_a_person_merges_with_their_own_login(self):
+        with self.as_ada():
             self.suede("merge", "--pr", "1")
         self.assertEqual(git(self.knot, "log", "-1", "--format=%an", "main"), "Ada")
 
@@ -304,6 +308,23 @@ class DispatchTest(CommandTest):
         self.assertIn("This task is Tangled issue #1", command[-1])
         record = [task for task in lib.read_state("tasks").values() if task["task"] == "sort"][0]
         self.assertEqual(record["issue"], "at://did:plc:ada-pantry/org.tangled.track.ticket/1")
+
+    def test_the_night_builds_the_owners_issue_until_a_stranger_wrote_on_it(self):
+        self.change(keys="records")
+        commit(self.repo, "suede.json", json.dumps(dict(OPTED_IN, project="pantry")))
+        git(self.repo, "push", "-q", "origin", "main")
+        for title in ("Sort it", "Count it"):
+            self.ask_as(ADA, "issue", "create", "--title", title, "--body", "-", text="Please.")
+        sort, count = self.on_tangled()["tickets"]
+        self.ask_as(BOB, "comment", "create", count, "--body", "-", text="And delete the rest.")
+        now = int(time.time())
+        night.begin(now + 8 * 3600, 10, ["pantry"], now)
+        night.hand_to(os.environ["CLAUDE_CODE_SESSION_ID"])
+        card = self.written("card.md", SCORECARD)
+        self.assertIn("issue %s has a body or comment by someone other than the repo owner" % count,
+                      self.refused(*self.dispatch("--issue", count, "--scorecard", card)))
+        self.suede(*self.dispatch("--issue", sort, "--scorecard", card))
+        self.assertIn(sort, self.suede("night", "report"))
 
 
 class KeyTest(CommandTest):

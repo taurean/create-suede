@@ -243,8 +243,9 @@ def standard_hold(start: datetime.date, today: datetime.date, merges: List[Tuple
                   reverted: List[Id], fixes: Dict[Id, str]) -> Optional[str]:
     """Why R1 does not merge automatically today in a repo switched on from `start`, or None when it does.
 
-    `merges` are the automatic R1 merges: each PR's id, how a person reads that, and the day it merged. One of them merged on or after
-    `start` and then reverted, or named by a task's `--fixes`, suspends R1 until the owner moves the date past it.
+    `merges` are the automatic R1 merges: each PR's id, how a person reads that, and the day it merged. One of them
+    merged on or after `start` and then reverted, or named by a task's `--fixes`, suspends R1 until the owner moves the
+    date past it.
     """
     if start > today:
         return ("`standard_automerge_since` in suede.json is %s, a future date; R1 merges automatically from that "

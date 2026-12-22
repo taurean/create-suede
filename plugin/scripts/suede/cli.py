@@ -14,8 +14,8 @@ import tempfile
 import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
-from . import attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, identity, installation, ledger, lib, \
-    lsp, night, notes, overview, projects, session, sim, terminal, turn, verify
+from . import attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
+    identity, installation, ledger, lib, lsp, night, notes, overview, projects, session, sim, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
