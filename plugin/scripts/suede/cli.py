@@ -14,7 +14,7 @@ import tempfile
 import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
-from . import attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
+from . import agents, attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
     identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, overview, projects, rogue, session, \
     sim, tangled, tangled_login, terminal, turn, verify
 from .installation import fail, read_text
@@ -503,29 +503,14 @@ def started_session(output: str, repo: str) -> Tuple[Optional[str], str]:
     short = BACKGROUNDED.search(output)
     if not short:
         return None, "`claude --bg` printed no `backgrounded · <id> ·` line"
-    agents, trouble = listed_sessions(repo)
-    if agents is None:
+    listed, trouble = agents.listed(repo)
+    if listed is None:
         return None, trouble
-    found = [agent["sessionId"] for agent in agents if agent.get("id") == short.group(1)
+    found = [agent["sessionId"] for agent in listed if agent.get("id") == short.group(1)
              and str(agent.get("sessionId", "")).startswith(short.group(1))]
     if len(found) != 1:
         return None, "`claude agents --json` lists no session %s" % short.group(1)
     return found[0], ""
-
-
-def listed_sessions(cwd: str, *flags: str) -> Tuple[Optional[List[dict]], str]:
-    """What `claude agents --json` lists, or None and why it cannot be read."""
-    code, listed, errors = lib.read(["claude", "agents", "--json"] + list(flags), cwd=cwd, timeout=30)
-    if code != 0:
-        reason = (listed + errors).strip().splitlines() or ["exit %d" % code]
-        return None, "`claude agents --json` failed: %s" % reason[0]
-    try:
-        agents = json.loads(listed)
-    except ValueError:
-        agents = None
-    if not isinstance(agents, list):
-        return None, "`claude agents --json` printed no JSON list"
-    return [agent for agent in agents if isinstance(agent, dict)], ""
 
 
 def learn_session(task_id: str, started: str) -> dict:
@@ -1904,9 +1889,9 @@ def start_night_session(tonight: dict, why: str) -> Optional[str]:
 def stop_background_session(short_id: str, cwd: str) -> None:
     """A session that does not stop does no harm: once it is not the night's newest, it can neither dispatch nor
     merge."""
-    code, output = lib.run(["claude", "stop", short_id], cwd=cwd, timeout=30)
-    if code != 0:
-        note("could not stop session %s: %s" % (short_id, lib.tail(output)))
+    trouble = agents.stop(short_id, cwd)
+    if trouble:
+        note(trouble)
 
 
 def stop_night_session(tonight: dict) -> None:
@@ -1972,7 +1957,7 @@ def session_trouble(tonight: dict, quiet_since: int, now: int) -> Optional[str]:
     if not tonight["sessions"]:
         return "none had started"
     newest = tonight["sessions"][-1]
-    listed, _ = listed_sessions(home_checkout(), "--all")
+    listed, _ = agents.listed(home_checkout(), "--all")
     if listed is not None:
         state = next((entry.get("state") for entry in listed if entry.get("sessionId") == newest), None)
         if state in night.ENDED_STATES:

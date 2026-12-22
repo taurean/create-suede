@@ -9,7 +9,7 @@ import types
 import unittest
 from unittest import mock
 
-from suede import attestation, cli, github, guard, host, lib, session
+from suede import agents, attestation, cli, github, guard, host, lib, session
 from tests import fake_github
 
 WORKER_SETTINGS = {"env": {"SUEDE_WORKER": "1"}}
@@ -231,7 +231,7 @@ class ToolWarningTest(unittest.TestCase):
         self.assertEqual(cli.conflicted_files(self.repo, "main", "task"), ["list.txt"])
 
     def test_the_sessions_claude_lists_are_read(self):
-        self.assertEqual(cli.listed_sessions(self.repo), ([{"id": "1a2b"}], ""))
+        self.assertEqual(agents.listed(self.repo), ([{"id": "1a2b"}], ""))
 
 
 class DispatchTest(unittest.TestCase):

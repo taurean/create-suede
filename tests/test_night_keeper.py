@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from suede import cli, github, host, lib, night
+from suede import agents, cli, github, host, lib, night
 from tests.slow import slow
 from tests.test_increments import git, output_of
 from tests.test_merge_when_behind import write
@@ -234,7 +234,7 @@ class FirstSessionTest(KeeperTest):
 
     def test_a_session_whose_id_cannot_be_learned_is_stopped_and_counts_as_not_started(self):
         night.begin(SEVEN_IN_THE_MORNING, 10, ["demo"], BEGAN)
-        with mock.patch.object(cli, "listed_sessions", return_value=([], "")):
+        with mock.patch.object(agents, "listed", return_value=([], "")):
             self.assertIn("lists no session", cli.start_night_session(night.latest(), "the night began"))
         self.assertEqual(self.claude.stopped, [self.first()[:8]])
         self.assertEqual(night.latest()["sessions"], [])

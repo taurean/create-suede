@@ -9,7 +9,7 @@ import os
 import shutil
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from . import cli, host, lib, overview, worktrees
+from . import agents, cli, host, lib, overview, worktrees
 
 MADE_BY_FINDER = ".DS_Store"
 AT_ONCE = 16
@@ -70,7 +70,7 @@ def session_folders(checkout: str) -> Optional[List[str]]:
     """The folders that Claude sessions are open in, or None when Claude does not say."""
     if not shutil.which("claude"):
         return []
-    sessions, _trouble = cli.listed_sessions(checkout)
+    sessions, _trouble = agents.listed(checkout)
     return None if sessions is None else [os.path.realpath(each["cwd"]) for each in sessions if each.get("cwd")]
 
 
