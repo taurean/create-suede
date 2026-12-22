@@ -1,6 +1,6 @@
 """Removes task worktrees and their branches: works out what would be lost with one, what is using it, and deletes it.
 
-Everything of the person's that Suede deletes on their Mac is deleted here. Branches on GitHub are never touched.
+Everything of the person's that Suede deletes on their Mac is deleted here. Branches on origin are never touched.
 """
 import concurrent.futures
 import hashlib
@@ -225,6 +225,7 @@ def delete(checkout: str, candidate: Candidate) -> Tuple[Optional[str], List[str
     code, output = lib.run(["git", "branch", "-D", branch], cwd=checkout)
     if code != 0:
         return None, ["Its branch %s is still there: %s" % (branch, lib.tail(output))]
+    worktrees.forget_issue(checkout, branch)
     return None, ["To get its branch back: git branch %s %s" % (branch, candidate.worktree.head)]
 
 

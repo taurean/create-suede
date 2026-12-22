@@ -64,6 +64,13 @@ function worktreeName({ issue, title }: Work): string {
 	return !slug || /^(?:review|tester)-/.test(slug) ? `task-${slug}`.replace(/-$/, '') : slug;
 }
 
+/** `worktrees.py` reads it. Not a git setting, because Suede leaves the project's `.git/config` as it is. */
+async function rememberIssue(checkout: string, branch: string, id: Reference['id']): Promise<void> {
+	const folder = await gitPath(checkout, 'suede-issues');
+	mkdirSync(folder, { recursive: true });
+	writeFileSync(join(folder, encodeURIComponent(branch)), String(id));
+}
+
 async function gitPath(checkout: string, ...path: string[]): Promise<string> {
 	const args = ['rev-parse', '--path-format=absolute', '--git-path', join(...path)];
 	return (await run('git', args, checkout)).trimEnd();
@@ -112,9 +119,7 @@ export async function addWorktree(project: Project, name: string, work: Work): P
 		? [folder, branch]
 		: ['--no-track', '-b', branch, folder, await startingPoint(project, work.branch)];
 	// Before the worktree, so that one from a run that was stopped is found by its issue.
-	if (work.issue) {
-		await run('git', ['config', `branch.${branch}.suede-issue`, String(work.issue.id)], checkout);
-	}
+	if (work.issue) await rememberIssue(checkout, branch, work.issue.id);
 	await run('git', ['worktree', 'add', '--quiet', ...from], checkout);
 	return folder;
 }

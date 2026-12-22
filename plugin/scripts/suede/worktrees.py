@@ -1,12 +1,16 @@
 """A project's task worktrees, and what git itself says about each one."""
 import os
 import re
+import urllib.parse
 from typing import Dict, List, NamedTuple, Optional
 
 from . import git_access, host, lib
 
 ISSUE_SETTING = re.compile(r"branch\.(.+)\.suede-issue (\S+)")
-ISSUE_PREFIX = re.compile(r"\d+-(?=.)")
+# In git's own folder of the project, a file for each branch that was started for an issue, with the issue's id. The npm
+# package writes it. Until 0.15 that was a git setting.
+STARTED_FOR = "suede-issues"
+ISSUE_PREFIX = re.compile(r"(\d+|[2-7][2-7a-z]{12})-(?=.)")
 
 
 class Worktree(NamedTuple):
@@ -48,9 +52,23 @@ def is_companion(name: str) -> bool:
 def issues(checkout: str) -> Dict[str, host.Id]:
     """The issue each branch was started for."""
     _code, output = lib.git(["config", "--get-regexp", r"^branch\..*\.suede-issue$"], checkout)
-    kept = [found.groups() for found in map(ISSUE_SETTING.fullmatch, output.splitlines()) if found]
-    started = {branch: host.id_in(text) for branch, text in kept}
+    kept = dict(found.groups() for found in map(ISSUE_SETTING.fullmatch, output.splitlines()) if found)
+    folder = _started_for(checkout)
+    for name in os.listdir(folder) if os.path.isdir(folder) else []:
+        kept[urllib.parse.unquote(name)] = lib.read_if_there(os.path.join(folder, name))
+    started = {branch: host.id_in(text) for branch, text in kept.items()}
     return {branch: issue for branch, issue in started.items() if issue is not None}
+
+
+def _started_for(checkout: str) -> str:
+    return os.path.join(lib.git(["rev-parse", "--path-format=absolute", "--git-common-dir"], checkout)[1], STARTED_FOR)
+
+
+def forget_issue(checkout: str, branch: str) -> None:
+    """For a branch that is gone, so that a later one of the same name is not taken for the issue's."""
+    path = os.path.join(_started_for(checkout), urllib.parse.quote(branch, safe="!*'()"))
+    if os.path.exists(path):
+        os.remove(path)
 
 
 def has_own_commits(checkout: str, branch: str) -> bool:

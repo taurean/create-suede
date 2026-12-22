@@ -97,7 +97,8 @@ print(json.dumps(json.load(open(${JSON.stringify(answered)}))[sys.argv[1]]))
 		const name = '12-add-recipe-search';
 		expect(movedTo).toBe(join(pantry, '.claude', 'worktrees', name));
 		expect(said).toContain("You're in pantry · add-recipe-search");
-		expect(git(pantry, 'config', `branch.worktree-${name}.suede-issue`)).toBe('issue-id-a');
+		const kept = join(pantry, '.git', 'suede-issues', `worktree-${name}`);
+		expect(readFileSync(kept, 'utf8')).toBe('issue-id-a');
 		git(pantry, 'worktree', 'remove', '--force', movedTo as string);
 		git(pantry, 'branch', '--delete', '--force', `worktree-${name}`);
 	});

@@ -196,7 +196,7 @@ describe('commands that need the remote', { tags: ['slow'] }, () => {
 	function expectNothingMade(): void {
 		expect(existsSync(join(pantry, '.claude', 'worktrees', '12-add-recipe-search'))).toBe(false);
 		expect(git(pantry, 'branch', '--format=%(refname:short)')).toBe('main');
-		expect(git(pantry, 'config', '--list')).not.toContain('suede-issue');
+		expect(existsSync(join(pantry, '.git', 'suede-issues'))).toBe(false);
 	}
 
 	beforeEach(() => {
