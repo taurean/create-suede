@@ -12,6 +12,7 @@ As Tangled does, it takes any account's key for the user `git`, and for a handle
 to come here at all, leave out the `insteadOf` that `tangled --help` names. The folder's file `signed-in` gets a line for
 each call of git: the user, the host and the key's path.
 """
+import glob
 import json
 import os
 import re
@@ -62,8 +63,8 @@ def serve(args, env):
     if not dids:
         return refused(login, host)
     program, path = shlex.split(args[-1])
-    for file in os.listdir(os.path.join(folder, "repositories")):
-        with open(os.path.join(folder, "repositories", file)) as handle:
+    for file in glob.glob(os.path.join(folder, "repositories", "*.json")):
+        with open(file) as handle:
             repository = json.load(handle)
         name = "%s/%s" % (accounts[repository["owner"]]["handle"], repository["name"])
         if path.strip("/") in (name, repository["did"]):

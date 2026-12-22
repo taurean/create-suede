@@ -189,7 +189,12 @@ async function stop(child: ChildProcess): Promise<void> {
 export async function attempt(
 	command: string,
 	args: string[],
-	{ cwd, stall, growing }: { cwd?: string; stall: number; growing?: () => number }
+	{
+		cwd,
+		stall,
+		growing,
+		more
+	}: { cwd?: string; stall: number; growing?: () => number; more?: NodeJS.ProcessEnv }
 ): Promise<Attempt> {
 	const folder = mkdtempSync(join(tmpdir(), 'suede-git-'));
 	const [said, packets, events] = ['said', 'packets', 'events'].map((name) =>
@@ -226,6 +231,7 @@ export async function attempt(
 	try {
 		const env = {
 			...(await environment(cwd)),
+			...more,
 			GIT_TRACE_PACKET: packets,
 			GIT_TRACE2_EVENT: events,
 			// Curl alone sees a slow upload move. It stops a transfer that does not.
@@ -288,18 +294,22 @@ export function failureOf(
 	);
 }
 
-/** Runs `git <command> <args>` against the remote and returns what it printed, without its progress. */
+/**
+ * Runs `git <command> <args>` against the remote and returns what it printed, without its progress.
+ * `more` is what the environment has besides.
+ */
 export async function runGit(
 	command: string,
 	args: string[],
-	{ cwd, remote = 'origin' }: { cwd?: string; remote?: string } = {}
+	{ cwd, remote = 'origin', more }: { cwd?: string; remote?: string; more?: NodeJS.ProcessEnv } = {}
 ): Promise<string> {
 	const isTransfer = TRANSFERS.includes(command);
 	const how = isTransfer ? [...SHOWS_EVERY_FETCH, command, '--progress'] : [command];
 	const ran = await attempt('git', [...how, ...args], {
 		cwd,
 		// A list of refs is short, so there a pause is as good as no answer.
-		stall: isTransfer ? LIMITS.stall : LIMITS.answer
+		stall: isTransfer ? LIMITS.stall : LIMITS.answer,
+		more
 	});
 	if (!ran.succeeded) throw failureOf(command, remote, await addressOf(remote, cwd), ran);
 	return ran.lines

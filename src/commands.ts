@@ -8,6 +8,7 @@ import { runMerge, runPr, runTest } from './finish.ts';
 import { runGo } from './go.ts';
 import { runIssue } from './issue.ts';
 import { runLocked } from './locked-copy.ts';
+import { runMove } from './move-project.ts';
 import { runNew } from './new.ts';
 import { runNotes } from './notes.ts';
 import { runRelease } from './release.ts';
@@ -154,6 +155,17 @@ export const COMMANDS: Record<string, Command> = {
 		personOnly: INIT,
 		run: runAdd
 	},
+	move: {
+		summary: 'Move a project from GitHub to Tangled',
+		usage: '[project] [<owner>/<name>]',
+		flags: {
+			back: { kind: 'boolean', help: 'Go back to GitHub, and delete nothing' },
+			yes: YES
+		},
+		words: 2,
+		personOnly: ASK_THEM,
+		run: runMove
+	},
 	config: {
 		summary: "Change a project's settings",
 		usage: '[setting] [on, off or a project]',
@@ -221,4 +233,4 @@ export const FOR_CLAUDE: Record<string, string> = {
 };
 
 /** Steps that other commands run, which no help page names. */
-export const STEPS = ['install', 'terminal', 'versioning'];
+export const STEPS = ['install', 'terminal', 'versioning', 'reach', 'move-files', 'moved'];

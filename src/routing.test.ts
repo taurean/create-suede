@@ -182,12 +182,15 @@ describe('which program runs a command', () => {
 	it('refuses what is for the person in a Claude session, even with every argument', () => {
 		const refused = Object.keys(COMMANDS).filter((name) => COMMANDS[name]?.personOnly);
 		expect(refused.sort()).toEqual(
-			'add clone config delegate go remove rogue-mode start'.split(' ')
+			'add clone config delegate go move remove rogue-mode start'.split(' ')
 		);
 		for (const mark of ['CLAUDECODE', 'SUEDE_ACTS_AS']) {
 			const { stdout, stderr, status } = suedeWith({ [mark]: 'suede' }, 'start', 'pantry', '12');
 			expect({ stdout, status }).toEqual({ stdout: '', status: 1 });
 			expect(stderr).toContain('suede start is for the person only.');
 		}
+		const moved = suedeWith({ CLAUDECODE: '1' }, 'move', 'pantry', 'a.example/b', '--yes');
+		expect({ stdout: moved.stdout, status: moved.status }).toEqual({ stdout: '', status: 1 });
+		expect(moved.stderr).toContain('suede move is for the person only.');
 	});
 });

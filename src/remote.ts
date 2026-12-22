@@ -74,16 +74,61 @@ export async function createRemote(
 	return (await gh(['repo', 'view', '--json', 'url', '--jq', '.url'], projectDir)).trim();
 }
 
-export async function listRepositories(): Promise<Repository[]> {
-	const said = await gh(['repo', 'list', '--limit', '200', '--json', 'name,nameWithOwner']);
-	let found: { name: string; nameWithOwner: string }[];
+async function ask(args: string[], fields: string, cwd?: string): Promise<unknown> {
+	const said = await gh([...args, '--json', fields], cwd);
 	try {
-		found = JSON.parse(said);
+		return JSON.parse(said);
 	} catch (cause) {
 		const start = said.trim().slice(0, 80) || 'it is empty';
 		throw new Error(`GitHub's answer cannot be read: ${start}`, { cause });
 	}
+}
+
+export async function listRepositories(): Promise<Repository[]> {
+	const found = (await ask(['repo', 'list', '--limit', '200'], 'name,nameWithOwner')) as {
+		name: string;
+		nameWithOwner: string;
+	}[];
 	return found.map(({ name, nameWithOwner }) => ({ name, address: nameWithOwner }));
+}
+
+/** An open issue or pull request. */
+export interface Open {
+	number: number;
+	title: string;
+	url: string;
+}
+
+/** What a project has on GitHub besides its code. */
+export interface OpenThere {
+	pullRequests: Open[];
+	issues: Open[];
+}
+
+/** The page of the project in `folder`, and whether anyone can see it. */
+export async function pageOf(folder: string): Promise<{ url: string; isPublic: boolean }> {
+	const { url, visibility } = (await ask(['repo', 'view'], 'url,visibility', folder)) as {
+		url: string;
+		visibility: string;
+	};
+	return { url, isPublic: visibility === 'PUBLIC' };
+}
+
+async function listOpen(kind: 'issue' | 'pr', folder: string): Promise<Open[]> {
+	const which = [kind, 'list', '--state', 'open', '--limit', '1000'];
+	return ask(which, 'number,title,url', folder).catch((error: Error) => {
+		if (/has disabled issues/.test(error.message)) return [];
+		throw error;
+	}) as Promise<Open[]>;
+}
+
+/** The open pull requests and issues of the project in `folder`. */
+export async function openOn(folder: string): Promise<OpenThere> {
+	const [pullRequests, issues] = await Promise.all([
+		listOpen('pr', folder),
+		listOpen('issue', folder)
+	]);
+	return { pullRequests, issues };
 }
 
 export function linkIn(text: string): IssueLink | undefined {

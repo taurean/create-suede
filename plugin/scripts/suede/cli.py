@@ -15,7 +15,7 @@ import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
 from . import attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
-    identity, installation, ledger, lib, local_changes, lsp, night, notes, overview, projects, rogue, session, \
+    identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, overview, projects, rogue, session, \
     sim, tangled, tangled_login, terminal, turn, verify
 from .installation import fail, read_text
 
@@ -2443,6 +2443,11 @@ def build_parser() -> argparse.ArgumentParser:
                       help="leave each git hook, workflow and pull request template that the project has")
     init.add_argument("--hooks-only", action="store_true",
                       help="only the git hooks, for a project that has the files, such as one from the template")
+    move_files = add("move-files", moving.cmd_move_files, "a step of `suede move`: write Suede's files for Tangled")
+    move_files.add_argument("folder")
+    move_files.add_argument("--project", required=True, metavar="NAME")
+    add("moved", moving.cmd_moved, "a step of `suede move`: set up a project that is on Tangled now") \
+        .add_argument("folder")
     return parser
 
 
