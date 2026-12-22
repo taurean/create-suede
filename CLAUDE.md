@@ -106,6 +106,9 @@ and `IMPOSSIBLE.md` ship in the npm package.
   else. Neither may ever fall back to the other's login or key. No command but
   `suede move` writes to a project's `.git/config`: `suede start` keeps a branch's
   issue in `.git/suede-issues/`, which `worktrees.py` reads.
+- `agents.py` is the only file that asks `claude` which sessions are open, or ends one.
+  It ends only a background session that Suede's record ties to the task and role, or
+  to the night. What a person opened in a terminal is not one.
 - `suede move` is in `src/move-*.ts`, with `moving.py` for what only the locked copy
   may do. It keeps no record: the remotes say how far a move got, so `origin` changes
   last. The person pushes, never Suede, and nothing is ever pushed to GitHub.

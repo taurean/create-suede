@@ -50,6 +50,8 @@ suede notes pantry        # what has merged since the last release
 
 **After a merge.** `suede merge` moves your main checkout on to the merged commit when it is on the base branch. Uncommitted files that are exactly what the merge brings do not stop it, and no other file of yours is touched. If the merge would overwrite one that differs, nothing in the checkout changes: `suede` names every file in the way and prints a command that brings the merge in and keeps each version of each file.
 
+**Sessions that Claude works in.** Each task that Claude takes on has one session that builds it, and others that review and test it. Suede ends a builder's session when its pull request has merged, or when another round of the same task begins, and a reviewer's or tester's once it has recorded its verdict. `claude --resume` still opens the conversation. A session that you opened yourself is never ended.
+
 **When the host or `origin` does not answer.** No command waits for a password or a silent server, and none takes a failed answer for "no pull request". A remote that has not answered in 12 seconds is given up, before anything is made. A download or upload may take as long as it needs; it stops after a minute in which nothing moves. The message names the remote, how it was reached and the likely cause, and then gives git's own words:
 
 ```
@@ -94,7 +96,7 @@ The target is an empty repository, one that has an earlier state of your `main`,
 4. Only then does `origin` become Tangled. GitHub stays as the remote `github`. Uncommitted files of yours are as they were.
 5. It waits up to 5 minutes for CI on `main`. When that fails, it names the step.
 
-If it stops anywhere, the project is still on GitHub and works as before. Run the same command again: it goes on from there. The project keeps its name on your list, also when the repository is called something else.
+If it stops anywhere, the project is still on GitHub and works as before. Run the same command again: it goes on from there. If you edited one of Suede's files in between, such as `suede.json`, it names the file and stops, so that your edit is not overwritten. The project keeps its name on your list, also when the repository is called something else.
 
 `--back` makes GitHub `origin` again, keeps Tangled as the remote `tangled`, and deletes nothing. It names the commits that GitHub does not have, and the command that pushes them.
 
