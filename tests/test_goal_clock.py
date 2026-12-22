@@ -289,7 +289,7 @@ class TablesTest(GoalClockTest):
 
 class DispatchRecordTest(test_ledger.ScratchRepo):
     def test_a_dispatch_records_the_orchestrators_session(self):
-        with mock.patch.dict("os.environ", CLAUDE_CODE_SESSION_ID=ORCHESTRATOR), \
+        with mock.patch.dict("os.environ", CLAUDE_CODE_SESSION_ID=ORCHESTRATOR, SUEDE_ACTS_AS="suede"), \
                 fake_github.says(), mock.patch.object(lib, "log_event") as log:
             output_of(cli.cmd_dispatch, types.SimpleNamespace(
                 repo=self.repo, task="repair", tier="R1", size="S", brief=self.brief, role="build", cloud=False,

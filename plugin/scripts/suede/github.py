@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from . import gate, lib
+from . import gate, host_choice, lib
 from .host_types import FAILED, PASSED, PENDING, SECONDS, Check, Comment, Failure, Id, IsPullRequest, Issue, NoAccess, \
     NotFound, NotInstalled, NotOnHost, Offline, PullRequest, SignedOut, Unreadable
 
@@ -23,6 +23,7 @@ UNFINISHED = ("", "PENDING", "EXPECTED")
 NEVER_RAN = "0001-"
 ACTIONS_JOB = re.compile(r"/actions/runs/\d+/job/(\d+)")
 PULL_REQUEST_LINK = re.compile(r"https://\S+/pull/(\d+)")
+LINK = re.compile(r"https://[^/]+/([^/]+/[^/]+)/(?:pull|issues)/(\d+)(?:[/?#].*)?")
 ISSUE_LINK = re.compile(r"https://[^/]+/([^/]+)/[^/]+/issues/\d+")
 CLOSING_KEYWORD = r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#%d\b"
 REVERTED = re.compile(r'Revert ".*\(#(\d+)\)"')
@@ -49,9 +50,9 @@ def shown(ident: Id) -> str:
 
 
 def id_in(text: str) -> Optional[Id]:
-    """The id that a person or a record means by `text`, or None when it is none."""
+    """A number, or a link of which `resolved` makes one."""
     found = re.fullmatch(r"#?([0-9]+)", text.strip())
-    return int(found.group(1)) if found else None
+    return int(found.group(1)) if found else text.strip() if LINK.fullmatch(text.strip()) else None
 
 
 def pull_request_at(link: str) -> Optional[Tuple[Id, str]]:
@@ -200,6 +201,10 @@ def every_pull_request_from(root: str, branch: str, seconds: float) -> List[Pull
                           ["--state", "all", "--head", branch, "--limit", "100"], seconds)
 
 
+def files(_root: str, pr: PullRequest) -> List[str]:
+    return pr.files
+
+
 def head_ref(pr: PullRequest) -> str:
     """The ref on origin that still has the pull request's commit when its branch is gone."""
     return "refs/pull/%s/head" % pr.id
@@ -280,7 +285,7 @@ def revert_command(root: str, pr: PullRequest) -> str:
             "gh pr create --fill && git switch -" % (pr.base, branch, pr.base, commit, branch))
 
 
-def reverted(subjects: List[str]) -> List[Id]:
+def reverted(_root: str, subjects: List[str]) -> List[Id]:
     """The ids of the pull requests that the commits with these subjects revert."""
     return [int(found.group(1)) for found in map(REVERTED.match, subjects) if found]
 
@@ -300,6 +305,10 @@ def mark_gate(root: str, commit: str, passed: bool, description: str) -> None:
 def shows_gate_passed(root: str, commit: str) -> bool:
     statuses = _field("commits/%s/status" % commit, "statuses", root)
     return any(status["context"] == GATE_CONTEXT and status["state"] == "success" for status in statuses)
+
+
+def gate_trace(commit: str) -> str:
+    return "head %s has no %s success" % (commit[:8], GATE_CONTEXT)
 
 
 def checks(root: str, pr: PullRequest) -> List[Check]:
@@ -338,11 +347,7 @@ def failed_log(root: str, check: Check) -> str:
 def red_runs(root: str, base: str) -> List[str]:
     """The links of the runs that make CI red on origin's `base`, which is already fetched."""
     runs = _field("actions/runs?branch=%s&event=push&per_page=100" % base, "workflow_runs", root)
-    code, workflows, errors = lib.read(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree",
-                                        "--name-only", "origin/" + base, ".github/workflows"], cwd=root)
-    if code != 0:
-        raise Failure("`git ls-tree origin/%s` failed:\n%s" % (base, lib.tail(workflows + errors)))
-    return gate.red_runs(runs, workflows.splitlines())
+    return gate.red_runs(runs, lib.tracked_files(root, "origin/" + base, ".github/workflows"))
 
 
 def behind_by(root: str, base: str, head: str) -> int:
@@ -371,7 +376,7 @@ def open_issues(root: str, limit: int = EVERY, seconds: float = SECONDS) -> List
 def issues(root: str, closed_too: bool, whole: bool) -> List[Issue]:
     found = _ask(Issue, ISSUE_FIELDS, WHOLE_ISSUE if whole else LISTED_ISSUE,
                  ["issue", "list", "--state", "all" if closed_too else "open", "--limit", str(EVERY)], root)
-    return [_with_owner(issue) for issue in found]
+    return [_with_trusted(issue) for issue in found]
 
 
 def issue(root: str, ident: Id, whole: bool = False) -> Issue:
@@ -379,14 +384,14 @@ def issue(root: str, ident: Id, whole: bool = False) -> Issue:
                  ["issue", "view", str(ident)], root)
     if PULL_REQUEST_LINK.fullmatch(found.url):
         raise IsPullRequest("%s is a pull request, not an issue" % found.shown)
-    return _with_owner(found)
+    return _with_trusted(found)
 
 
-def _with_owner(found: Issue) -> Issue:
+def _with_trusted(found: Issue) -> Issue:
     link = ISSUE_LINK.match(found.url)
     if not link:
         raise Unreadable("GitHub's answer cannot be read: %s is not the link of an issue" % found.url)
-    return found._replace(owner=link.group(1))
+    return found._replace(trusted=[link.group(1)])
 
 
 def create_issue(root: str, title: str, body_file: str, labels: Iterable[str] = ()) -> Issue:
@@ -435,3 +440,35 @@ def sign_in_advice() -> Optional[str]:
     except Failure:
         return "run `gh auth login`"
     return None
+
+
+def landed(_root: str, _pr: PullRequest) -> bool:
+    """GitHub merges in one step."""
+    return False
+
+
+def ci_gaps(_root: str, _pr: PullRequest, _found: List[Check]) -> List[str]:
+    """What gate.py reads in the checks is all there is to it."""
+    return []
+
+
+def round_line(_root: str, _pr: PullRequest) -> Optional[str]:
+    """GitHub moves a pull request along with its branch."""
+    return None
+
+
+def worker_trouble(_root: str) -> Optional[str]:
+    """Suede works under the person's own account."""
+    return None
+
+
+def resolved(root: str, ident: Id) -> Id:
+    if isinstance(ident, int):
+        return ident
+    found = LINK.fullmatch(ident)
+    if not found:
+        raise NotFound("%s is not the number or the link of a PR or an issue on GitHub" % ident)
+    if not any(re.search(r"[/:]%s(\.git)?/?$" % re.escape(found.group(1)), address, re.IGNORECASE)
+               for address in host_choice.origins(root)):
+        raise NotFound("%s is not in this project's repository" % ident)
+    return int(found.group(2))

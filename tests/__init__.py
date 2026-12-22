@@ -22,7 +22,7 @@ os.environ.update(
 )
 
 # The suite also runs inside Claude sessions and dispatched workers, whose marks would make every test one of theirs.
-for mark in ("SUEDE_WORKER", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID"):
+for mark in ("SUEDE_WORKER", "SUEDE_ACTS_AS", "CLAUDECODE", "CLAUDE_CODE_SESSION_ID", "TANGLED_STATE_DIR", "TANGLED_USER"):
     os.environ.pop(mark, None)
 
 # A test must never label or read the owner's live Rex; tests that need `rex` put a fake on PATH.

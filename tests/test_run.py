@@ -204,7 +204,7 @@ class RunnerTest(unittest.TestCase):
         for script in ("run.py", "slow.py"):
             shutil.copy(os.path.join(TESTS, script), os.path.join(tree, "tests"))
         os.makedirs(os.path.join(tree, PRODUCT))
-        for module in ("git_access.py", "lib.py", "turn.py"):
+        for module in ("git_access.py", "host_choice.py", "host_types.py", "identity.py", "lib.py", "turn.py"):
             shutil.copy(os.path.join(TESTS, "..", PRODUCT, module), os.path.join(tree, PRODUCT))
         with open(os.path.join(tree, "suede.json"), "w") as handle:
             json.dump({"budgets": budgets}, handle)

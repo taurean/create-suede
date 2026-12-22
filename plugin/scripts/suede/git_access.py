@@ -8,7 +8,9 @@ import signal
 import subprocess
 import tempfile
 from time import monotonic
-from typing import Dict, List, Optional
+from typing import Dict, List, Optional, Tuple
+
+from . import host_choice, host_types, identity
 
 TRANSFERS = ("fetch", "push")
 SSH_CONNECT_SECONDS = 10
@@ -21,6 +23,9 @@ HOOK_SECONDS = 600
 TICK = 0.02
 STOPPING_SECONDS = 2
 SCHEME = re.compile(r"(\w+)://")
+WEB_HOST = re.compile(r"https?://([^/@]+@)?([^/:]+)(:\d+)?/")
+# Tangled's own knots answer ssh under its name.
+TANGLED_KNOT = re.compile(r"knot\d*\.tangled\.sh")
 SSH_ADDRESS = re.compile(r"[^/]+:")
 WEB_SIGN_IN = re.compile(r"(https?://)[^/\s']+@")
 PROGRESS = re.compile(r"(remote: )?((Enumerating|Counting|Compressing|Receiving|Writing|Unpacking) objects:|"
@@ -47,8 +52,16 @@ class Failure(Exception):
 
 
 def environment(cwd: Optional[str]) -> Dict[str, str]:
-    """With every prompt off, on top of the owner's own ssh command. For ssh the first of two options counts, so a
-    limit that the owner set stays."""
+    """With every prompt off, on top of the owner's own ssh command, or with Suede's own key where Suede acts. For ssh
+    the first of two options counts, so a limit that the owner set stays."""
+    try:
+        env = identity.git_environment(next(iter(host_choice.origins(cwd)), "")) \
+            if cwd and identity.is_suede() and host_choice.is_tangled(cwd) else None
+    except host_types.Failure as unready:
+        raise Failure(str(unready))
+    if env:
+        return dict(env, GIT_TERMINAL_PROMPT="0", LANGUAGE="en", GIT_SSH_COMMAND="%s -o ConnectTimeout=%d" % (
+            env["GIT_SSH_COMMAND"], SSH_CONNECT_SECONDS))
     ssh = os.environ.get("GIT_SSH_COMMAND") or _config("core.sshCommand", cwd) \
         or shlex.quote(os.environ.get("GIT_SSH") or "ssh")
     return dict(os.environ, GIT_TERMINAL_PROMPT="0", LANGUAGE="en",
@@ -67,6 +80,15 @@ def address_of(remote: str, cwd: Optional[str]) -> str:
     return without_sign_in(address or remote)
 
 
+def over_ssh(address: str) -> List[Tuple[str, str]]:
+    """The git setting that makes a web address on Tangled one for ssh; none when it is no web address."""
+    found = WEB_HOST.match(address)
+    if not found:
+        return []
+    host = found.group(2).lower()
+    return [("url.git@%s:.insteadOf" % ("tangled.org" if TANGLED_KNOT.fullmatch(host) else host), found.group(0))]
+
+
 def without_sign_in(text: str) -> str:
     return WEB_SIGN_IN.sub(r"\1", text)
 
@@ -82,13 +104,14 @@ def cause_of(said: str) -> Optional[str]:
     return next((cause for cause, pattern in CAUSES if pattern.search(said)), None)
 
 
-def run(args: List[str], cwd: str, remote: str = "origin") -> str:
-    """Runs `git <args>` against the remote and returns what it printed, without its progress."""
+def run(args: List[str], cwd: str, remote: str = "origin", more: Optional[Dict[str, str]] = None) -> str:
+    """Runs `git <args>` against the remote and returns what it printed, without its progress. `more` is what the
+    environment has besides."""
     # A list of refs is short, so there a pause is as good as no answer.
     stall = STALL_SECONDS if args[0] in TRANSFERS else ANSWER_SECONDS
     with tempfile.TemporaryDirectory(prefix="suede-git-") as folder:
         attempt = _Attempt(folder)
-        silent = attempt.wait(args, cwd, stall)
+        silent = attempt.wait(args, cwd, stall, more or {})
         if silent is None and attempt.code == 0:
             return "\n".join(line for line in attempt.lines() if not PROGRESS.match(line)).strip()
         lines = attempt.lines()
@@ -119,14 +142,14 @@ class _Attempt:
         self.said, self.packets, self.events = (os.path.join(folder, name) for name in ("said", "packets", "events"))
         self.code: Optional[int] = None
 
-    def wait(self, args: List[str], cwd: str, stall: float) -> Optional[float]:
+    def wait(self, args: List[str], cwd: str, stall: float, more: Dict[str, str]) -> Optional[float]:
         """Returns the seconds of silence after which git was stopped, or None when it ended by itself."""
         # Git unpacks a fetch of few objects without a word of progress, however large they are, unless told not to.
         command = ["git", "-c", "fetch.unpackLimit=1", args[0]] + (["--progress"] if args[0] in TRANSFERS else []) \
             + args[1:]
         traced = dict(environment(cwd), GIT_TRACE_PACKET=self.packets, GIT_TRACE2_EVENT=self.events,
                       # Curl alone sees a slow upload move. It stops a transfer that does not.
-                      GIT_HTTP_LOW_SPEED_LIMIT="1", GIT_HTTP_LOW_SPEED_TIME=str(STALL_SECONDS))
+                      GIT_HTTP_LOW_SPEED_LIMIT="1", GIT_HTTP_LOW_SPEED_TIME=str(STALL_SECONDS), **more)
         with open(self.said, "wb") as said:
             # In a session of its own, so that what git started stops with it.
             process = subprocess.Popen(command, cwd=cwd, env=traced, stdin=subprocess.DEVNULL, stdout=said,

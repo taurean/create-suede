@@ -45,7 +45,7 @@ class NightSessionTest(LiveMainTest):
         begin(session, int(time.time()), max_merges)
 
     def sit_in(self, session):
-        os.environ["CLAUDE_CODE_SESSION_ID"] = session
+        os.environ.update(CLAUDE_CODE_SESSION_ID=session, SUEDE_ACTS_AS="suede")
 
     def fake_gh(self, args):
         wanted = args[2] if len(args) > 2 else ""

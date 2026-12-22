@@ -191,7 +191,7 @@ def time_blockers(tonight: dict, now: int, started: bool) -> List[str]:
 
 
 def dispatch_blockers(tonight: dict, asked, project: str, events: List[dict], running: int, now: int) -> List[str]:
-    """What the night's own record holds against the dispatch `asked` for, before GitHub is asked anything.
+    """What the night's own record holds against the dispatch `asked` for, before the host is asked anything.
 
     A fix round finishes a build that already passed the scorecard, so it counts as started work, like a review."""
     if asked.issue is None:
@@ -258,10 +258,11 @@ def project_blockers(contract: dict, tier: str, suspended: Optional[str], red: L
 
 
 def owner_wrote_all(issue: host.Issue) -> bool:
-    """Whether the repository's owner wrote the issue and every comment on it, so that no one else's text can pass for
-    the owner's instructions."""
-    return all(author.lower() == issue.owner.lower()
-               for author in [issue.author] + [comment.author for comment in issue.comments])
+    """Whether the repository's owner, or Suede for them, wrote the issue and every comment on it, so that no one else's
+    text can pass for the owner's instructions."""
+    trusted = {name.lower() for name in issue.trusted}
+    writers = [issue.author] + ([issue.editor] if issue.editor else []) + [comment.author for comment in issue.comments]
+    return all(writer.lower() in trusted for writer in writers)
 
 
 def issue_blockers(issue: host.Issue, tonight: dict, project: str, events: List[dict]) -> List[str]:

@@ -1,13 +1,14 @@
-"""Risk tiers and the merge gate. Pure decisions over data, so they are testable without GitHub."""
+"""Risk tiers and the merge gate. Pure decisions over data, so they are testable without a host."""
 import datetime
 import json
 import re
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
 from . import checks
+from .host_types import Id
 
 ALWAYS_HIGH_RISK = [
-    ".github/**", ".claude/**", ".suede/**", "suede.json",
+    ".github/**", ".tangled/**", ".claude/**", ".suede/**", "suede.json",
     "**/migrations/**", "**/*.tf", "Dockerfile", "docker-compose*.yml",
 ]
 TIER_MARKER = re.compile(r"<!--\s*suede:\s*tier=([RT][0-2])\b[^>]*-->")
@@ -238,24 +239,24 @@ def switch_date(contract: dict) -> Optional[datetime.date]:
         return None
 
 
-def standard_hold(start: datetime.date, today: datetime.date, merges: List[Tuple[int, datetime.date]],
-                  reverted: List[int], fixes: Dict[int, str]) -> Optional[str]:
+def standard_hold(start: datetime.date, today: datetime.date, merges: List[Tuple[Id, str, datetime.date]],
+                  reverted: List[Id], fixes: Dict[Id, str]) -> Optional[str]:
     """Why R1 does not merge automatically today in a repo switched on from `start`, or None when it does.
 
-    `merges` are the automatic R1 merges, each PR number with the day it merged. One of them merged on or after
+    `merges` are the automatic R1 merges: each PR's id, how a person reads that, and the day it merged. One of them merged on or after
     `start` and then reverted, or named by a task's `--fixes`, suspends R1 until the owner moves the date past it.
     """
     if start > today:
         return ("`standard_automerge_since` in suede.json is %s, a future date; R1 merges automatically from that "
                 "day on" % start.isoformat())
-    for number, day in merges:
+    for ident, shown, day in merges:
         if day < start:
             continue
-        if number in reverted:
-            return "suspended since #%d was reverted; move `standard_automerge_since` to resume" % number
-        if number in fixes:
-            return ("suspended since task `%s` was dispatched with `--fixes %d`; move `standard_automerge_since` to "
-                    "resume" % (fixes[number], number))
+        if ident in reverted:
+            return "suspended since %s was reverted; move `standard_automerge_since` to resume" % shown
+        if ident in fixes:
+            return ("suspended since task `%s` was dispatched with `--fixes %s`; move `standard_automerge_since` to "
+                    "resume" % (fixes[ident], shown.lstrip("#")))
     return None
 
 

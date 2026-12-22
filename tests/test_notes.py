@@ -15,7 +15,7 @@ class NotesTest(Mac):
         # A colleague merged them: they are on origin, and not in this checkout.
         git(self.pantry, "reset", "-q", "--hard", before)
         git(self.pantry, "update-ref", "refs/remotes/origin/main", before)
-        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s"}):
+        with mock.patch.dict(os.environ, {"CLAUDE_CODE_SESSION_ID": "s", "SUEDE_ACTS_AS": "suede"}):
             self.assertEqual(self.suede("notes", "pantry"), ("- Sort by date (#13)\n- Add recipe search (#12)\n", 0))
 
 

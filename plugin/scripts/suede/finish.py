@@ -91,7 +91,8 @@ def cmd_prune(args) -> None:
 def why_it_stays(candidate: removal.Candidate) -> Optional[str]:
     """Nothing for work that is not merged, of which there may be a lot."""
     if candidate.merged is None:
-        return "Kept %s: it may be merged, but GitHub could not be asked." % candidate.label
+        return "Kept %s: it may be merged, but %s could not be asked." % (
+            candidate.label, host.name(candidate.worktree.path))
     if not candidate.merged:
         return None
     return "Kept %s: %s." % (candidate.label, removal.reason_to_keep(candidate)
@@ -124,6 +125,7 @@ class Closing:
     def __init__(self, project: str, checkout: str, ident: host.Id):
         self.shown, self.checkout = host.shown(ident), checkout
         with cli.explained("issue %s not closed" % self.shown):
+            ident = host.resolved(checkout, ident)
             try:
                 issue = host.issue(checkout, ident)
             except host.IsPullRequest:
@@ -175,7 +177,7 @@ def cmd_close(args) -> None:
         cli.fail('invalid --reason: use completed or "not planned"')
     ident = host.id_in(args.issue)
     if ident is None:
-        cli.fail("%s is not the number of an issue" % args.issue)
+        cli.fail("%s is not the number, key or link of an issue" % args.issue)
     closing = Closing(*(project_checkout(args.project) + (ident,)))
     for candidate in closing.worktrees:
         if candidate.in_use:

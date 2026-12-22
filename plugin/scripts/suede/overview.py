@@ -1,5 +1,5 @@
-"""`suede list` and `suede issue`: every project on this Mac, with what git, Suede's records and GitHub say about the
-work in it. The menus of the npm package's `suede` get their data from `suede list --json`."""
+"""`suede list` and `suede issue`: every project on this Mac, with what git, Suede's records and its host say about
+the work in it. The menus of the npm package's `suede` get their data from `suede list --json`."""
 import concurrent.futures
 import json
 import os
@@ -11,7 +11,7 @@ from . import answers, cli, gate, host, lib, project_settings, versions, worktre
 
 HOST_SECONDS = 3
 AT_ONCE = 32
-NO_REMOTE = "no GitHub remote"
+NO_REMOTE = "no GitHub or Tangled remote"
 ISSUES_ASKED = 1000
 ON_IT, STOPPED, READY, FAILING, IN_PROGRESS, MERGED = (
     "Claude is on it", "Claude stopped", "ready to merge", "checks failing", "in progress", "merged")
@@ -50,7 +50,7 @@ def asked(checkouts: Dict[str, str], deadline: float) -> Tuple[Dict[str, Answers
             except host.Unreadable as failure:
                 found[name]["problem"] = str(failure)
             except host.Failure as failure:
-                found[name]["problem"] = "GitHub says: %s" % failure
+                found[name]["problem"] = "%s says: %s" % (host.name(checkouts[name]), failure)
     return {name: Answers(**fields) for name, fields in found.items()}, trouble
 
 
@@ -274,9 +274,9 @@ def register(add) -> None:
     listing = add("list", cmd_list, "print each project's version, open issues and work in progress", "ls")
     listing.add_argument("--json", action="store_true", help="also each task's branch, folder, issue and state")
     listing.add_argument("--project", help="only this project")
-    listing.add_argument("--local", action="store_true", help="only what this Mac knows, without asking GitHub")
+    listing.add_argument("--local", action="store_true", help="only what this Mac knows, without asking any host")
     listing.add_argument("--local-first", action="store_true",
-                         help="with --json: a line with what this Mac knows, and then one with GitHub's answer")
+                         help="with --json: a line with what this Mac knows, and then one with the hosts' answers")
 
     issue = add("issue", cmd_issue, "file an issue with only a title, unless an open one has that title")
     issue.add_argument("project")

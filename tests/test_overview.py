@@ -24,7 +24,7 @@ class ListTest(Mac):
         said, code = self.suede("list")
         self.assertEqual((said.splitlines(), code), ([
             "gone     its folder is gone: ~/Developer/gone. If it moved, run `suede add` in its new place",
-            "lantern  never released  no GitHub remote, 0 in progress",
+            "lantern  never released  no GitHub or Tangled remote, 0 in progress",
             "pantry   1.0.0 (semver)  1 open issue, 1 in progress"], 0))
 
     def test_without_github_it_prints_what_this_mac_knows(self):

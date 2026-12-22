@@ -10,7 +10,7 @@ import sys
 import time
 from typing import Dict, List, Optional, Tuple
 
-from . import git_access
+from . import git_access, host_types
 
 LOCKED_COPY = "/usr/local/suede"
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -296,6 +296,15 @@ def changed_files(root: str, base: str) -> List[str]:
             raise RuntimeError("cannot list the changed files in %s: %s" % (root, tail(listed + errors)))
         names += listed.splitlines()
     return sorted(set(names))
+
+
+def tracked_files(root: str, commit: str, folder: str) -> List[str]:
+    """The files that `commit` has in `folder`."""
+    code, listed, errors = read(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree", "--name-only",
+                                 commit, folder], cwd=root)
+    if code != 0:
+        raise host_types.Failure("`git ls-tree %s` failed:\n%s" % (commit, tail(listed + errors)))
+    return listed.splitlines()
 
 
 def fingerprint(root: str) -> str:

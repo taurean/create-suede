@@ -36,6 +36,7 @@ class FailureTest(unittest.TestCase):
                             "a pull request for branch \"worktree-connection-refused\" already exists")
 
     def test_a_call_that_takes_too_long_is_offline_and_a_missing_program_is_named(self):
+        host.name(".")  # which asks git once
         for error, kind in ((github.subprocess.TimeoutExpired("gh", 3), host.Offline),
                             (FileNotFoundError("gh"), host.NotInstalled)):
             with mock.patch("subprocess.run", side_effect=error), self.assertRaises(kind):

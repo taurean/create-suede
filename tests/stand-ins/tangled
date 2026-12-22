@@ -1,0 +1,518 @@
+#!/usr/bin/env python3
+"""A stand-in for `tangled`, so that Suede can be tried without Tangled. What it prints has the form that `tangled` 0.1.0
+prints.
+
+Put its folder first on PATH, name a folder of its own in STAND_IN_TANGLED, and let git find its repositories:
+
+  export PATH="<checkout>/tests/stand-ins:$PATH" STAND_IN_TANGLED=<folder>
+  export GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0="url.$STAND_IN_TANGLED/knot/.insteadOf" \\
+         GIT_CONFIG_VALUE_0="git@tangled.org:"
+
+The folder stands for Tangled, and is made when it is new:
+
+  offline            while there is a file of this name, Tangled cannot be reached
+  calls              every call that was made, one per line, each after the DID of who made it
+  accounts.json      by DID: handle, password, and `private`, whether the account may make private repositories
+  login/             the login of the person, unless TANGLED_STATE_DIR names another folder
+  knot/<owner>/<name>           the bare repositories
+  repositories/<owner>.<name>.json   the rest of each, made with `repo create`. Change it to change what Tangled says:
+
+    keys             `numbers`, or `records` for record keys that are not numbers
+    collaborators    the DIDs that may push besides the owner
+    ci               what CI says of a round that `commits` does not name: success, failed, pending, running, blocked,
+                     timeout, cancelled, or null for no pipeline
+    commits          the same for single commits, as {"<hash>": "failed"}
+    workflows        the workflows that CI runs, suede-ci.yml unless you say otherwise
+    tickets          the issues and pull requests, by key
+
+There are two accounts: `ada.example`, a person, and `suede.example`, for Suede. The password of each is `open-sesame`.
+A login is a file accounts.json in its folder; set its `status` to `expired` to end it.
+
+  STAND_IN_TANGLED=<folder> tangled auth login ada.example --password open-sesame
+
+It answers only the calls that Suede makes, and fails on any other.
+"""
+import argparse
+import datetime
+import json
+import os
+import re
+import subprocess
+import sys
+
+ADA, SUEDE, BOB = "did:plc:ada", "did:plc:suede", "did:plc:bob"
+ACCOUNTS = {ADA: {"handle": "ada.example", "password": "open-sesame", "private": False},
+            SUEDE: {"handle": "suede.example", "password": "open-sesame", "private": False},
+            BOB: {"handle": "bob.example", "password": "open-sesame", "private": False}}
+TICKET = "org.tangled.track.ticket"
+STARTED = datetime.datetime(2026, 12, 1, 10, 0, 0)
+KEY_LETTERS = "234567abcdefghijklmnopqrstuvwxyz"
+SPINDLE = "https://spindle.example"
+NOT_SIGNED_IN = "Not logged in; run `tangled auth login <handle>`"
+LABEL_KEY = re.compile(r"[^a-z0-9]+")
+
+
+class Refused(Exception):
+    def __init__(self, said, code=1, hint=None):
+        super().__init__("Error: %s%s" % (said, "\nHint: " + hint if hint else ""))
+        self.code = code
+
+
+class Warned(Exception):
+    """`tangled` warns, prints nothing and exits as if it had done something."""
+
+
+def forbidden(why):
+    return Refused("the request failed with 403 Forbidden", hint=why)
+
+
+def load(path, otherwise=None):
+    try:
+        with open(path) as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return otherwise
+
+
+def save(path, data):
+    os.makedirs(os.path.dirname(path), exist_ok=True)
+    staged = "%s.%d" % (path, os.getpid())
+    with open(staged, "w") as handle:
+        json.dump(data, handle, indent=2)
+        handle.write("\n")
+    os.replace(staged, path)
+
+
+def git(repository, *args):
+    proc = subprocess.run(["git", "--git-dir", repository] + list(args), stdout=subprocess.PIPE,
+                          stderr=subprocess.PIPE, universal_newlines=True)
+    if proc.returncode != 0:
+        raise Refused("stand-in tangled: `git %s` said: %s" % (args[0], proc.stderr.strip()))
+    return proc.stdout.strip()
+
+
+def record_key(number):
+    letters = ""
+    for _ in range(8):
+        number, rest = divmod(number, 32)
+        letters = KEY_LETTERS[rest] + letters
+    return "3lzqk" + letters
+
+
+def markup(text, inline=False):
+    return {"$type": "org.tangled.markup.markdown" + ("#inline" if inline else ""), "text": text}
+
+
+class Tangled:
+    def __init__(self, folder, env):
+        self.folder = os.path.abspath(folder)
+        self.env = env
+        self.login = env.get("TANGLED_STATE_DIR") or os.path.join(self.folder, "login")
+        self.accounts = load(os.path.join(self.folder, "accounts.json"))
+        if self.accounts is None:
+            self.accounts = json.loads(json.dumps(ACCOUNTS))
+            save(os.path.join(self.folder, "accounts.json"), self.accounts)
+
+    def path(self, *parts):
+        return os.path.join(self.folder, *parts)
+
+    # Accounts
+
+    def logins(self):
+        return load(os.path.join(self.login, "accounts.json"), [])
+
+    def session(self):
+        """The login that a call uses, or None."""
+        wanted = self.env.get("TANGLED_USER")
+        return next((login for login in self.logins() if (login["did"] == wanted if wanted else login["current"])), None)
+
+    def me(self):
+        login = self.session()
+        if not login:
+            raise Refused(NOT_SIGNED_IN)
+        if login["status"] != "valid":
+            raise Refused("the session for %s %s, log in again" % (self.handle(login["did"]), login["status"]))
+        return login["did"]
+
+    def handle(self, did):
+        return self.accounts[did]["handle"]
+
+    def did(self, account):
+        found = [did for did, each in self.accounts.items() if account.lstrip("@") in (did, each["handle"])]
+        if not found:
+            raise Refused("could not resolve the handle %s" % account)
+        return found[0]
+
+    def log_in(self, account, password):
+        did = self.did(account)
+        if password != self.accounts[did]["password"]:
+            raise Refused("the login refused a password session")
+        others = [dict(login, current=False) for login in self.logins() if login["did"] != did]
+        save(os.path.join(self.login, "accounts.json"),
+             others + [{"current": True, "handle": self.handle(did), "did": did, "method": "password",
+                        "via": "https://pds.example", "valid": True, "status": "valid"}])
+        return ""
+
+    # Repositories
+
+    def repository(self, name):
+        for file in sorted(os.listdir(self.path("repositories"))) if os.path.isdir(self.path("repositories")) else []:
+            data = load(self.path("repositories", file))
+            if name in (data["did"], "%s/%s" % (self.handle(data["owner"]), data["name"]),
+                        "%s/%s" % (data["owner"], data["name"])):
+                return Repository(self, data)
+        raise Refused("repository `%s` was not found" % name)
+
+    def create(self, name, visibility, branch, object_format="sha1"):
+        me = self.me()
+        if visibility == "private" and not self.accounts[me]["private"]:
+            raise forbidden("private repositories are invite-only for now")
+        path = self.path("knot", self.handle(me), name)
+        if os.path.exists(path):
+            raise Refused("repository `%s/%s` already exists" % (self.handle(me), name))
+        subprocess.run(["git", "init", "--quiet", "--bare", "--initial-branch=" + branch,
+                        "--object-format=" + self.env.get("STAND_IN_OBJECT_FORMAT", object_format), path], check=True)
+        did = "did:plc:%s-%s" % (self.handle(me).split(".")[0], name)
+        Repository(self, {"did": did, "owner": me, "name": name, "visibility": visibility, "branch": branch,
+                          "keys": "numbers", "collaborators": [], "labels": {}, "ci": "success", "commits": {},
+                          "workflows": ["suede-ci.yml"], "tickets": {}, "pipelines": [], "clock": 0}).save()
+        return {"did": did, "name": name, "private": visibility == "private",
+                "declaration": "at://%s/org.tangled.repo.declaration/%s" % (me, name),
+                "url": "https://tangled.org/%s/%s" % (self.handle(me), name)}
+
+
+class Repository:
+    def __init__(self, tangled, data):
+        self.tangled, self.data = tangled, data
+        owner = tangled.handle(data["owner"])
+        self.name = "%s/%s" % (owner, data["name"])
+        self.git = tangled.path("knot", owner, data["name"])
+        self.file = tangled.path("repositories", "%s.%s.json" % (owner, data["name"]))
+        self.url = "https://tangled.org/" + self.name
+
+    def save(self):
+        save(self.file, self.data)
+
+    def now(self):
+        self.data["clock"] += 1
+        return (STARTED + datetime.timedelta(minutes=self.data["clock"])).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+    def head(self, branch):
+        proc = subprocess.run(["git", "--git-dir", self.git, "rev-parse", "--verify", "--quiet", "refs/heads/" + branch],
+                              stdout=subprocess.PIPE, universal_newlines=True)
+        return proc.stdout.strip() or None
+
+    def view(self):
+        has_commits = bool(self.head(self.data["branch"]))
+        return {"did": self.data["did"], "owner": self.data["owner"], "ownerHandle": self.name.split("/")[0],
+                "name": self.data["name"], "knot": "knot.example", "description": None, "website": None,
+                "spindle": SPINDLE, "topics": [], "defaultBranch": self.data["branch"],
+                "objectFormat": git(self.git, "rev-parse", "--show-object-format") if has_commits else None,
+                "source": None, "contributionPolicy": "anyone", "createdAt": "2026-12-01T10:00:00Z", "url": self.url,
+                "uri": "at://%s/org.tangled.repo.declaration/%s" % (self.data["owner"], self.data["name"]),
+                "manifest": {}}
+
+    def may_write(self, me):
+        if me != self.data["owner"] and me not in self.data["collaborators"]:
+            raise forbidden("only the owner and collaborators of %s can do that" % self.name)
+
+    # Tickets
+
+    def uri(self, key, collection=TICKET):
+        return "at://%s/%s/%s" % (self.data["did"], collection, key)
+
+    def key(self, named):
+        """The key in a number, a record key, a link or an AT-URI."""
+        key = named.rstrip("/").rsplit("/", 1)[-1].lstrip("#")
+        if key not in self.data["tickets"]:
+            raise Refused("%s was not found" % self.uri(key))
+        return key
+
+    def ticket(self, named, wanted=None):
+        ticket = self.data["tickets"][self.key(named)]
+        kind = "pull request" if "rounds" in ticket else "issue"
+        if wanted and kind != wanted:
+            raise Refused("%s is an issue, not a pull request" % named if kind == "issue"
+                          else "%s is a pull request, not an issue" % named)
+        return ticket
+
+    def written(self, uri, **more):
+        return dict({"uri": uri, "cid": "bafy" + uri.rsplit("/", 1)[-1], "change": "created", "attestation": None}, **more)
+
+    def add(self, me, title, body, labels, **more):
+        number = len(self.data["tickets"]) + 1
+        key = str(number) if self.data["keys"] == "numbers" else record_key(number)
+        self.data["tickets"][key] = dict({"author": me, "editor": me, "title": title, "body": body, "state": "open",
+                                          "labels": [self.label(name) for name in labels], "created": self.now(),
+                                          "comments": []}, **more)
+        return key
+
+    def label(self, name):
+        for key, named in self.data["labels"].items():
+            if name in (key, named):
+                return key
+        raise Refused("%s has no label `%s`" % (self.name, name))
+
+    def shown(self, key, comments=False):
+        ticket = self.data["tickets"][key]
+        value = {"$type": TICKET, "body": markup(ticket["body"]), "createdAt": ticket["created"],
+                 "state": ticket["state"], "title": markup(ticket["title"], inline=True),
+                 "x-tngl-editor": ticket["editor"]}
+        if ticket["labels"]:
+            value["tangledLabels"] = [{"$type": "org.tangled.label.defs#labelToken", "key": key}
+                                      for key in ticket["labels"]]
+        if "rounds" in ticket:
+            value["targetBranch"] = ticket["to"]
+        found = {"author": {"did": ticket["author"], "handle": self.tangled.handle(ticket["author"])},
+                 "cid": "bafy" + key, "state": ticket["state"], "uri": self.uri(key), "value": value}
+        if comments:
+            found["comments"] = [self.shown_comment(key, index, said) for index, said in enumerate(ticket["comments"])]
+        return found
+
+    def shown_comment(self, key, index, said):
+        found = {"body": markup(said["body"]), "cid": "bafyc%d" % index, "createdAt": said["created"],
+                 "editor": said["editor"], "subject": {"cid": "bafy" + key, "uri": self.uri(key)},
+                 "uri": self.uri("%s-%d" % (key, index), "org.tangled.feed.comment")}
+        if said.get("revision"):
+            found["embed"] = {"$type": "org.tangled.embed.commit#view", "repo": self.data["did"],
+                              "commit": said["revision"]}
+        return found
+
+    def listed(self, kind, state, limit):
+        found = [self.shown(key) for key, ticket in reversed(list(self.data["tickets"].items()))
+                 if ("rounds" in ticket) == (kind == "pull")
+                 and (state == "all" or (ticket["state"] == "open") == (state == "open"))]
+        return found[:limit]
+
+    # Rounds and CI
+
+    def submit(self, key, head, branch):
+        ticket = self.data["tickets"][key]
+        base = git(self.git, "merge-base", "refs/heads/" + ticket["to"], head)
+        ticket["rounds"].append({"head": head, "base": base, "branch": branch, "created": self.now()})
+        said = self.data["commits"].get(head, self.data["ci"])
+        if said:
+            self.run(head, said, {"$type": "org.tangled.event.pullRequest", "pull": self.uri(key),
+                                  "action": "opened" if len(ticket["rounds"]) == 1 else "synchronize",
+                                  "sourceBranch": branch, "sourceSha": head, "targetBranch": ticket["to"]})
+
+    def run(self, commit, status, trigger):
+        started = self.now()
+        self.data["pipelines"].append({
+            "id": "3pipe%06d" % (len(self.data["pipelines"]) + 1), "repo": self.data["did"], "commit": commit,
+            "createdAt": started, "trigger": trigger, "status": status, "workflows": list(self.data["workflows"]),
+            "finished": self.now()})
+
+    def pipelines(self, revision, triggers, limit):
+        """A push to the base starts one too, which is found out when someone asks."""
+        base = self.data["branch"]
+        head = self.head(base)
+        if head and not any(run["commit"] == head and run["trigger"]["$type"].endswith("push")
+                            for run in self.data["pipelines"]):
+            said = self.data["commits"].get(head, "success")
+            if said:
+                self.run(head, said, {"$type": "org.tangled.event.push", "repo": self.data["did"],
+                                      "ref": "refs/heads/" + base, "oldSha": "", "newSha": head})
+                self.save()
+        kinds = {"push": "org.tangled.event.push", "pull-request": "org.tangled.event.pullRequest"}
+        found = [self.shown_pipeline(run) for run in reversed(self.data["pipelines"])
+                 if revision in (None, run["commit"]) and (not triggers or run["trigger"]["$type"] == kinds[triggers])]
+        return found[:limit]
+
+    def shown_pipeline(self, run):
+        status = self.data["commits"].get(run["commit"]) or run["status"]
+
+        def workflow(name):
+            found = {"definition": {"id": name, "name": name, "triggers": [run["trigger"]["$type"]],
+                                    "source": {"$type": "org.tangled.ci.defs#fileSource", "commit": run["commit"],
+                                               "path": ".tangled/workflows/" + name, "repo": self.data["did"]}},
+                     "id": name, "name": name, "status": status}
+            if status not in ("pending", "blocked"):
+                found["startedAt"] = run["createdAt"].replace("Z", ".821245215+00:00")
+            if status not in ("pending", "blocked", "running"):
+                found["finishedAt"] = run["finished"].replace("Z", ".476074959+00:00")
+            if status == "failed":
+                found["error"] = "The step exited with code 1."
+            return found
+
+        return {"commit": run["commit"], "createdAt": run["createdAt"], "id": run["id"], "repo": run["repo"],
+                "trigger": run["trigger"], "workflows": [workflow(name) for name in run["workflows"]]}
+
+
+def words_and_flags(args, *switches):
+    """`args` as the words in it and its flags, of which `switches` take no value."""
+    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
+    for name in switches:
+        parser.add_argument("--" + name, action="store_true")
+    for name in {arg[2:].split("=")[0] for arg in args if arg.startswith("--")} - set(switches):
+        parser.add_argument("--" + name, action="append")
+    flags, words = parser.parse_known_args(args)
+    return words, {name.replace("_", "-"): value for name, value in vars(flags).items() if value not in (None, False)}
+
+
+def about_tickets(repository, kind, verb, words, flag, flags, text, me):
+    named = {"pull": "pull request", "issue": "issue"}[kind]
+    if verb == "list":
+        return repository.listed(kind, flag("state", "open"), int(flag("limit", "30")))
+    if verb == "view":
+        key = repository.key(words[0])
+        return repository.shown(key, "comments" in flags)
+    if verb == "create":
+        if kind == "issue":
+            key = repository.add(me, flag("title"), text, flags.get("label", []))
+            repository.save()
+            return repository.written(repository.uri(key), url="%s/issues/%s" % (repository.url, key))
+        branch, to = flag("from"), flag("to")
+        head = repository.head(branch)
+        if not head:
+            raise Refused("branch `%s` isn't on %s" % (branch, repository.name), hint="push it first")
+        for key, ticket in repository.data["tickets"].items():
+            if ticket.get("rounds") and ticket["state"] == "open" and ticket["rounds"][-1]["branch"] == branch:
+                raise Refused("pull request #%s is open from branch `%s`" % (key, branch))
+        key = repository.add(me, flag("title"), text, flags.get("label", []), to=to, rounds=[])
+        repository.submit(key, head, branch)
+        repository.save()
+        return repository.written(repository.uri(key), url="%s/pulls/%s" % (repository.url, key))
+    ticket = repository.ticket(words[-1], named)
+    key = repository.key(words[-1])
+    if me != ticket["author"]:
+        repository.may_write(me)
+    if verb == "edit":
+        ticket.update(title=flag("title", ticket["title"]), body=text if "body" in flags else ticket["body"], editor=me)
+    elif verb == "label":
+        for name in flags.get("remove", []):
+            ticket["labels"] = [each for each in ticket["labels"] if each != repository.label(name)]
+        ticket["labels"] += [repository.label(name) for name in words[:-1] if repository.label(name)
+                             not in ticket["labels"]]
+    elif verb == "close":
+        if ticket["state"] != "open":
+            raise Warned("%s is already closed" % key)
+        ticket["state"] = "closed"
+    elif verb == "resubmit":
+        head = flag("head")
+        if ticket["rounds"][-1]["head"] == head:
+            raise Warned("the pull request already has this version")
+        repository.submit(key, head, flag("source-branch", ticket["rounds"][-1]["branch"]))
+    elif verb == "merge" and "manual" in flags:
+        repository.may_write(me)
+        if ticket["state"] == "completed":
+            raise Warned("#%s is already merged" % key)
+        ticket["state"] = "completed"
+    else:
+        return None
+    repository.save()
+    if verb == "resubmit":
+        return {"version": len(ticket["rounds"]) - 1, "url": "%s/pulls/%s" % (repository.url, key),
+                "patch": repository.written(repository.uri(ticket["rounds"][-1]["head"][:20], "org.tangled.review.patch"))}
+    return repository.written(repository.uri(key), url="%s/%ss/%s" % (repository.url, kind, key))
+
+
+def about_project(tangled, args, flag, flags, words, text):
+    repository = tangled.repository(flag("repo"))
+    kind, verb, rest = words[0], words[1], words[2:]
+    reads = verb in ("list", "view", "logs")
+    me = None if reads else tangled.me()
+    if kind in ("issue", "pull"):
+        return about_tickets(repository, kind, verb, rest, flag, flags, text, me)
+    if (kind, verb) == ("repo", "view"):
+        return repository.view()
+    if (kind, verb) == ("comment", "create"):
+        ticket = repository.ticket(rest[0])
+        if flag("revision") and flag("revision") not in [each["head"] for each in ticket.get("rounds", [])]:
+            raise Refused("%s is not a commit of the pull request" % flag("revision"))
+        ticket["comments"].append({"body": text, "editor": me, "revision": flag("revision"), "created": repository.now()})
+        repository.save()
+        return repository.written(repository.uri("c%d" % len(ticket["comments"]), "org.tangled.feed.comment"),
+                                  url=repository.url)
+    if (kind, verb) == ("label", "list"):
+        return [{"uri": repository.uri(key, "org.tangled.label.definition"), "key": key, "name": name,
+                 "color": "#8B5CF6"} for key, name in repository.data["labels"].items()]
+    if (kind, verb) == ("label", "create"):
+        repository.may_write(me)
+        key = LABEL_KEY.sub("-", rest[0].lower()).strip("-")
+        repository.data["labels"][key] = rest[0]
+        repository.save()
+        return repository.written(repository.uri(key, "org.tangled.label.definition"), url=repository.url)
+    if (kind, verb) == ("pipeline", "list"):
+        return repository.pipelines(flag("revision"), flag("trigger"), int(flag("limit", "30")))
+    if (kind, verb) == ("pipeline", "logs"):
+        run = next(run for run in repository.data["pipelines"] if run["id"] == flag("pipeline"))
+        return "\u25b8 checks\n%s: FAIL: 1 test failed\n" % run["commit"][:8]
+    if (kind, verb) == ("repo", "collaborator") and rest[0] == "list":
+        return [{"addedBy": repository.data["owner"], "cid": "bafycollab", "createdAt": "2026-12-01T10:00:00Z",
+                 "effectiveSince": "2026-12-01T10:00:00Z", "subject": did,
+                 "uri": repository.uri(did, "org.tangled.graph.collaborator")} for did in repository.data["collaborators"]]
+    if (kind, verb) == ("repo", "collaborator") and rest[0] == "add":
+        if tangled.me() != repository.data["owner"]:
+            raise forbidden("only the owner of %s can add collaborators" % repository.name)
+        repository.data["collaborators"].append(tangled.did(rest[1]))
+        repository.save()
+        return repository.written(repository.uri(rest[1], "org.tangled.graph.collaborator"), url=repository.url)
+    return None
+
+
+def patches(tangled, fields):
+    asked = dict(field.split("=", 1) for field in fields)
+    did, _, key = asked["ticket"][len("at://"):].split("/")
+    rounds = tangled.repository(did).ticket(key, "pull request")["rounds"]
+    items = [{"cid": "bafyr%d" % index, "uri": "at://%s/org.tangled.review.patch/bafyr%d" % (did, index),
+              "value": {"$type": "org.tangled.review.patch", "ticket": key, "createdAt": each["created"],
+                        "base": {"$type": "org.tangled.git.oid", "oid": each["base"]},
+                        "head": {"$type": "org.tangled.git.oid", "oid": each["head"]},
+                        "source": {"$type": "org.tangled.review.patch#source", "branch": each["branch"], "repo": did}}}
+             for index, each in enumerate(rounds)]
+    return {"items": items[::-1][:int(asked["limit"])], "total": len(items)}
+
+
+def answer(args, env, text=None):
+    """What `tangled <args>` prints, as text or as data for JSON; or `Refused`, or `Warned`."""
+    folder = env.get("STAND_IN_TANGLED")
+    if not folder:
+        raise Refused("stand-in tangled: name a folder in STAND_IN_TANGLED")
+    tangled = Tangled(folder, env)
+    login = tangled.session()
+    with open(tangled.path("calls"), "a") as handle:
+        handle.write("%s %s\n" % (login["did"] if login else "nobody", " ".join(args)))
+    if os.path.exists(tangled.path("offline")):
+        raise Refused("resolving the repository: could not reach the server: error sending request for url "
+                      "(https://api.tangled.org/)")
+    words, flags = words_and_flags(args, "comments", "no-patch", "manual", "no-switch")
+
+    def flag(name, otherwise=None):
+        return flags.get(name, [otherwise])[-1]
+
+    if words == ["auth", "status"]:
+        if not tangled.logins():
+            raise Refused(NOT_SIGNED_IN)
+        return tangled.logins()
+    if words[:2] == ["auth", "login"]:
+        return tangled.log_in(words[2], flag("password") or env.get("TANGLED_PASSWORD"))
+    if words[:2] == ["repo", "create"]:
+        return tangled.create(words[2], flag("visibility", "public"), flag("default-branch", "main"))
+    if words == ["util", "api", "org.tangled.temp.review.listPatches"]:
+        return patches(tangled, flags["field"])
+    found = about_project(tangled, args, flag, flags, words, text) if len(words) > 1 and flag("repo") else None
+    if found is None:
+        raise Refused("stand-in tangled: Suede makes no call `tangled %s`" % " ".join(args), 2)
+    return found
+
+
+def main():
+    if sys.argv[1:] in ([], ["--help"], ["-h"]):
+        print(__doc__)
+        return
+    if sys.argv[1:] == ["--version"]:
+        print("tangled 0.1.0")
+        return
+    try:
+        said = answer(sys.argv[1:], dict(os.environ), sys.stdin.read() if "-" in sys.argv else None)
+        print(said if isinstance(said, str) else json.dumps(said, indent=2))
+    except Refused as refused:
+        print(refused, file=sys.stderr)
+        sys.exit(refused.code)
+    except Warned as warned:
+        print("Warning: %s" % warned, file=sys.stderr)
+
+
+if __name__ == "__main__":
+    main()

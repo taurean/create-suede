@@ -28,6 +28,10 @@ class NotOnHost(Failure):
     """The project has no remote on the host."""
 
 
+class Unfinished(Failure):
+    """What was asked is done, but not everything that follows it. The message says that too."""
+
+
 class Unreadable(Failure):
     """The host's answer is not in the form that Suede reads."""
 
@@ -69,7 +73,7 @@ class PullRequest(NamedTuple):
     head: str = UNREAD  # the commit it is at
     base: str = UNREAD
     comments: List[str] = UNREAD
-    files: List[str] = UNREAD
+    files: List[str] = UNREAD  # `host.files` is what to ask
     checks: List[str] = UNREAD  # PASSED, PENDING or FAILED for each CI check, without the gate's own
 
 
@@ -85,7 +89,8 @@ class Issue(NamedTuple):
     author: str = UNREAD
     created: int = UNREAD
     comments: List[Comment] = UNREAD
-    owner: str = UNREAD  # of the project
+    trusted: List[str] = UNREAD  # the authors whose words can be the owner's instructions
+    editor: Optional[str] = UNREAD  # who last changed its title or body, where the host says that
 
 
 class Check(NamedTuple):

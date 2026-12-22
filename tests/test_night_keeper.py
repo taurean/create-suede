@@ -191,7 +191,7 @@ class EndTest(KeeperTest):
 
     def test_the_night_ends_when_its_session_says_the_work_is_done(self):
         def done():
-            os.environ["CLAUDE_CODE_SESSION_ID"] = self.first()
+            os.environ.update(CLAUDE_CODE_SESSION_ID=self.first(), SUEDE_ACTS_AS="suede")
             self.stop()
 
         self.answers_until(BEGAN + HOUR)
