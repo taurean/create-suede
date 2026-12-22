@@ -120,6 +120,15 @@ TANGLED_REASONS = {
     ("pipeline", "approve"): "approving a pipeline is the user's decision",
 }
 
+HTTP_CLIENTS = {"curl", "wget", "http", "https", "xh"}
+# What writes to Tangled over XRPC, or gives a token to write with. Of Tangled's own methods, all that do not say that
+# they read, so that one that is new is refused too.
+XRPC_WRITE = (r"/xrpc/(com\.atproto\.repo\.(?:createRecord|putRecord|deleteRecord|applyWrites)|"
+              r"com\.atproto\.server\.getServiceAuth|com\.bad-example\.pocket\.(?:putRecord|deleteRecord)|"
+              r"org\.tangled\.(?:[\w-]+\.)*(?!(?:get|list|query|describe)(?![a-z]))\w+)(?![\w.-])")
+# The method in an address, and not one that the data of a request mentions.
+XRPC_WRITE_ADDRESS = re.compile(r"[^\s?#\"']*" + XRPC_WRITE)
+
 KEYCHAIN_SUBCOMMANDS = {"find-generic-password", "find-internet-password", "dump-keychain", "export"}
 
 ORCHESTRATOR_ONLY = {"dispatch", "merge", "automerge", "work", "drift", "night"}
@@ -157,6 +166,7 @@ RAW_FALLBACK = [
     (re.compile(r"\bgit\b[^;&|\n]*\bpush\b[^;&|\n]*(\s-f\b|--force|--mirror|--delete|\b(main|master)\b)"),
      "a push to a protected branch or a forced push"),
     (re.compile(r"\bgh\s+pr\s+merge\b|\btangled\b[^;&|\n]*\smerge\b"), "a direct PR merge"),
+    (re.compile(r"\b(%s)\s[^;&|\n]*%s" % ("|".join(sorted(HTTP_CLIENTS)), XRPC_WRITE)), "a raw write to Tangled"),
     (re.compile(r"\b%s\b(?!=%s\b)" % (identity.SWITCH, identity.SUEDE)), "a change of who `suede` acts for"),
     (re.compile(r"\b(sudo|doas)\s"), "privilege elevation"),
     (re.compile(r"\b(npm|pnpm|yarn|bun|cargo)\s+publish\b"), "a package publish"),
@@ -414,13 +424,27 @@ def tangled_logins() -> List[str]:
 
 
 def in_tangled_login(path: str, cwd: str) -> bool:
-    place = os.path.realpath(os.path.join(cwd, os.path.expandvars(os.path.expanduser(path))))
-    return any(under(place, folder) for folder in tangled_logins())
+    # macOS opens a file by its name in any case.
+    place = os.path.realpath(os.path.join(cwd, os.path.expandvars(os.path.expanduser(path)))).lower()
+    return any(under(place, os.path.realpath(folder).lower()) for folder in tangled_logins())
 
 
 def names_tangled_login(word: str, cwd: str) -> bool:
     """Whether a word of a command is a path in one of those folders, also as `NAME=<path>` or `<<path>`."""
     return in_tangled_login(re.sub(r"^([\w-]+=|\d*[<>]+)", "", word), cwd)
+
+
+def is_local(host: str) -> bool:
+    return host in LOCAL_HOSTS or host.endswith(".localhost")
+
+
+def check_xrpc(name: str, args: List[str]) -> Optional[str]:
+    for arg in args:
+        write, host = XRPC_WRITE_ADDRESS.match(arg), URL_HOST.match(arg)
+        if write and not (host and is_local(host.group(1))):
+            return "`%s` with `%s` writes to Tangled around the Suede gates; use the `suede` command for it" \
+                % (name, write.group(1))
+    return None
 
 
 def sends_data(name: str, arg: str) -> bool:
@@ -440,7 +464,7 @@ def check_transfer(name: str, args: List[str]) -> Optional[str]:
         match = URL_HOST.match(arg)
         if match:
             hosts.append(match.group(1))
-    remote = [host for host in hosts if host not in LOCAL_HOSTS and not host.endswith(".localhost")]
+    remote = [host for host in hosts if not is_local(host)]
     if remote or not hosts:
         return "`%s` would send data to %s" % (name, ", ".join(remote) or "an unverifiable host")
     return None
@@ -609,6 +633,10 @@ def check_argv(argv: List[str], scope: Scope) -> Optional[str]:
         return "`%s` sends data to another machine" % name
     if name == "rsync" and any(re.match(r"^[\w.@-]+:", word) for word in words):
         return "`rsync` to a remote host sends data to another machine"
+    if name in HTTP_CLIENTS:
+        reason = check_xrpc(name, args)
+        if reason:
+            return reason
     if name in ("curl", "wget"):
         return check_transfer(name, args)
     if name in DISK or name.startswith("mkfs"):
@@ -793,19 +821,22 @@ def screen(event: dict) -> Optional[str]:
 
 
 INTERPRETERS = ("python", "node", "perl", "ruby", "osascript")
-HTTP_CLIENTS = {"curl", "wget", "http", "https", "xh"}
 # Tangled's CLI, from `tangled --help` of 0.1.0: `tangled pull merge`, and `pr` is another name for `pull`.
 TANGLED = "tangled"
 MERGE_CLIENTS = {"gh", "suede", TANGLED} | HTTP_CLIENTS
 # The flags that take a value wherever they stand, so the word after one is not a subcommand.
 VALUE_FLAGS = {"gh": {"-R", "--repo"}, TANGLED: {"-R", "--repo", "-u", "--user"}, "suede": {"--root"}}
 PULL_REQUEST = ("pr", "pull")
-# What merges on a host: GitHub's REST endpoints and GraphQL mutations, and the knot's XRPC method.
-ENDPOINTS = (r"\bpulls/[^/\s?#]+/merge\b|/merges\b|\bsh\.tangled\.repo\.merge\b|mergePullRequest|"
-             r"enablePullRequestAutoMerge|enqueuePullRequest")
+# A pull request on Tangled is merged once its record says so, in whichever order the request gives the two.
+COMPLETES = r"\b(?:putRecord|applyWrites)\b.*\bstate\W+completed\b|\bstate\W+completed\b.*\b(?:putRecord|applyWrites)\b"
+# What merges on a host: GitHub's REST endpoints and GraphQL mutations, and XRPC methods, the first of them from before
+# Tangled 1.0.
+ENDPOINTS = (r"\bpulls/[^/\s?#]+/merge\b|/merges\b|\bsh\.tangled\.repo\.merge\b|"
+             r"\borg\.tangled\.temp\.git\.mergeCommit\b|mergePullRequest|"
+             r"enablePullRequestAutoMerge|enqueuePullRequest|" + COMPLETES)
 MERGE_ENDPOINT = re.compile("(?i)" + ENDPOINTS)
 # A line with none of this cannot be a merge, whatever its variables hold.
-MERGE_HINT = re.compile(r"(?i)merge|enqueuePullRequest")
+MERGE_HINT = re.compile(r"(?i)merge|enqueuePullRequest|" + COMPLETES, re.S)
 MERGE_TEXT = re.compile(r"(?i)\b(gh|tangled)\b.{0,80}\bmerge\b|\bsuede\b.{0,80}merge\b|\b(pr|pull)\s+merge\b|"
                         + ENDPOINTS, re.S)
 WHOLLY_UNREAD = re.compile(r"\s*(\$\{?[\w@*]+\}?|\$\(.*\)|`.*`|\{\})\s*", re.S)
@@ -834,7 +865,7 @@ def merges(name: str, args: List[str], hint: bool) -> bool:
     """Whether `name args` merges a pull request or switches on a host's auto-merge, or hides whether it does. `hint`
     says that the line it is in names a merge somewhere."""
     words, text = subcommand_words(name, args), " ".join(args)
-    from_a_file = any(arg.startswith("@") or "=@" in arg for arg in args)
+    from_a_file = any(re.match(r"(-\w*d)?@|--(post|body)-file\b", arg) or "=@" in arg for arg in args)
     if name in HTTP_CLIENTS:
         return bool(MERGE_ENDPOINT.search(text)) or (bool(re.search(r"(?i)graphql|xrpc", text))
                                                      and (from_a_file or (hint and any(map(unread, args)))))

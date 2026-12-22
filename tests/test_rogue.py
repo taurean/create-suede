@@ -45,9 +45,40 @@ class NothingMerges(unittest.TestCase):
                         "python3 - <<E\nimport os\nos.system('gh pr merge 5')\nE",
                         "curl -X PUT https://api.github.com/repos/a/b/pulls/5/merge",
                         "curl -d @q.json https://api.github.com/graphql",
-                        "curl https://knot.example/xrpc/sh.tangled.repo.merge -d '{}'"):
+                        "curl https://knot.example/xrpc/sh.tangled.repo.merge -d '{}'",
+                        "curl https://knot.example/xrpc/org.tangled.temp.git.mergeCommit -d '{}'",
+                        "curl -X POST https://api.tangled.org/xrpc/org.tangled.temp.git.mergeCommit",
+                        "tangled util api org.tangled.temp.git.mergeCommit -X post",
+                        "python3 -c 'import requests; "
+                        "requests.post(\"https://knot.example/xrpc/org.tangled.temp.git.mergeCommit\")'"):
             with self.subTest(command):
                 self.assertTrue(guard.check_merges(command))
+
+    def test_marking_a_pull_request_on_tangled_as_merged_is_a_merge(self):
+        put = "https://knot.example/xrpc/com.atproto.repo.putRecord"
+        record = '{"collection":"org.tangled.track.ticket","rkey":"3lzq","record":{"title":"Lists","state":"completed"}}'
+        for command in ("curl -X POST %s -d '%s'" % (put, record),
+                        "curl --json '%s' %s" % (record.replace(":", ": "), put),
+                        "curl %s -d \"%s\"" % (put, record.replace('"', '\\"')),
+                        "http %s collection=org.tangled.track.ticket record[state]=completed" % put,
+                        "curl https://knot.example/xrpc/com.atproto.repo.applyWrites -d '{\"writes\":[%s]}'" % record,
+                        "R='%s'; curl %s -d \"$R\"" % (record, put),
+                        "M=com.atproto.repo.putRecord; curl $KNOT/xrpc/$M -d '%s'" % record,
+                        "curl %s -d @- <<E\n%s\nE" % (put, record),
+                        "curl -d@ticket.json %s" % put, "curl -sd@ticket.json %s" % put,
+                        "wget --post-file=ticket.json %s" % put,
+                        "tangled util api com.atproto.repo.putRecord -X post -f collection=org.tangled.track.ticket "
+                        "-f state=completed",
+                        "python3 - <<E\nimport requests\nrequests.post('%s', json=%s)\nE" % (put, record)):
+            with self.subTest(command):
+                self.assertTrue(guard.check_merges(command))
+        for command in ("curl %s -H \"Authorization: Bearer $T\" -d '%s'" % (put, record.replace("completed", "open")),
+                        "curl 'https://knot.example/xrpc/com.atproto.repo.listRecords?collection=org.tangled.track.ticket' "
+                        "| jq '.records[] | select(.value.state == \"completed\")'",
+                        "grep -rn '\"state\":\"completed\"' plugin && grep -rn putRecord plugin",
+                        "git commit -m 'Send putRecord with state completed'"):
+            with self.subTest(command):
+                self.assertFalse(guard.check_merges(command))
 
     def test_a_merge_the_guard_cannot_read_is_refused(self):
         """The three that the review of the first version found, and their neighbours."""
