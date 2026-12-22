@@ -101,12 +101,13 @@ def with_git_settings(env: Dict[str, str], settings: List[Tuple[str, str]]) -> D
     return dict(env, GIT_CONFIG_COUNT=str(first + len(settings)), **added)
 
 
-def git_environment(address: str) -> Dict[str, str]:
-    """For Suede's fetches and pushes at `address` on Tangled: over ssh with its own key, whatever the address says, and
-    without the git settings of the person's account, which could name a credential of theirs."""
+def git_environment(addresses: List[str]) -> Dict[str, str]:
+    """For Suede's fetches and pushes at these addresses on Tangled: over ssh as `git` with its own key, whatever they
+    say, and without the git settings of the person's account, which could name a credential of theirs."""
     env = dict(os.environ, GIT_SSH_COMMAND=ssh_command(account().key), GIT_CONFIG_GLOBAL=os.devnull,
                GIT_CONFIG_NOSYSTEM="1")
-    return with_git_settings(env, [("credential.helper", "")] + git_access.over_ssh(address))
+    return with_git_settings(env, [("credential.helper", "")] + [
+        setting for address in addresses for setting in git_access.over_ssh(address)])
 
 
 def authorship() -> Dict[str, str]:

@@ -16,7 +16,7 @@ from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
 from . import attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
     identity, installation, ledger, lib, local_changes, lsp, night, notes, overview, projects, rogue, session, sim, \
-    terminal, turn, verify
+    tangled_login, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -2201,7 +2201,11 @@ def cmd_init(args) -> None:
             installation.read_json(settings_path),
             installation.read_json(os.path.join(templates, "cloud-settings.json"))))
         print("wrote %s and %s for cloud sessions" % (target, settings_path))
-    register_project(lib.main_checkout(root))
+    checkout = lib.main_checkout(root)
+    register_project(checkout)
+    trouble = tangled_login.trouble_in(checkout)
+    if trouble:
+        print(trouble)
     print("next: fill in suede.json, then commit these files on a task branch")
 
 
