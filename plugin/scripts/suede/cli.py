@@ -12,7 +12,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
+from typing import Dict, List, NoReturn, Optional, Set, TextIO, Tuple
 
 from . import agents, attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
     identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, overview, projects, rogue, session, \
@@ -356,6 +356,10 @@ def cmd_dispatch(args) -> None:
             settings["sandbox"] = {"network": {"allowedDomains": hosts}}
         flags += ["--settings", json.dumps(settings)]
         command = ["claude", "--bg", "--worktree", worktree, "-n", "%s · %s" % (project, worktree)] + flags + [prompt]
+    if args.role == "build" and not args.cloud:
+        trouble = agents.end(builder_sessions(project, args.task), repo)
+        if trouble:
+            fail("no session started: an earlier builder of %s could work beside it. %s" % (args.task, trouble))
     if args.role == "build" and not increment and not args.cloud and not os.path.isdir(worktree_path):
         start_worktree_from_origin(repo, "worktree-" + args.task, worktree_path)
     record = {"project": project, "repo": repo, "task": args.task, "tier": args.tier, "size": args.size,
@@ -575,6 +579,12 @@ def failed_verdict(repo: str, task: str) -> str:
             return text
     fail("%s has no review or hands-on test verdict; --fix-round answers a failed one, so no session started"
          % pr.url)
+
+
+def builder_sessions(project: str, task: str) -> Set[str]:
+    """Every session that was started or resumed to build the task."""
+    builds = {key for key, _ in build_records(project, task)}
+    return {session for session, task_id in clock.worker_sessions(ledger.read_events()) if task_id in builds}
 
 
 def builder_session(project: str, task: str, worktree: str) -> Tuple[Optional[str], Optional[Tuple[str, str]]]:
