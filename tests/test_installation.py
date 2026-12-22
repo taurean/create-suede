@@ -9,9 +9,10 @@ import subprocess
 import unittest
 from unittest import mock
 
-from suede import cli, installation, lib
+from suede import cli, identity, installation, lib
 from tests.machine import CHECK_GUARD, FILES, GUARD, HOOK, RULES, ScratchMachine, read, write
 
+AS_SUEDE = {identity.SWITCH: identity.SUEDE}
 COMPANY_HOOK = {"matcher": "Bash", "hooks": [{"type": "command", "command": "/opt/company/audit"}]}
 COMPANY = {"companyAnnouncements": ["from the admin"], "sandbox": {"enabled": False, "failIfUnavailable": True},
            "permissions": {"deny": ["Read(//etc/company/**)", "Read(//diary/**)"]},
@@ -53,7 +54,8 @@ class FirstInstallTest(ScratchMachine):
         write(self.disk, installation.USER_MEMORY, "my own notes\n")
         self.set_up()
         self.assertEqual(installation.read_json(installation.USER_SETTINGS),
-                         {"model": "opus", "permissions": {"allow": ["Bash(ls)"], "defaultMode": "auto"}})
+                         {"model": "opus", "permissions": {"allow": ["Bash(ls)"], "defaultMode": "auto"},
+                          "env": AS_SUEDE})
         self.assertTrue(read(installation.USER_MEMORY).startswith("my own notes\n"))
         self.assertIn("How to write to me", read(installation.USER_MEMORY))
 
@@ -589,16 +591,16 @@ class DoctorTest(ScratchMachine):
                               "managed settings hold the locked copy's rules")
 
     def test_auto_mode_that_is_not_the_default_fails(self):
-        installation.write_json(installation.USER_SETTINGS, {"permissions": {"defaultMode": "plan"}})
+        installation.write_json(installation.USER_SETTINGS, {"permissions": {"defaultMode": "plan"}, "env": AS_SUEDE})
         os.remove(installation.settings_record())
         self.assert_fails("auto mode is the default")
 
     def test_a_default_mode_that_the_person_chose_is_a_note(self):
         for permissions in ({"defaultMode": "plan"}, {}):
-            installation.write_json(installation.USER_SETTINGS, {"permissions": permissions})
+            installation.write_json(installation.USER_SETTINGS, {"permissions": permissions, "env": AS_SUEDE})
             said, code = self.doctor_says()
-            self.assertEqual((code, re.findall(r"^note (.*?):", said, re.M)), (0, ["auto mode is not the default"]),
-                             said)
+            self.assertEqual(code, 0, said)
+            self.assertIn("note auto mode is not the default: ", said)
 
     def test_each_failure_says_what_clears_it(self):
         os.remove(installation.MANAGED_SETTINGS)

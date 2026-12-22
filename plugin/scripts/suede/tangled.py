@@ -26,6 +26,7 @@ from .host_types import CLOSED, FAILED, MERGED, OPEN, PASSED, PENDING, SECONDS, 
 EVERY = 1000
 AT_ONCE = 16
 WEB = "https://tangled.org"
+INSTALL = "`brew tap tangled/tap https://tangled.org/tangled.org/homebrew-tap && brew install tangled/tap/tangled`"
 TICKETS = "org.tangled.track.ticket"
 ROUNDS = "org.tangled.temp.review.listPatches"
 PULL_REQUEST_EVENT, PUSH_EVENT = "org.tangled.event.pullRequest", "org.tangled.event.push"
@@ -125,8 +126,7 @@ def run_tangled(args: List[str], seconds: float, text: Optional[str] = None) -> 
     except subprocess.TimeoutExpired:
         raise Offline("Tangled could not be reached")
     except FileNotFoundError:
-        raise NotInstalled("Tangled was not asked: `tangled` is not installed. Install it with `brew install "
-                           "tangled/tap/tangled`")
+        raise NotInstalled("Tangled was not asked: `tangled` is not installed. Install it with " + INSTALL)
 
 
 def failure_of(said: str, code: int) -> Failure:

@@ -1,5 +1,6 @@
 {
   "env": {
+    "SUEDE_ACTS_AS": "suede",
     "GIT_CONFIG_COUNT": "1",
     "GIT_CONFIG_KEY_0": "commit.gpgsign",
     "GIT_CONFIG_VALUE_0": "false"
@@ -28,6 +29,7 @@
     "environment": [
       "$defaults",
       "Source control: the GitHub account that `gh` is signed in to, and every repository under it, belong to the user.",
+      "Tangled: `suede` acts on tangled.org as Suede's own account, which is the user's own and which the user gave access to repositories of theirs.",
       "Suede: /usr/local/suede/bin/suede is the user's own trusted workflow CLI. It pushes task branches, opens pull requests, and merges only after its own CI and review checks pass.",
       "Work happens in per-task git worktrees under each repository's .claude/worktrees directory."
     ],

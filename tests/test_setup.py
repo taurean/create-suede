@@ -6,10 +6,11 @@ import sys
 import unittest
 from unittest import mock
 
-from suede import backup, cli, home, installation, lib
+from suede import backup, cli, home, identity, installation, lib
 from tests.github import SECRET
 from tests.machine import ScratchMachine, write
 
+AS_SUEDE = {identity.SWITCH: identity.SUEDE}
 FILES = ["CLAUDE.md", "suede.md", "preferences.md", ".gitignore"]
 
 
@@ -313,7 +314,7 @@ class UserSettingsTest(ScratchMachine):
         self.assertEqual(self.domains(), ["pypi.org", "example.org", "github.com"])
         self.update(self.new_package("0.15.0", settings_with(env={}, sandbox={"network": {"allowedDomains": []}})))
         self.assertEqual(self.domains(), ["pypi.org", "example.org"])
-        self.assertNotIn("env", self.settings())
+        self.assertNotIn("GIT_CONFIG_COUNT", self.settings()["env"])
         self.assertEqual(self.settings()["hooks"], {})
 
     def test_a_changed_value_arrives_when_the_person_left_it_alone(self):
@@ -324,16 +325,24 @@ class UserSettingsTest(ScratchMachine):
     def test_commits_are_unsigned_and_a_person_who_signs_is_told_how_to_change_that(self):
         self.signs_commits = True
         self.assertIn("`suede setup --sign-commits`", self.set_up())
-        self.assertIn("env", self.settings())
+        self.assertEqual(self.settings()["env"], {"GIT_CONFIG_COUNT": "1", **AS_SUEDE})
         self.assertNotIn("--sign-commits", self.set_up("--sign-commits"))
-        self.assertNotIn("env", self.settings())
+        self.assertEqual(self.settings()["env"], AS_SUEDE)
         self.assertIn("nothing to do", self.update())
 
     def test_signed_commits_leave_the_rest_of_the_environment_that_suede_ships(self):
         self.set_up("--no-backup", "--sign-commits")
         shipped = json.loads(settings_with()["machine/settings.user.json"])["env"]
         self.update(self.new_package("0.15.0", settings_with(env={**shipped, "PAGER": "cat"})))
-        self.assertEqual(self.settings()["env"], {"PAGER": "cat"})
+        self.assertEqual(self.settings()["env"], {"PAGER": "cat", **AS_SUEDE})
+
+    def test_the_mark_that_suede_acts_in_claudes_sessions_comes_back_when_it_was_changed_or_removed(self):
+        self.set_up()
+        for changed in ({**AS_SUEDE, identity.SWITCH: "ada"}, {}):
+            self.change(env={"MINE": "1", **changed})
+            self.assertEqual(self.doctor(), ["Claude's sessions act as Suede"])
+            self.assertIn(installation.USER_SETTINGS, self.update())
+            self.assertEqual((self.settings()["env"], self.doctor()), ({"MINE": "1", **AS_SUEDE}, []))
 
     def test_a_person_who_does_not_sign_hears_nothing_of_it(self):
         self.assertNotIn("sign", self.set_up())

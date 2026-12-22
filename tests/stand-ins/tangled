@@ -12,7 +12,8 @@ The folder stands for Tangled, and is made when it is new:
 
   offline            while there is a file of this name, Tangled cannot be reached
   calls              every call that was made, one per line, each after the DID of who made it
-  accounts.json      by DID: handle, password, and `private`, whether the account may make private repositories
+  accounts.json      by DID: handle, password, `private`, whether the account may make private repositories, and
+                     `keys`, the public halves of its ssh keys, by which the stand-in for `ssh` beside this one knows it
   login/             the login of the person, unless TANGLED_STATE_DIR names another folder
   knot/<owner>/<name>           the bare repositories
   repositories/<owner>.<name>.json   the rest of each, made with `repo create`. Change it to change what Tangled says:
@@ -44,6 +45,8 @@ ADA, SUEDE, BOB = "did:plc:ada", "did:plc:suede", "did:plc:bob"
 ACCOUNTS = {ADA: {"handle": "ada.example", "password": "open-sesame", "private": False},
             SUEDE: {"handle": "suede.example", "password": "open-sesame", "private": False},
             BOB: {"handle": "bob.example", "password": "open-sesame", "private": False}}
+for account in ACCOUNTS.values():
+    account["keys"] = []
 TICKET = "org.tangled.track.ticket"
 STARTED = datetime.datetime(2026, 12, 1, 10, 0, 0)
 KEY_LETTERS = "234567abcdefghijklmnopqrstuvwxyz"

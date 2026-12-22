@@ -11,7 +11,8 @@ import sys
 import time
 from typing import Dict, List, NamedTuple, NoReturn, Optional
 
-from . import answers, backup, home, host, lib, lsp
+from . import answers, backup, home, host, host_choice, host_types, identity, lib, lsp, tangled, \
+    tangled_login
 from .lib import read_json
 
 PACKAGE_NAME = "create-suede"
@@ -261,9 +262,12 @@ def settings_record() -> str:
 
 
 def new_user_settings(source: str, sign_commits: bool) -> dict:
+    """The mark that Suede acts in Claude's sessions comes back when it was changed or removed, because the guard lets
+    no session without it run `suede`."""
     record = read_json(settings_record())
-    return brought_up_to_date(read_json(USER_SETTINGS), record.get("shipped"), record.get("own"),
-                              shipped_user_settings(source, sign_commits)) or {}
+    settings = brought_up_to_date(read_json(USER_SETTINGS), record.get("shipped"), record.get("own"),
+                                  shipped_user_settings(source, sign_commits)) or {}
+    return deep_merge(settings, {"env": {identity.SWITCH: identity.SUEDE}})
 
 
 def write_user_settings(source: str, sign_commits: bool) -> None:
@@ -582,13 +586,17 @@ def check_repository(chosen: dict) -> None:
 def cmd_setup(args) -> None:
     package = package_to_apply("setup")
     refuse_what_setup_cannot_use()
+    on_tangled = tangled_login.asked_for(args)
     saved = answers.read()
     chosen = choices(saved, args)
     if chosen.get("backup") and (args.backup is not None or not chosen["finished"] or not home.exists()):
         check_repository(chosen)
     work = find_work(package, chosen, setting_up=True)
     if chosen == saved and chosen["finished"] and not any(work):
-        print("Suede is already set up.")
+        if on_tangled:
+            tangled_login.log_in(on_tangled)
+        else:
+            print("Suede is already set up.")
         return
     plan = setup_plan(work)
     if plan:
@@ -608,6 +616,8 @@ def cmd_setup(args) -> None:
     if not chosen["backup"]:
         print("@home is not backed up. `suede setup --backup` adds that later." if not chosen.get("repository") else
               "The backup is off. What is on GitHub stays there; `suede setup --backup` goes on with it.")
+    if on_tangled:
+        tangled_login.log_in(on_tangled)
     print("Next: cd %s && claude" % lib.shown(lib.AT_HOME))
 
 
@@ -757,6 +767,25 @@ def suede_command() -> str:
     return "suede --root %s" % lib.ROOT if lib.ROOT else "suede"
 
 
+def is_on_tangled(checkout: str) -> bool:
+    try:
+        return os.path.isdir(checkout) and host_choice.is_tangled(checkout)
+    except host_types.Failure:  # its suede.json names a host that there is not, as every command there says
+        return False
+
+
+def tangled_checks() -> List[Check]:
+    """Neither fails `suede doctor` while no project of the person's is on Tangled."""
+    projects = read_json(os.environ.get("SUEDE_PROJECTS") or home.path_of("projects.json"))
+    trouble = "FAIL" if any(map(is_on_tangled, projects.values())) else "note"
+    installed = shutil.which("tangled") is not None
+    advice = tangled_login.sign_in_advice() if installed else "not known without `tangled`"
+    return [Check("ok", "tangled installed") if installed else
+            Check(trouble, "tangled installed", "run %s" % tangled.INSTALL),
+            Check("ok", "Suede signed in to Tangled") if advice is None else
+            Check(trouble, "Suede signed in to Tangled", advice)]
+
+
 def doctor_checks() -> List[Check]:
     managed, plugin_differs = read_json(MANAGED_SETTINGS), plugin_changes(file_digests(LOCK_ROOT))
     repair = "run `%s %s`" % (suede_command(), "update" if answers.read() else "setup")
@@ -765,12 +794,14 @@ def doctor_checks() -> List[Check]:
                 repair),
         checked("one guard hook in the managed settings", sum(map(starts_guard, before_tools(managed))) == 1, repair),
         checked("managed settings hold the locked copy's rules", rules_are_current(suede_rules(LOCK_ROOT)), repair),
+        checked("Claude's sessions act as Suede",
+                read_json(USER_SETTINGS).get("env", {}).get(identity.SWITCH) == identity.SUEDE, repair),
         default_mode_check(repair),
         plugin_check(plugin_differs, repair),
         checked("installed plugin matches the locked copy", not plugin_differs, repair),
         checked("gitleaks installed (secret scanning)", shutil.which("gitleaks") is not None,
                 "run `brew install gitleaks`"),
-    ]
+    ] + tangled_checks()
     if old_plugin_is_left():
         checks_run.append(Check("FAIL", "%s removed" % OLD_PLUGIN, repair))
     if not lib.ROOT:

@@ -1,0 +1,42 @@
+#!/usr/bin/env python3
+"""A stand-in for `ssh`, so that `suede setup --tangled` can be tried without Tangled.
+
+It answers only the call that checks a key, `ssh ... -i <private key> ... <handle>@tangled.org`, out of the folder in
+STAND_IN_TANGLED: see `tests/stand-ins/tangled --help`. Put the public half of the key, as `ssh-keygen -y -f <key>`
+prints it, into the `keys` of its account in accounts.json. What it prints has the form that Tangled's knots print.
+"""
+import json
+import os
+import subprocess
+import sys
+
+HOST = "tangled.org"
+NO_SHELL = "This knot serves git over ssh, so there's no shell here. :P\n"
+
+
+def answer(args, env):
+    """The exit code, and what `ssh <args>` prints."""
+    folder, (login, _, host) = env.get("STAND_IN_TANGLED"), args[-1].partition("@")
+    if not folder or host != HOST or "-i" not in args:
+        return 2, "stand-in ssh: Suede makes no call `ssh %s`\n" % " ".join(args)
+    if os.path.exists(os.path.join(folder, "offline")):
+        return 255, "ssh: Could not resolve hostname %s: nodename nor servname provided, or not known\n" % HOST
+    with open(os.path.join(folder, "accounts.json")) as handle:
+        accounts = json.load(handle).values()
+    account = next((each for each in accounts if each["handle"] == login), None)
+    if not account:
+        return 0, "Hi there! This is the %s knot.\n%s" % (HOST, NO_SHELL)
+    offered = subprocess.run(["ssh-keygen", "-y", "-P", "", "-f", args[args.index("-i") + 1]], check=True,
+                             stdout=subprocess.PIPE, universal_newlines=True).stdout.split()[:2]
+    if offered not in [key.split()[:2] for key in account["keys"]]:
+        return 255, "%s@%s: Permission denied (publickey).\n" % (login, HOST)
+    return 0, "Hi @%s! You're authenticated to %s knot.\n%s" % (login, HOST, NO_SHELL)
+
+
+if __name__ == "__main__":
+    if sys.argv[1:] in ([], ["--help"], ["-h"]):
+        print(__doc__)
+    else:
+        code, said = answer(sys.argv[1:], dict(os.environ))
+        print(said, end="", file=sys.stderr)
+        sys.exit(code)

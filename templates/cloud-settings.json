@@ -1,4 +1,5 @@
 {
+  "env": { "SUEDE_ACTS_AS": "suede" },
   "hooks": {
     "PreToolUse": [
       {
