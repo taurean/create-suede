@@ -1,8 +1,9 @@
 """A project on Tangled, asked through the host layer, with `tests/stand-ins/tangled` for Tangled."""
 import os
 import unittest
+from unittest import mock
 
-from suede import host, identity
+from suede import host, identity, tangled
 from tests import tangled as fake
 from tests.test_checks_and_gate import GOOD_BODY
 from tests.tangled import ADA, BOB, SUEDE, WithTangled, commit, git
@@ -42,6 +43,14 @@ class PullRequestTest(WithTangled):
         line = host.round_line(self.worktree, after)
         self.assertIn(pushed[:8], line)
         self.assertIn(pr.head[:8], line)
+
+    def test_a_warning_of_ssh_is_not_taken_for_the_pushed_commit(self):
+        said = "** WARNING: connection is not using a post-quantum key exchange algorithm.\n%s\trefs/heads/worktree-list"
+        pr = self.opened()
+        for pushed, line in ((pr.head, None), ("b" * 64, "worktree-list is at bbbbbbbb, ahead")):
+            with mock.patch.object(tangled.git_access, "run", return_value=said % pushed):
+                shown = host.round_line(self.worktree, pr)
+            self.assertEqual(shown and shown.startswith(line), None if line is None else True, shown)
 
     def test_updating_again_without_a_new_commit_makes_no_round(self):
         pr = self.opened()
@@ -232,7 +241,7 @@ class TroubleTest(WithTangled):
         self.suedes_login(None)
         failure = self.failure()
         self.assertIsInstance(failure, host.SignedOut)
-        self.assertIn("suede setup --tangled <handle>", str(failure))
+        self.assertIn("suede setup --tangled suede.example`", str(failure))
 
     def test_an_expired_login_of_suede_says_that_it_ended(self):
         self.suedes_login("expired")

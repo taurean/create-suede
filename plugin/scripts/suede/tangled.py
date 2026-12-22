@@ -480,15 +480,21 @@ def close_pull_request(root: str, ident: Id) -> None:
     do(root, ["pull", "close", _key(ident)])
 
 
+def _pushed(root: str, branch: str) -> Optional[str]:
+    """The commit that the branch is at on Tangled, or None without the branch. ssh can print warnings beside it."""
+    try:
+        listed = git_access.run(["ls-remote", "origin", "refs/heads/" + branch], root)
+    except git_access.Failure as failure:
+        raise Failure(str(failure))
+    found = re.search(r"^(\w+)\trefs/heads/", listed, re.MULTILINE)
+    return found.group(1) if found else None
+
+
 def round_line(root: str, pr: PullRequest) -> Optional[str]:
     """What to say when someone pushed to the branch and did not resubmit."""
     if pr.state != OPEN:
         return None
-    try:
-        listed = git_access.run(["ls-remote", "origin", "refs/heads/" + pr.branch], root)
-    except git_access.Failure as failure:
-        raise Failure(str(failure))
-    pushed = listed.split()[0] if listed else None
+    pushed = _pushed(root, pr.branch)
     if not pushed or pushed == pr.head:
         return None
     return "%s is at %s, ahead of the pull request's latest round, which is at %s: `suede pr` submits it" \
@@ -610,7 +616,7 @@ def _finish_merge(root: str, pr: PullRequest) -> None:
         if not _is_pull(raw) and raw["state"] == "open":
             do(root, ["issue", "close", issue_key])
     # One that someone pushed to after the last round holds work that was not merged.
-    if git_access.run(["ls-remote", "origin", "refs/heads/" + pr.branch], root).startswith(pr.head):
+    if _pushed(root, pr.branch) == pr.head:
         git_access.run(["push", "--force-with-lease=%s:%s" % (pr.branch, pr.head), "origin", ":refs/heads/" + pr.branch],
                        root)
 

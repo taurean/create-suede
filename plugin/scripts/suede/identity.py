@@ -65,7 +65,9 @@ def account() -> Account:
 def sign_in_command() -> str:
     """What signs in whoever acts, as a sentence."""
     if is_suede():
-        return "The person runs `%s` in their own terminal" % SETUP
+        known = recorded()
+        return "The person runs `%s` in their own terminal" % (
+            "suede setup --tangled " + known.handle if known else SETUP)
     return "Run `tangled auth login <handle>`"
 
 
