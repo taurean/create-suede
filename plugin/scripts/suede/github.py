@@ -415,7 +415,7 @@ def closing_line(ident: Id) -> str:
     return "Closes %s" % shown(ident)
 
 
-def closes(text: str, ident: Id) -> bool:
+def closes(_root: str, text: str, ident: Id) -> bool:
     return bool(re.search(CLOSING_KEYWORD % ident, text, re.IGNORECASE))
 
 

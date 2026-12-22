@@ -1150,9 +1150,9 @@ def push_branch(root: str) -> None:
             state["pushed"] = content
 
 
-def with_closing_line(body: str, issue: host.Id) -> str:
+def with_closing_line(root: str, body: str, issue: host.Id) -> str:
     """The body with the line that closes the issue at the end of `## What`, unless that section already closes it."""
-    if host.closes(checks.pr_sections(body).get("What", ""), issue):
+    if host.closes(root, checks.pr_sections(body).get("What", ""), issue):
         return body
     lines = body.split("\n")
     start = next((index for index, line in enumerate(lines) if line.strip() == "## What"), None)
@@ -1191,7 +1191,7 @@ def cmd_pr(args) -> None:
     title = args.title or finish.default_title(root, base, issue)
     body = read_text(args.body_file) if args.body_file else finish.default_body(root, base, args.draft)
     if issue:
-        body = with_closing_line(body, issue)
+        body = with_closing_line(root, body, issue)
     problems = checks.lint_pr_body(body)
     if problems:
         fail("PR description does not meet the format:\n  " + "\n  ".join(problems))

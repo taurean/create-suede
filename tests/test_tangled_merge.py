@@ -35,6 +35,11 @@ class MergeTest(WithTangled):
         self.assertEqual(git(self.repo, "status", "--porcelain", "--untracked-files=no"), "")
         self.assertEqual(git(self.repo, "rev-parse", "HEAD"), self.before)
 
+    def test_a_link_to_an_issue_elsewhere_closes_none_here(self):
+        self.change_ticket("2", body="Adds it.\n\nFixes https://github.com/someone/lib/issues/1")
+        host.merge(self.repo, self.pr._replace(body=self.ticket("2")["body"]))
+        self.assertEqual((self.ticket("2")["state"], self.ticket("1")["state"]), ("completed", "open"))
+
     def test_a_person_merges_as_themselves(self):
         with self.as_ada():
             host.merge(self.repo, self.pr)

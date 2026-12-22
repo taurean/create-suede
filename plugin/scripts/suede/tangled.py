@@ -191,6 +191,11 @@ def do(root: str, args: List[str], text: Optional[str] = None) -> None:
     tangled(args + ["--repo", _named(root)], text=text)
 
 
+def _titled(title: str) -> str:
+    """In one word, because `tangled` takes a title that starts with a dash for a flag."""
+    return "--title=" + title
+
+
 def _named(root: str) -> str:
     """The project's repository, as `--repo` takes it. `tangled` would take it from a remote called `upstream` first."""
     for address in lib.origins(root):
@@ -415,7 +420,7 @@ def diff(root: str, pr: PullRequest) -> str:
 
 
 def open_pull_request(root: str, title: str, body: str, branch: str, base: str, draft: bool) -> PullRequest:
-    created = ask(root, ["pull", "create", "--from", branch, "--to", base, "--title", title, "--body", "-"], text=body)
+    created = ask(root, ["pull", "create", "--from", branch, "--to", base, _titled(title), "--body", "-"], text=body)
     uri = _read(lambda: created["uri"])
     if draft:
         _mark_stopped(root, uri)
@@ -442,7 +447,7 @@ def update_pull_request(root: str, pr: PullRequest, words: Optional[Tuple[str, s
     key = _key(pr.id)
     if words:
         title, body = words
-        do(root, ["pull", "edit", key, "--title", title, "--body", "-"], text=body)
+        do(root, ["pull", "edit", key, _titled(title), "--body", "-"], text=body)
     head = _head(root)
     if _latest_round(str(pr.id)).head != head:
         do(root, ["pull", "resubmit", key, "--head", head, "--source-branch", pr.branch])
@@ -464,12 +469,12 @@ def _head(root: str) -> str:
 def _mark_stopped(root: str, uri: str) -> None:
     if STOPPED not in _labels(root).values():
         do(root, ["label", "create", STOPPED])
-    do(root, ["pull", "label", STOPPED, _key(uri)])
+    do(root, ["pull", "label", _key(uri), STOPPED])
 
 
 def _clear_stopped(root: str, uri: str) -> None:
     if _stopped_keys(root, ask(root, ["pull", "view", _key(uri), "--no-patch"])):
-        do(root, ["pull", "label", "--remove", STOPPED, _key(uri)])
+        do(root, ["pull", "label", _key(uri), "--remove", STOPPED])
 
 
 def comment_on(root: str, pr: PullRequest, text: str) -> None:
@@ -608,7 +613,7 @@ def _finish_merge(root: str, pr: PullRequest) -> None:
     key = _key(pr.id)
     if ask(root, ["pull", "view", key, "--no-patch"])["state"] == "open":
         do(root, ["pull", "merge", "--manual", key])
-    for issue_key in _closed_by(pr.body):
+    for issue_key in _closed_by(root, pr.body):
         try:
             raw = ask(root, ["issue", "view", issue_key])
         except NotFound:
@@ -621,9 +626,15 @@ def _finish_merge(root: str, pr: PullRequest) -> None:
                        root)
 
 
-def _closed_by(body: str) -> List[str]:
-    """The keys of the tickets that a description closes."""
-    return list(dict.fromkeys(_key_named(found.group(1)) for found in CLOSING.finditer(body)))
+def _closed_by(root: str, body: str) -> List[str]:
+    """The keys of the project's own tickets that a description closes."""
+    keys = []
+    for found in CLOSING.finditer(body):
+        try:
+            keys.append(_key(resolved(root, id_in(found.group(1)))))
+        except NotFound:
+            continue
+    return list(dict.fromkeys(keys))
 
 
 def _key_named(text: str) -> str:
@@ -778,7 +789,7 @@ def issue(root: str, ident: Id, whole: bool = False) -> Issue:
 def create_issue(root: str, title: str, body_file: str, labels: Iterable[str] = ()) -> Issue:
     with open(body_file, encoding="utf-8") as handle:
         body = handle.read()
-    created = ask(root, ["issue", "create", "--title", title, "--body", "-"]
+    created = ask(root, ["issue", "create", _titled(title), "--body", "-"]
                   + [arg for name in labels for arg in ("--label", name)], text=body)
     uri = _read(lambda: created["uri"])
     return Issue(uri, shown(uri), title=title, url="%s/issues/%s" % (_repository(root).url, _key(uri)))
@@ -798,8 +809,8 @@ def closing_line(ident: Id) -> str:
     return "Closes %s" % shown(ident)
 
 
-def closes(text: str, ident: Id) -> bool:
-    return _key(ident) in _closed_by(text)
+def closes(root: str, text: str, ident: Id) -> bool:
+    return _key(ident) in _closed_by(root, text)
 
 
 # Access

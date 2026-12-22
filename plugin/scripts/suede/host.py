@@ -218,8 +218,8 @@ def closing_line(ident: Id) -> str:
     return (github if isinstance(ident, int) else tangled).closing_line(ident)
 
 
-def closes(text: str, ident: Id) -> bool:
-    return (github if isinstance(ident, int) else tangled).closes(text, ident)
+def closes(root: str, text: str, ident: Id) -> bool:
+    return _of(root).closes(root, text, ident)
 
 
 # The person

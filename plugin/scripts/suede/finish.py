@@ -139,7 +139,7 @@ class Closing:
         names = [each.name for each in worktrees.listed(checkout) if each.branch in started or each.name in records]
         branches = started + ["worktree-" + task for task in records]
         self.id, self.title = ident, issue.title
-        self.prs = [pr for pr in opened if pr.branch in branches or host.closes(pr.body, ident)]
+        self.prs = [pr for pr in opened if pr.branch in branches or host.closes(checkout, pr.body, ident)]
         self.worktrees = removal.candidates(checkout, names) if names else []
 
     @property

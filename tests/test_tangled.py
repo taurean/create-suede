@@ -156,13 +156,23 @@ class IssueTest(WithTangled):
 
     def test_a_description_closes_an_issue_by_number_key_and_link(self):
         issue = "at://did:plc:ada-pantry/org.tangled.track.ticket/7"
-        self.assertTrue(host.closes(host.closing_line(issue), issue))
-        for text in ("Closes #7.", "fixes [#7](https://example.com)", "Closes https://tangled.org/a.b/c/issues/7",
-                     "Closes " + issue):
-            self.assertTrue(host.closes(text, issue), text)
-        for text in ("Closes #70", "See #7"):
-            self.assertFalse(host.closes(text, issue), text)
-        self.assertFalse(host.closes("Fixes conflictingly", "at://did:plc:x/org.tangled.track.ticket/conflictingly"))
+        self.assertTrue(host.closes(self.repo, host.closing_line(issue), issue))
+        for text in ("Closes #7.", "fixes [#7](https://example.com)", "Closes https://tangled.org/ada.example/pantry/issues/7", "Closes " + issue):
+            self.assertTrue(host.closes(self.repo, text, issue), text)
+        for text in ("Closes #70", "See #7", "Fixes https://github.com/someone/lib/issues/7",
+                     "Fixes https://tangled.org/bob.example/lib/issues/7",
+                     "Fixes at://did:plc:bob-lib/org.tangled.track.ticket/7"):
+            self.assertFalse(host.closes(self.repo, text, issue), text)
+        self.assertFalse(host.closes(self.repo, "Fixes conflictingly",
+                                     "at://did:plc:ada-pantry/org.tangled.track.ticket/conflictingly"))
+
+    def test_a_title_may_start_with_a_dash(self):
+        body = self.write("It is.")
+        self.assertEqual(host.create_issue(self.repo, "--cloud is refused", body).title, "--cloud is refused")
+        self.push()
+        pr = host.open_pull_request(self.worktree, "- a dash", "Adds it.", "worktree-list", BASE, draft=False)
+        host.update_pull_request(self.worktree, pr, ("--draft works", "Adds it."))
+        self.assertEqual([self.ticket(key)["title"] for key in "12"], ["--cloud is refused", "--draft works"])
 
 
 class CheckTest(WithTangled):

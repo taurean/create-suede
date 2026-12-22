@@ -33,7 +33,6 @@ A login is a file accounts.json in its folder; set its `status` to `expired` to 
 
 It answers only the calls that Suede makes, and fails on any other.
 """
-import argparse
 import datetime
 import json
 import os
@@ -53,6 +52,36 @@ KEY_LETTERS = "234567abcdefghijklmnopqrstuvwxyz"
 SPINDLE = "https://spindle.example"
 NOT_SIGNED_IN = "Not logged in; run `tangled auth login <handle>`"
 LABEL_KEY = re.compile(r"[^a-z0-9]+")
+# By its `--help`, what each command that Suede runs takes: the least and the most words after its name, its flags with a
+# value, and its flags without one. The words of a ticket start with its key.
+TAKES = {
+    ("auth", "login"): (1, 1, "password", ""),
+    ("auth", "status"): (0, 0, "template", ""),
+    ("util", "api"): (1, 1, "field", ""),
+    ("repo", "view"): (0, 0, "template", ""),
+    ("repo", "create"): (1, 1, "visibility default-branch knot template", ""),
+    ("repo", "collaborator", "list"): (0, 0, "limit template", ""),
+    ("repo", "collaborator", "add"): (1, 1, "template", ""),
+    ("label", "list"): (0, 0, "limit template", ""),
+    ("label", "create"): (1, 1, "template", ""),
+    ("comment", "create"): (1, 1, "body revision template", ""),
+    ("pipeline", "list"): (0, 0, "revision trigger limit template", ""),
+    ("pipeline", "logs"): (0, 9, "pipeline", ""),
+    ("issue", "list"): (0, 0, "state limit template", ""),
+    ("issue", "view"): (1, 1, "template", "comments"),
+    ("issue", "create"): (0, 0, "title body label template", ""),
+    ("issue", "edit"): (1, 1, "title body template", ""),
+    ("issue", "label"): (1, 9, "remove template", ""),
+    ("issue", "close"): (1, 1, "template", ""),
+    ("pull", "list"): (0, 0, "state limit template", ""),
+    ("pull", "view"): (1, 1, "template", "comments no-patch"),
+    ("pull", "create"): (0, 0, "title body from to label template", ""),
+    ("pull", "edit"): (1, 1, "title body template", ""),
+    ("pull", "label"): (1, 9, "remove template", ""),
+    ("pull", "resubmit"): (1, 1, "head source-branch template", ""),
+    ("pull", "merge"): (1, 1, "template", "manual"),
+    ("pull", "close"): (1, 1, "template", ""),
+}
 
 
 class Refused(Exception):
@@ -342,15 +371,30 @@ class Repository:
                 "trigger": run["trigger"], "workflows": [workflow(name) for name in run["workflows"]]}
 
 
-def words_and_flags(args, *switches):
-    """`args` as the words in it and its flags, of which `switches` take no value."""
-    parser = argparse.ArgumentParser(add_help=False, allow_abbrev=False)
-    for name in switches:
-        parser.add_argument("--" + name, action="store_true")
-    for name in {arg[2:].split("=")[0] for arg in args if arg.startswith("--")} - set(switches):
-        parser.add_argument("--" + name, action="append")
-    flags, words = parser.parse_known_args(args)
-    return words, {name.replace("_", "-"): value for name, value in vars(flags).items() if value not in (None, False)}
+def words_and_flags(args):
+    """The command and its words, and its flags. It refuses what `tangled` refuses: a flag that the command does not have,
+    a word too many or too few, and a value with a dash in front, unless `=` ties it to its flag."""
+    command = next((args[:size] for size in (3, 2) if tuple(args[:size]) in TAKES), None)
+    if command is None:
+        raise Refused("stand-in tangled: Suede makes no call `tangled %s`" % " ".join(args), 2)
+    least, most, with_value, switches = TAKES[tuple(command)]
+    words, flags, rest = [], {}, iter(args[len(command):])
+    for arg in rest:
+        name, tied, value = arg[2:].partition("=")
+        if not arg.startswith("-"):
+            words.append(arg)
+        elif name in switches.split() and not tied:
+            flags[name] = True
+        elif arg.startswith("--") and name in with_value.split() + ["repo"]:
+            value = value if tied else next(rest, "")
+            if not tied and value.startswith("-") and value != "-":
+                raise Refused("error: unexpected argument '%s' found" % value, 2)
+            flags.setdefault(name, []).append(value)
+        else:
+            raise Refused("error: unexpected argument '%s' found" % arg, 2)
+    if not least <= len(words) <= most:
+        raise Refused("error: `tangled %s` does not take %d words" % (" ".join(command), len(words)), 2)
+    return command + words, flags
 
 
 def about_tickets(repository, kind, verb, words, flag, flags, text, me):
@@ -376,8 +420,8 @@ def about_tickets(repository, kind, verb, words, flag, flags, text, me):
         repository.submit(key, head, branch)
         repository.save()
         return repository.written(repository.uri(key), url="%s/pulls/%s" % (repository.url, key))
-    ticket = repository.ticket(words[-1], named)
-    key = repository.key(words[-1])
+    ticket = repository.ticket(words[0], named)
+    key = repository.key(words[0])
     if me != ticket["author"]:
         repository.may_write(me)
     if verb == "edit":
@@ -385,7 +429,7 @@ def about_tickets(repository, kind, verb, words, flag, flags, text, me):
     elif verb == "label":
         for name in flags.get("remove", []):
             ticket["labels"] = [each for each in ticket["labels"] if each != repository.label(name)]
-        ticket["labels"] += [repository.label(name) for name in words[:-1] if repository.label(name)
+        ticket["labels"] += [repository.label(name) for name in words[1:] if repository.label(name)
                              not in ticket["labels"]]
     elif verb == "close":
         if ticket["state"] != "open":
@@ -479,7 +523,7 @@ def answer(args, env, text=None):
     if os.path.exists(tangled.path("offline")):
         raise Refused("resolving the repository: could not reach the server: error sending request for url "
                       "(https://api.tangled.org/)")
-    words, flags = words_and_flags(args, "comments", "no-patch", "manual", "no-switch")
+    words, flags = words_and_flags(args)
 
     def flag(name, otherwise=None):
         return flags.get(name, [otherwise])[-1]
