@@ -2165,6 +2165,14 @@ def install_tangled_files(root: str, templates: str, overwrite: bool) -> None:
           "the packages that the project's commands need under `dependencies` in %s" % target)
 
 
+def ignore_worktrees(root: str) -> None:
+    ignore = os.path.join(root, ".gitignore")
+    lines = read_text(ignore).splitlines() if os.path.isfile(ignore) else []
+    if ".claude/worktrees/" not in lines:
+        with open(ignore, "a") as handle:
+            handle.write(("\n" if lines and lines[-1] else "") + ".claude/worktrees/\n")
+
+
 def cmd_init(args) -> None:
     root = lib.repo_root(os.path.realpath(os.path.expanduser(args.path)))
     if not root:
@@ -2187,11 +2195,7 @@ def cmd_init(args) -> None:
     install_file(os.path.join(scripts, "suede", "checks.py"), os.path.join(root, ".suede", "checks.py"),
                  overwrite=overwrite)
     install_hooks(root, overwrite)
-    ignore = os.path.join(root, ".gitignore")
-    lines = read_text(ignore).splitlines() if os.path.isfile(ignore) else []
-    if ".claude/worktrees/" not in lines:
-        with open(ignore, "a") as handle:
-            handle.write(("\n" if lines and lines[-1] else "") + ".claude/worktrees/\n")
+    ignore_worktrees(root)
     if args.cloud:
         target = os.path.join(root, ".suede", "scripts")
         shutil.rmtree(target, ignore_errors=True)

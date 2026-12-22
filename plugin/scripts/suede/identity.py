@@ -4,6 +4,7 @@ both are the person whose `gh` it is.
 
 Neither ever stands in for the other: without a login of their own, a person or Suede is told how to get one.
 """
+import contextlib
 import os
 import shlex
 from typing import Dict, List, NamedTuple, NoReturn, Optional, Tuple
@@ -40,6 +41,19 @@ def is_suede() -> bool:
         refuse("this Claude session lacks %s=%s, which says that Suede acts and not the person. `suede setup` puts it "
                "into Claude's settings; a session that was open before that must be started again" % (SWITCH, SUEDE))
     return False
+
+
+@contextlib.contextmanager
+def acting_as_suede():
+    before = os.environ.get(SWITCH)
+    os.environ[SWITCH] = SUEDE
+    try:
+        yield
+    finally:
+        if before is None:
+            del os.environ[SWITCH]
+        else:
+            os.environ[SWITCH] = before
 
 
 def refuse(why: str) -> NoReturn:

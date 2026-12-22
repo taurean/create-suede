@@ -3,7 +3,6 @@
 The person's login, git settings and keys have no part in it. The password goes from the prompt to `tangled` in the
 environment of that one process.
 """
-import contextlib
 import ctypes
 import getpass
 import json
@@ -152,26 +151,13 @@ def exchange(one: str, other: str) -> None:
 # `suede doctor`
 
 
-@contextlib.contextmanager
-def acting_as_suede():
-    before = os.environ.get(identity.SWITCH)
-    os.environ[identity.SWITCH] = identity.SUEDE
-    try:
-        yield
-    finally:
-        if before is None:
-            del os.environ[identity.SWITCH]
-        else:
-            os.environ[identity.SWITCH] = before
-
-
 def sign_in_advice() -> Optional[str]:
     """What to do before Suede can act on Tangled, or None when its login holds."""
     account = identity.recorded()
     if not account:
         return "run `%s`" % identity.SETUP
     try:
-        with acting_as_suede():
+        with identity.acting_as_suede():
             tangled.acting_did()
     except Offline as failure:
         return "%s, so whether Suede is signed in is not known" % failure
@@ -192,7 +178,7 @@ def trouble_in(checkout: str) -> Optional[str]:
     try:
         if not lib.origins(checkout) or not host_choice.is_tangled(checkout):
             return None
-        with acting_as_suede():
+        with identity.acting_as_suede():
             trouble = tangled.worker_trouble(checkout)
             if not trouble:
                 git_access.check(checkout)
