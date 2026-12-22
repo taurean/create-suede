@@ -42,6 +42,11 @@ lint failures.
 `python3 tests/run.py` runs the tests of Suede's own files, described under
 "Suede's own files" below. `suede-ci` runs both suites.
 
+Aim for 45 s for both suites together in CI. The 120 s in `suede.json` is only
+the ceiling that fails the check, never the target: a raised ceiling with no
+goal fails the same way again later. A change that slows the suites says by how
+much in the PR's Verified.
+
 Claude's sandbox denies files named `.env` and `.dev.vars`, so the test in
 `env-files` fails when run directly there. `/usr/local/suede/bin/suede check`
 runs the scoped tests outside it.
