@@ -32,7 +32,8 @@ class LiveCheckTest(unittest.TestCase):
                             **environment(base), tangled_client.STAND_IN: STAND_IN,
                             "SUEDE_STATE_DIR": self.state, identity.SWITCH: identity.SUEDE}),
                         # Not HOME, with which Apple's `git` takes ten times as long to start.
-                        mock.patch.object(os.path, "expanduser", lambda path: path.replace("~", os.path.join(base, "home"))),
+                        mock.patch.object(os.path, "expanduser",
+                                          lambda path: path.replace("~", os.path.join(base, "home"))),
                         mock.patch.object(tangled_client, "send", self.send),
                         mock.patch.object(lib, "run", lambda command, **how: self.browser.open(command[1])
                                           if command[0] == "open" else run(command, **how)),
@@ -88,7 +89,8 @@ class LiveCheckTest(unittest.TestCase):
         self.happens = {"/xrpc/org.tangled.repo.createRepo": look}
         self.run_check()
         lib.set_root("")  # as in the session that would read them
-        denied = os.path.join(os.path.expanduser("~"), ".suede", "tangled-logins")  # what the managed settings name
+        # What the managed settings name, also those of the release before the one that this is run for.
+        denied = os.path.join(os.path.expanduser("~"), ".suede", "tangled")
         for who in ("person", "suede"):
             (login,) = found[who]
             self.assertTrue(login.startswith(denied + os.sep), login)

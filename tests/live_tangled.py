@@ -5,8 +5,9 @@
 
 Both accounts are asked for in the browser. It makes a private repository for you and lets Suede in. There Suede opens an
 issue and a pull request, waits for its CI and merges it. You push with the ssh key that git uses for you, and Suede with
-its own. Then the repository is deleted. The logins are in a folder of their own beside the ones of this Mac, where Claude
-can read neither, so it neither uses nor changes those, and it ends its own. Clean-up takes only what it made, also after a failure or Ctrl-C.
+its own. Then the repository is deleted. The logins are in a folder of their own inside ~/.suede/tangled, where Claude can
+read neither. It does not use or change the ones of this Mac, and it ends its own. Clean-up takes only what it made, also
+after a failure or Ctrl-C.
 
 With SUEDE_STAND_IN_FOR_TANGLED set to tests/stand-ins/tangled-services, and HOME to a scratch folder, it runs against
 that instead.
@@ -247,9 +248,10 @@ def main(words):
     for name in ("SUEDE_STATE_DIR", identity.SWITCH):
         os.environ.pop(name, None)
     lib.set_root("")
-    # The guard, the sandbox and the `Read` rules keep Claude out of this folder and all that is in it.
-    os.makedirs(identity.sessions_folder(), 0o700, exist_ok=True)
-    with tempfile.TemporaryDirectory(prefix="live-check-", dir=identity.sessions_folder()) as folder:
+    # The guard, the sandbox and the `Read` rules keep Claude out of this folder and all that is in it. Those of Suede
+    # 0.16.0, which this runs beside before the next release, do not know the folder of today's logins yet.
+    os.makedirs(identity.login_folder(), 0o700, exist_ok=True)
+    with tempfile.TemporaryDirectory(prefix="live-check-", dir=identity.login_folder()) as folder:
         lib.set_root(folder)
         os.makedirs(lib.STATE_DIR)
         tangled.Client = tangled_client.Client = Remembering
