@@ -30,6 +30,8 @@ MAX_WORKERS = 8
 STATUS_EXCERPT_CHARS = 100
 DRIFT_REVIEW_EVERY = 10
 GOAL_WARNING_MINUTES = 30
+CI_ASKED_SECONDS = 20
+CI_STARTS_MINUTES = 5
 FINISHED = ("merged", "closed", "reviewed", "tested", "continued")
 PROJECTS_FILE = "projects.json"
 OFFICIAL_MARKETPLACE = os.path.join(lib.HOME, ".claude", "plugins", "marketplaces", lsp.OFFICIAL, ".claude-plugin",
@@ -325,8 +327,8 @@ def cmd_dispatch(args) -> None:
     worktree_path = os.path.join(repo, lib.WORKTREES_DIR, args.task)
     session, not_resumable = builder_session(project, args.task, worktree_path) if fix else (None, None)
     increment = continued_increment(repo, project, args) if args.role == "build" else None
-    if args.role == "review" and not args.final:
-        refuse_review_without_new_commits(repo, args.task)
+    if args.role == "review":
+        refuse_useless_review(repo, args.task, args.final)
     estimate = estimate_minutes(project, args.tier, args.size)
     task_id = "%s-%s-%d" % (project, args.task, int(time.time()))
     values = {"task": args.task, "tier": args.tier, "project": project, "brief": read_text(args.brief)}
@@ -715,12 +717,16 @@ def is_ancestor(root: str, commit: str, descendant: str) -> bool:
     return code == 0
 
 
-def refuse_review_without_new_commits(repo: str, task: str) -> None:
+def refuse_useless_review(repo: str, task: str, final: bool) -> None:
     pr = task_pr(repo, task)
     if not pr:
         return
+    failed = failed_names(ci_checks(repo, pr))
+    if failed:
+        fail("no session started: CI failed on %s, the head commit of %s (%s), so its builder goes first: "
+             "`suede dispatch --fix-round`" % (pr.head[:8], pr.url, ", ".join(failed)))
     verdict = gate.latest_verdict(pr.comments)
-    if verdict and verdict[1] == pr.head:
+    if verdict and verdict[1] == pr.head and not final:
         result, reviewed = verdict
         fail("nothing was committed on worktree-%s since the %s verdict on %s; a review needs new commits"
              % (task, result, reviewed[:8]))
@@ -937,13 +943,51 @@ def late_goal_minutes(task: dict) -> Optional[float]:
     return minutes if minutes is not None and minutes >= GOAL_WARNING_MINUTES else None
 
 
+def ci_answer(task: dict) -> Optional[str]:
+    """How CI ended on the head of the pull request that the task opened, or None as long as it may still answer."""
+    repo, pushed = task["repo"], task.get("pr_head")
+    try:
+        pr = host.pull_request_from(repo, "worktree-" + task["task"])
+        if not pr:
+            return None
+        # A push can show there a little later, with the checks of the commit before it until then.
+        behind = pushed and pr.head != pushed \
+            and lib.git(["merge-base", "--is-ancestor", pr.head, pushed], repo)[0] == 0
+        checks_run = [] if behind else host.checks(repo, pr)
+    except host.Offline:
+        return None
+    except host.Failure as failure:
+        return "CI: cannot be read: %s" % failure
+    head = pushed if behind else pr.head
+    if not checks_run:
+        workflow = os.path.relpath(verify.ci_workflow(repo), repo)
+        if lib.git(["cat-file", "-e", "%s:%s" % (pushed or head, workflow)], repo)[0] != 0:
+            return "CI: none ran on %s, which has no suede-ci.yml" % head[:8]
+        if time.time() < task["pr_opened"] + CI_STARTS_MINUTES * 60:
+            return None
+        return "CI: none started on %s in %d minutes" % (head[:8], CI_STARTS_MINUTES)
+    how = ci_summary([check.bucket for check in checks_run])
+    if how == "pending":
+        return None
+    line = "CI: %s on %s" % (how, head[:8])
+    if how == "passing":
+        return line
+    return "%s: %s\nThe same dispatch with --fix-round sends the builder each failed check's log." % (
+        line, ", ".join(failed_names(checks_run)))
+
+
 def cmd_wait(args) -> None:
     deadline = time.time() + args.timeout * 60
+    awaits_ci = False
     while time.time() < deadline:
         task = load_tasks().get(args.task_id) or fail("unknown task %s" % args.task_id)
         shown = shown_status(task)
-        if shown != "running":
+        awaits_ci = shown == "pr_open"
+        answer = ci_answer(task) if awaits_ci else ""
+        if shown != "running" and answer is not None:
             print(("%s · %s is %s %s" % (task["project"], task["task"], shown, task.get("pr_url", ""))).rstrip())
+            if answer:
+                print(answer)
             if shown == "ended" or shown.startswith("idle"):
                 print(last_message(task))
             return
@@ -956,8 +1000,9 @@ def cmd_wait(args) -> None:
                      (time.time() - task["started"]) // 60, task["estimate_min"], args.task_id))
             lib.log_event("goal_warned", project=task["project"], task=task["task"])
             return
-        time.sleep(10)
-    fail("%s is still running after %d minutes" % (args.task_id, args.timeout))
+        time.sleep(CI_ASKED_SECONDS if awaits_ci else 10)
+    fail(("CI has not answered on the pull request of %s after %d minutes" if awaits_ci
+          else "%s is still running after %d minutes") % (args.task_id, args.timeout))
 
 
 def branch_line(root: str, pr: host.PullRequest) -> List[gate.Step]:
@@ -1248,8 +1293,8 @@ def cmd_pr(args) -> None:
         if without_flags:
             print("\u2713 %s the pull request" % ("Updated" if existing else "Opened"))
         host.mark_gate(root, head, False, GATE_WAITING)
-    update_task(task_id, status="pr_open", pr_url=pr.url, pr_opened=int(time.time()), tier=tier, draft=args.draft,
-                **ledger.reference(pr))
+    update_task(task_id, status="pr_open", pr_url=pr.url, pr_opened=int(time.time()), pr_head=head, tier=tier,
+                draft=args.draft, **ledger.reference(pr))
     lib.log_event("pr_opened", task_id=task_id, project=project, task=task, tier=tier, url=pr.url, draft=args.draft,
                   **ledger.reference(pr))
     print("%s%s\ntier: %s%s" % (pr.url, " (draft)" if args.draft else "", tier,
@@ -1410,6 +1455,10 @@ def failed_step_log(root: str, check: host.Check) -> str:
         return host.failed_log(root, check, LOG_TAIL_LINES)
     except host.Failure as failure:
         return "cannot read the log: %s" % failure
+
+
+def failed_names(checks_run: List[host.Check]) -> List[str]:
+    return [check.name for check in checks_run if failing(check.bucket)]
 
 
 def failed_logs(root: str, checks_run: List[host.Check]) -> List[str]:
@@ -2346,7 +2395,7 @@ def build_parser() -> argparse.ArgumentParser:
     estimate.add_argument("--tier", required=True, type=tier_argument, choices=gate.TIERS)
     estimate.add_argument("--size", required=True, choices=["S", "M", "L"])
 
-    wait = add("wait", cmd_wait, "block until a worker opens its PR or ends")
+    wait = add("wait", cmd_wait, "block until CI has answered on the PR a worker opened, or the worker ends")
     wait.add_argument("task_id")
     wait.add_argument("--timeout", type=int, default=120, help="minutes")
 

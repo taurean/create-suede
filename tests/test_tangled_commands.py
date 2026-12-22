@@ -270,8 +270,8 @@ class AuditTest(CommandTest):
 
 
 class DispatchTest(CommandTest):
-    def dispatch(self, *flags):
-        return ["dispatch", "--repo", self.repo, "--task", "sort", "--tier", "R1", "--size", "S", "--brief",
+    def dispatch(self, *flags, task="sort"):
+        return ["dispatch", "--repo", self.repo, "--task", task, "--tier", "R1", "--size", "S", "--brief",
                 self.written("brief.md", "# Sort"), *flags]
 
     def setUp(self):
@@ -301,6 +301,20 @@ class DispatchTest(CommandTest):
         self.assertIn("This task is Tangled issue #1", command[-1])
         record = [task for task in lib.read_state("tasks").values() if task["task"] == "sort"][0]
         self.assertEqual(record["issue"], "at://did:plc:ada-pantry/org.tangled.track.ticket/1")
+
+    def test_red_ci_ends_the_wait_keeps_a_reviewer_away_and_goes_back_to_the_builder(self):
+        head = git(self.worktree, "rev-parse", "HEAD")
+        self.change(commits={head: "failed"})
+        os.chdir(self.worktree)
+        self.pr()
+        os.chdir(self.repo)
+        self.assertIn("CI: failing on %s: suede-ci.yml" % head[:8], self.suede("wait", "pantry-list-1"))
+        self.assertIn("CI failed on %s" % head[:8], self.refused(*self.dispatch("--role", "review", task="list")))
+        self.assertEqual(self.started, [])
+        self.suede(*self.dispatch("--fix-round", task="list"))
+        (command,) = self.started
+        self.assertTrue(command[-1].endswith("Log: suede-ci.yml\n\u25b8 Suede checks\ntest_the_list_is_empty\n"
+                                             "FAIL: 1 test failed\n\u2717 Suede checks failed"), command[-1])
 
     def test_the_night_builds_the_owners_issue_until_a_stranger_wrote_on_it(self):
         self.change(keys="records")
