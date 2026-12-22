@@ -8,17 +8,21 @@ import sys
 import time
 from typing import List, NamedTuple, Optional, Tuple
 
-from . import checks, lib, turn
+from . import checks, host_choice, lib, turn
 
 BASELINES_KEPT = 20
 HOOK_TEST_SECONDS = 900
 CALL_TEST_SECONDS = 570  # `suede check` and `suede pr` run in a Bash call, which ends at 600 s at the latest
 TICK_SECONDS = 20
-CI_WORKFLOW = os.path.join(".github", "workflows", "suede-ci.yml")
 
 
 def command(contract: dict, name: str):
     return (contract.get("commands") or {}).get(name)
+
+
+def ci_workflow(root: str) -> str:
+    folder = ".tangled" if host_choice.is_tangled(root) else ".github"
+    return os.path.join(root, folder, "workflows", "suede-ci.yml")
 
 
 def lint_edit(event: dict) -> None:
@@ -241,7 +245,7 @@ def stop(event: dict) -> None:
     current = lib.fingerprint(root)
     if current in (state.get("green"), (state.get("baselines") or {}).get(event.get("session_id", ""))):
         return
-    ci_runs_it = current == state.get("pushed") and os.path.isfile(os.path.join(root, CI_WORKFLOW))
+    ci_runs_it = current == state.get("pushed") and os.path.isfile(ci_workflow(root))
     failures = failures_on_stop(root, contract, ci_runs_it)
     if failures:
         lib.block("Not done yet. Fix this, then finish:\n\n" + "\n\n".join(failures))

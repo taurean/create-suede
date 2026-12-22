@@ -43,7 +43,7 @@ const CAUSES: [string, RegExp][] = [
 	[NO_ANSWER, /timed out during banner exchange|operation too slow|operation timed out after/i],
 	[
 		'login refused',
-		/permission denied \(|permission to \S+ denied|authentication failed|terminal prompts disabled|could not read (username|password)|access denied|returned error: 40[13]|too many authentication failures/i
+		/permission denied \(|permission to \S+ denied|authentication failed|terminal prompts disabled|could not read (username|password)|access denied|returned error: 40[13]|too many authentication failures|aren't authorized to push/i
 	],
 	[
 		'no such repository',

@@ -134,6 +134,7 @@ class CauseTest(unittest.TestCase):
                 ("ssh: connect to host example.com port 22: Connection refused", "cannot connect"),
                 ("Connection timed out during banner exchange", "no answer"),
                 ("remote: Permission to o/demo.git denied to someone.", "login refused"),
+                ("knot: you aren't authorized to push to this repository.", "login refused"),
                 ("fatal: unable to access 'https://x/': The requested URL returned error: 403", "login refused"),
                 ("ERROR: Repository not found.\nfatal: Could not read from remote repository.", "no such repository"),
                 ("fatal: repository 'https://github.com/o/nope.git/' not found", "no such repository")):

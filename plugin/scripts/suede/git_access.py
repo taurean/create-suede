@@ -38,7 +38,7 @@ CAUSES = tuple((cause, re.compile(pattern, re.IGNORECASE)) for cause, pattern in
     (NO_ANSWER, r"timed out during banner exchange|operation too slow|operation timed out after"),
     ("login refused", r"permission denied \(|permission to \S+ denied|authentication failed|terminal prompts disabled|"
                       r"could not read (username|password)|access denied|returned error: 40[13]|"
-                      r"too many authentication failures"),
+                      r"too many authentication failures|aren't authorized to push"),
     ("no such repository", r"repository\b.*\bnot found|does not appear to be a git repository|returned error: 404"),
     ("cannot connect, because the key of this host is not known here or has changed; connect to it once with `ssh`",
      r"host key verification failed"),

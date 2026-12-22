@@ -9,15 +9,18 @@ const OTHER_HOMES = [
 	'XDG_STATE_HOME',
 	'ZDOTDIR'
 ];
-const GITHUB_TOKENS = [
+const SIGN_INS = [
 	'GH_TOKEN',
 	'GITHUB_TOKEN',
 	'GH_ENTERPRISE_TOKEN',
-	'GITHUB_ENTERPRISE_TOKEN'
+	'GITHUB_ENTERPRISE_TOKEN',
+	'TANGLED_STATE_DIR',
+	'TANGLED_USER',
+	'TANGLED_PASSWORD'
 ];
 
 /** Makes every program started from here act on the scratch disk: its home folder, and nobody's sign-in. */
 export function enterRoot(root: string, env: NodeJS.ProcessEnv): void {
 	env.HOME = join(root, 'home');
-	for (const name of [...OTHER_HOMES, ...GITHUB_TOKENS]) delete env[name];
+	for (const name of [...OTHER_HOMES, ...SIGN_INS]) delete env[name];
 }

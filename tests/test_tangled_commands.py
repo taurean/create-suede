@@ -5,7 +5,7 @@ import os
 import unittest
 from unittest import mock
 
-from suede import audit, cli, gate, ledger, lib, tangled
+from suede import audit, cli, gate, ledger, lib, tangled, verify
 from tests.tangled import ADA, BOB, SUEDE, WithTangled, commit, git, layout_with_a_pull_request
 from tests.test_checks_and_gate import GOOD_BODY
 
@@ -113,6 +113,17 @@ class PrTest(CommandTest):
                 self.assertNotRegex(said, r"(?i)no pr\b|no open issues")
             with open(path, "w") as handle:
                 handle.write(kept)
+
+    def test_after_a_push_the_stop_leaves_the_full_tests_to_ci_on_tangled(self):
+        contract = {"project": "pantry", "commands": {"test_all": "echo ran >> %s/ran" % self.base}}
+        commit(self.worktree, "suede.json", json.dumps(contract))
+        with mock.patch.dict(os.environ, SUEDE_WORKER="1"):
+            self.pr()
+            verify.stop({"cwd": self.worktree, "session_id": "a-session"})
+            self.assertIsNone(lib.read_if_there(os.path.join(self.base, "ran")))
+            commit(self.worktree, "more.txt")
+            verify.stop({"cwd": self.worktree, "session_id": "a-session"})
+            self.assertEqual(lib.read_if_there(os.path.join(self.base, "ran")), "ran\n")
 
     def test_status_learns_of_a_merge_on_the_web(self):
         self.pr()

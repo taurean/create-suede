@@ -26,7 +26,8 @@ TIMED_OUT = 124
 ROOT_MARKER = ".suede-root"
 # `src/scratch-root.ts` takes the same names out of the npm package's own environment.
 OTHER_HOMES = ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "ZDOTDIR")
-GITHUB_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+SIGN_INS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+            "TANGLED_STATE_DIR", "TANGLED_USER", "TANGLED_PASSWORD")
 REMOTE_REPOSITORY = re.compile(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).*?([^/:]+?)(?:\.git)?/?")
 
 
@@ -70,7 +71,7 @@ def enter_root(args: List[str]) -> List[str]:
         args = args[2:]
     if ROOT:
         os.environ["HOME"] = HOME
-        for name in OTHER_HOMES + GITHUB_TOKENS:
+        for name in OTHER_HOMES + SIGN_INS:
             os.environ.pop(name, None)
     return args
 
