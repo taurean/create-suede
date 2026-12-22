@@ -911,6 +911,11 @@ def cmd_doctor(args) -> None:
     installation.cmd_doctor(args)
 
 
+def cmd_login(args) -> None:
+    person_only("login")
+    tangled_login.log_in_person(args.handle)
+
+
 def cmd_status(_args) -> None:
     for line in rogue.lines():
         print("note: " + line)
@@ -2496,8 +2501,10 @@ def build_parser() -> argparse.ArgumentParser:
                          help="do not back it up, or stop doing so; nothing on GitHub is deleted")
     setup.add_argument("--sign-commits", action="store_true", help="have Claude's commits signed, as your git signs yours")
     setup.add_argument("--tangled", metavar="HANDLE",
-                       help="sign Suede in to Tangled with an account of its own; asks for its app password")
+                       help="sign Suede in to Tangled with an account of its own, in your browser")
     setup.add_argument("--key", metavar="PATH", help="the ssh key of that account; needed the first time")
+    login = add("login", cmd_login, "sign you in to Tangled in your browser; once for each account you have there")
+    login.add_argument("handle", help="the account's name on Tangled, such as ada.example")
     update = add("update", installation.cmd_update, "bring this machine to the npm package's version of Suede")
     update.add_argument("--allow-older", action="store_true", help="also when that version is older")
     add("doctor", cmd_doctor, "check the installation")

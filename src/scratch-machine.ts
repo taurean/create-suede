@@ -90,6 +90,7 @@ export class ScratchMachine {
 			SHELL: '/bin/zsh',
 			STAND_IN_GH: this.github,
 			STAND_IN_TANGLED: this.tangled,
+			SUEDE_STAND_IN_FOR_TANGLED: join(STAND_INS, 'tangled-services'),
 			GIT_CONFIG_COUNT: '1',
 			GIT_CONFIG_KEY_0: `url.${this.tangled}/knot/.insteadOf`,
 			GIT_CONFIG_VALUE_0: 'git@tangled.org:',

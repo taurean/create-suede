@@ -1,29 +1,21 @@
-"""Suede's own login on Tangled, as `suede setup --tangled` makes it and `suede doctor` checks it.
-
-The person's login, git settings and keys have no part in it. The password goes from the prompt to `tangled` in the
-environment of that one process.
+"""The logins on Tangled: Suede's own, as `suede setup --tangled` makes it and `suede doctor` checks it, and the person's,
+as `suede login` makes it. Neither command has a part in the other's login, git settings or keys.
 """
-import ctypes
-import getpass
-import json
 import os
 import re
 import shlex
-import shutil
 import subprocess
 import sys
 import tempfile
-from typing import List, NamedTuple, NoReturn, Optional, Tuple
+from typing import Callable, List, NamedTuple, NoReturn, Optional, Tuple
 
-from . import git_access, host_choice, identity, lib, tangled
+from . import git_access, host_choice, identity, lib, tangled, tangled_session
 from .host_types import Failure, NotInstalled, Offline, SignedOut
 
 HOST = "tangled.org"
 KEYS_PAGE = "https://tangled.org/settings/keys/new"
-AS_BEFORE = "Suede's login on Tangled is as it was."
 HANDLE = re.compile(r"[a-z0-9-]+(\.[a-z0-9-]+)+", re.IGNORECASE)
 KEY_SECONDS = 20
-LOGIN_SECONDS = 60
 
 
 class Asked(NamedTuple):
@@ -36,9 +28,11 @@ def stop(why: str) -> NoReturn:
     sys.exit("suede: " + why)
 
 
-def staging_folder() -> str:
-    """Where a new login is made, beside the one that Suede has until then."""
-    return identity.login_folder() + ".new"
+def checked_handle(name: str) -> str:
+    handle = name.lstrip("@")
+    if not HANDLE.fullmatch(handle):
+        stop("%s is not a handle on Tangled, such as ada.example. Nothing was changed." % name)
+    return handle
 
 
 # `suede setup`
@@ -53,16 +47,10 @@ def asked_for(args) -> Optional[Asked]:
     if identity.is_suede():
         stop("Suede's login on Tangled is the person's to make. Nothing was changed. Ask them to run `%s` in their own "
              "terminal." % identity.SETUP)
-    handle, recorded = args.tangled.lstrip("@"), identity.recorded()
-    if not HANDLE.fullmatch(handle):
-        stop("%s is not a handle on Tangled, such as suede.example. Nothing was changed." % args.tangled)
+    handle, recorded = checked_handle(args.tangled), identity.recorded()
     if not args.key and not recorded:
         stop("setup needs the key with which Suede pushes: `suede setup --tangled %s --key <path>`. `ssh-keygen -t "
              "ed25519 -N '' -f <path>` makes one. Nothing was changed." % handle)
-    if not sys.stdin.isatty():
-        stop("setup asks for the app password of @%s, and there is no terminal to ask in. Nothing was changed." % handle)
-    if not shutil.which("tangled"):
-        stop("`tangled` is not installed. Nothing was changed. Run %s, then this again." % tangled.INSTALL)
     key = os.path.abspath(os.path.expanduser(args.key)) if args.key else recorded.key
     check_key(handle, key)
     return Asked(handle, key)
@@ -103,58 +91,59 @@ def check_key(handle: str, key: str) -> None:
 
 
 def log_in(asked: Asked) -> None:
-    """Asks for the app password, and puts the new login and its record in place once the login is complete."""
-    folder, staging = identity.login_folder(), staging_folder()
-    shutil.rmtree(staging, ignore_errors=True)
-    os.makedirs(staging, 0o700)
-    try:
-        did = new_login(asked.handle, staging)
-        os.makedirs(folder, 0o700, exist_ok=True)
-        exchange(staging, folder)
+    """Has the person approve in the browser, and puts the new login and its record in place once it is whole."""
+    before = identity.recorded()
+
+    def keep(held: dict) -> None:
+        tangled_session.store(held)
         try:
             lib.replace_file(os.path.join(lib.STATE_DIR, identity.RECORD),
-                             lib.json_text({"handle": asked.handle, "did": did, "key": asked.key}))
+                             lib.json_text({"handle": asked.handle, "did": held["did"], "key": asked.key}))
         except BaseException:
-            exchange(staging, folder)
+            if not before or before.did != held["did"]:
+                tangled_session.forget(held["did"])
             raise
-    except (KeyboardInterrupt, EOFError):
-        print()
-        stop("cancelled. " + AS_BEFORE)
-    finally:
-        shutil.rmtree(staging)
+
+    with identity.acting_as_suede():
+        in_browser(asked.handle, keep, "Suede's login on Tangled is as it was." if before else "Nothing was stored.")
+        for login in tangled_session.logins():
+            if login.did != identity.account().did:
+                tangled_session.forget(login.did)
     print("\u2713 Suede is signed in to Tangled as @%s" % asked.handle)
 
 
-def new_login(handle: str, folder: str) -> str:
-    """Signs in to `folder`, and returns the DID of the account."""
-    password = getpass.getpass("App password of @%s on Tangled (it stays hidden): " % handle)
-    if not password:
-        stop("no password was typed. " + AS_BEFORE)
-    env = dict(identity.tangled_environment(), TANGLED_STATE_DIR=folder)
-    env.pop("TANGLED_USER", None)
-    ask_tangled(["auth", "login", handle], dict(env, TANGLED_PASSWORD=password), handle)
-    env.pop("TANGLED_PASSWORD", None)
-    return json.loads(ask_tangled(["auth", "status", "--template", "json"], env, handle))[0]["did"]
+# `suede login`
 
 
-def ask_tangled(args: List[str], env: dict, handle: str) -> str:
+def log_in_person(name: str) -> None:
+    if identity.is_suede():
+        stop("`suede login` signs in the person, and Suede acts here. Nothing was changed. Ask them to run `suede login "
+             "%s` in their own terminal." % name)
+    handle, others = checked_handle(name), tangled_session.logins()
+    did = in_browser(handle, tangled_session.store, "Nothing was stored." if not others else
+                     "You are still signed in as before.")
+    print("\u2713 You are signed in to Tangled as @%s" % handle)
+    others = [login for login in others if login.did != did and not login.has_ended]
+    if others:
+        print("You act as @%s from now on. %s signed in too." % (handle, " and ".join(
+            "@" + login.handle for login in others) + (" stays" if len(others) == 1 else " stay")))
+
+
+def in_browser(handle: str, keep: Callable[[dict], None], otherwise: str) -> str:
+    """Signs in to an account and returns its DID. `otherwise` is what holds when that does not come about."""
+
+    def show(link: str) -> None:
+        print("Approve the sign-in as @%s in your browser, where Suede is called Tangled CLI. If no page opened, go to:"
+              "\n\n  %s\n\nWaiting for up to %d minutes. Ctrl-C cancels." % (handle, link, tangled_session.APPROVAL_SECONDS // 60), flush=True)
+        lib.run(["open", link])
+
     try:
-        proc = tangled.start(args, env, LOGIN_SECONDS, "")
-    except subprocess.TimeoutExpired:
-        stop("Tangled could not be reached. " + AS_BEFORE)
-    if proc.returncode != 0:
-        stop("@%s was not signed in to Tangled. %s `tangled` said:\n%s" % (handle, AS_BEFORE, lib.tail(proc.stderr)))
-    return proc.stdout
-
-
-def exchange(one: str, other: str) -> None:
-    """Swaps two folders in one step, so that a run stopped at any moment leaves a whole login in place."""
-    system = ctypes.CDLL(None, use_errno=True)
-    names, here, swap = (os.fsencode(one), os.fsencode(other)), -100, 2
-    code = system.renamex_np(*names, swap) if sys.platform == "darwin" \
-        else system.renameat2(here, names[0], here, names[1], swap)
-    if code != 0:
-        raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()), one)
+        return tangled_session.sign_in(handle, show, keep).did
+    except KeyboardInterrupt:
+        print()
+        stop("cancelled. " + otherwise)
+    except (tangled_session.NotSignedIn, Failure) as failure:
+        stop("@%s was not signed in to Tangled: %s. %s" % (handle, failure, otherwise))
 
 
 # `suede doctor`

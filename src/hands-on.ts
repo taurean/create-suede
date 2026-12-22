@@ -122,12 +122,18 @@ console.log(`Everything is in ${mac.root}
   ./drop-network                    Tangled goes away after the next push has landed; ./restore-network brings it back
   ./ci-says <owner>/<name> failed <commit>    what CI says of a commit from now on
 
+Signing in to Tangled opens no browser here. ./suede login <handle> and ./suede setup --tangled <handle> write the
+sign-in page to ${join(mac.tangled, 'sign-in.html')}: open it in a browser of your own and
+approve or deny there. Suede's key is ${join(mac.root, 'suede-key')}. Then:
+  ./run tangled-services expire <handle>      its access token ends, as it does after some minutes
+  ./run tangled-services end <handle>         its login ends, as it does after some days
+
 Projects, all on GitHub, in ${join(mac.home, 'Developer')}:
   pantry    public, 2 pull requests, 19 issues, a tag, an edited README.md and an untracked .DS_Store
   shed      public, a tag, nothing open
   cellar    private
 
-You are signed in to Tangled as ada.example. Repositories of the organisation studio.example, in which you may push:
+The \`tangled\` program is signed in as ada.example, and as suede.example for Suede. Repositories of the organisation studio.example, in which you may push:
   larder    empty, and Suede may push
   attic     empty, and Suede may not push until you ./let-suede-in attic
   vault     private
@@ -135,4 +141,5 @@ You are signed in to Tangled as ada.example. Repositories of the organisation st
   loft      empty, and hashes with sha256
 
 Run from a Claude session, a message about Suede's access names both ways to let it in, because
-Suede acts there and may not look at your logins. A person's terminal names the one that applies.`);
+Suede acts there and may not look at your logins. A person's terminal names the one that applies.
+\`suede login\` and \`suede setup --tangled\` are refused there, and need a person's terminal.`);

@@ -1,18 +1,21 @@
-"""`suede setup --tangled`, and what `suede doctor` says of Tangled, on a scratch disk with the stand-ins for Tangled."""
+"""`suede login`, `suede setup --tangled`, and what `suede doctor` says of Tangled, on a scratch disk with the stand-ins for
+Tangled."""
 import importlib.machinery
 import importlib.util
 import os
 import subprocess
 import tempfile
 import unittest
+import urllib.error
+import urllib.request
 from unittest import mock
 
-from suede import installation, lib, tangled, tangled_login
+from suede import installation, lib, tangled, tangled_client, tangled_login, tangled_session
+from tests import services
 from tests.machine import ScratchMachine, read, write
 from tests.tangled import ADA, AS_SUEDE, PASSWORD, STAND_IN, SUEDE, environment, git, stand_in, start
 
 BREW = "`brew tap tangled/tap https://tangled.org/tangled.org/homebrew-tap && brew install tangled/tap/tangled`"
-ANOTHER = "another-sesame"
 REAL_RUN = tangled_login.run_program
 
 
@@ -60,17 +63,22 @@ class OnTangled(ScratchMachine):
         self.tangled = env["STAND_IN_TANGLED"]
         self.projects = os.path.join(self.tmp, "projects.json")
         self.login = os.path.join(lib.STATE_DIR, "tangled")
-        self.prompt = mock.Mock(return_value=PASSWORD)
+        self.browser = services.Browser(self.tangled)
         for patcher in (mock.patch.dict(os.environ, dict(env, SUEDE_PROJECTS=self.projects)),
                         mock.patch.object(tangled, "start", start),
                         mock.patch.object(tangled_login, "run_program", run_program),
-                        mock.patch("getpass.getpass", self.prompt),
-                        mock.patch("sys.stdin", mock.Mock(isatty=lambda: True))):
+                        mock.patch.object(tangled_client, "send", services.send)):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addCleanup(tangled.forget)
         stand_in.answer(["auth", "login", "ada.example", "--password", PASSWORD], env)
         self.change_account(keys=[read(self.key() + ".pub")])
+
+    def run_program(self, command, **options):
+        if command[0] == "open":
+            self.browser.open(command[1])
+            return 0, ""
+        return super().run_program(command, **options)
 
     def change_account(self, did=SUEDE, **facts):
         path = os.path.join(self.tangled, "accounts.json")
@@ -81,33 +89,73 @@ class OnTangled(ScratchMachine):
     def sign_in(self, *more, handle="suede.example"):
         return self.suede("setup", "--no-backup", "--tangled", handle, *more)
 
-    def logins(self):
-        return [(login["did"], login["status"]) for login in stand_in.load(os.path.join(self.login, "accounts.json"))]
+    def log_in(self, handle="ada.example"):
+        return self.suede("login", handle)
+
+    def logins(self, who=None):
+        """The handles that the person is signed in as, or with AS_SUEDE those of Suede."""
+        with mock.patch.dict(os.environ, who or {}):
+            return [login.handle for login in tangled_session.logins()]
 
     def record(self):
         return lib.read_json(os.path.join(lib.STATE_DIR, "tangled.json"))
 
 
 class SignInTest(OnTangled):
-    def test_the_first_setup_ends_signed_in_and_the_next_takes_another_password_alone(self):
+    def test_the_first_setup_ends_signed_in_and_the_next_asks_for_the_browser_alone(self):
         said = self.sign_in("--key", self.key())
         self.assertEqual((self.code, self.steps), (0, ["lock", "install"]), said)
         self.assertIn("\u2713 Suede is signed in to Tangled as @suede.example\nNext: cd ", said)
         account = {"handle": "suede.example", "did": SUEDE, "key": self.key()}
-        self.assertEqual((self.record(), self.logins(), self.doctor()), (account, [(SUEDE, "valid")], []))
+        self.assertEqual((self.record(), self.logins(AS_SUEDE), self.doctor()), (account, ["suede.example"], []))
 
-        self.change_account(password=ANOTHER)
-        self.prompt.return_value = ANOTHER
-        said += self.sign_in()
+        said = self.sign_in()
         self.assertEqual((self.code, self.steps, self.record()), (0, [], account), said)
-        self.assertEqual((self.logins(), self.prompt.call_count), ([(SUEDE, "valid")], 2))
-        self.assertEqual(sorted(name for name in os.listdir(lib.STATE_DIR) if name.startswith("tangled")),
-                         ["tangled", "tangled.json"])
-        written = said + read(self.tangled, "calls").split("\n", 1)[1] + "".join(contents(self.disk).values())
-        for password in (PASSWORD, ANOTHER):
-            self.assertNotIn(password, written)
+        self.assertEqual((self.logins(AS_SUEDE), len(self.browser.opened)), (["suede.example"], 2))
+
+    def test_a_person_approves_in_the_browser_and_is_told_so_there_and_in_the_terminal(self):
+        said = self.log_in("@ada.example")
+        self.assertEqual((self.code, self.logins()), (0, ["ada.example"]), said)
+        self.assertIn(self.browser.opened[0], said)
+        self.assertIn("\u2713 You are signed in to Tangled as @ada.example\n", said)
+        self.assertIn("Signed in to Tangled", self.browser.page())
+        self.assertIn("go back to your terminal", self.browser.page())
+
+    def test_neither_sign_in_makes_a_login_for_the_other(self):
+        self.log_in()
+        self.assertEqual((self.logins(), self.logins(AS_SUEDE)), (["ada.example"], []))
+        self.sign_in("--key", self.key())
+        self.assertEqual((self.logins(), self.logins(AS_SUEDE)), (["ada.example"], ["suede.example"]))
+
+    def test_it_asks_for_no_say_over_the_account_itself(self):
+        self.log_in()
+        session, = services.oauth(self.tangled)["sessions"]
+        self.assertNotIn("account:*?action=manage", session["scope"].split())
+        self.assertIn("rpc:com.atproto.repo.createRecord?aud=*", session["scope"].split())
+
+    def test_a_person_may_have_several_accounts_and_acts_as_the_newest(self):
+        self.log_in()
+        said = self.log_in("studio.example")
+        self.assertEqual(self.logins(), ["studio.example", "ada.example"])
+        self.assertIn("You act as @studio.example from now on. @ada.example stays signed in too.", said)
+        self.log_in()
+        self.assertEqual(self.logins(), ["ada.example", "studio.example"])
+
+    def test_no_token_or_key_is_printed_or_left_where_another_user_of_the_mac_can_read_it(self):
+        said = self.sign_in("--key", self.key()) + self.log_in() + self.browser.page()
+        folder = os.path.join(lib.STATE_DIR, "tangled-logins")
+        for where, _, names in os.walk(folder):
+            for path in [where] + [os.path.join(where, name) for name in names]:
+                self.assertEqual(os.stat(path).st_mode & 0o77, 0, path)
+        secrets = [held[name] for held in services.oauth(self.tangled)["sessions"] for name in ("access", "refresh")]
+        kept = "".join(contents(folder).values())
+        elsewhere = said + "".join(text for path, text in contents(self.disk).items() if not path.startswith(folder))
+        for secret in secrets + ["PRIVATE KEY"]:
+            self.assertIn(secret, kept)
+            self.assertNotIn(secret, elsewhere)
 
     def test_nothing_of_the_persons_changes(self):
+        self.log_in()
         home = os.path.join(self.disk, "home")
         write(home, ".gitconfig", "[user]\n\tname = Ada\n")
         write(home, ".ssh/config", "Host tangled.org\n")
@@ -116,7 +164,7 @@ class SignInTest(OnTangled):
         git(home, "init", "-q", "pantry")
         git(os.path.join(home, "pantry"), "remote", "add", "origin", "git@tangled.org:ada.example/pantry")
         stand_in.save(self.projects, {"pantry": os.path.join(home, "pantry")})
-        places = [os.path.join(home, name) for name in (".ssh", ".local", "pantry")] + [
+        places = [os.path.join(home, name) for name in (".ssh", ".local", "pantry", ".suede/tangled-logins/person")] + [
             os.path.join(self.tangled, "login")]
 
         def theirs():
@@ -128,35 +176,58 @@ class SignInTest(OnTangled):
 
 
 class LoginThatStaysTest(OnTangled):
-    """Suede is signed in already, and the person makes a new login that does not come about."""
+    """Suede and the person are signed in already, and a new sign-in does not come about."""
 
     def setUp(self):
         super().setUp()
+        for patcher in services.without_signatures():
+            patcher.start()
+            self.addCleanup(patcher.stop)
         self.sign_in("--key", self.key())
+        self.log_in()
         self.before = contents(lib.STATE_DIR)
 
-    def assert_as_before(self, *said):
-        shown = self.sign_in()
-        for part in said:
-            self.assertIn(part, shown)
+    def assert_as_before(self, does, said, on_the_page=None):
+        self.browser.does = does
+        for run, kept in ((self.log_in, "You are still signed in as before."),
+                          (self.sign_in, "Suede's login on Tangled is as it was.")):
+            shown = run()
+            self.assertEqual((self.code, contents(lib.STATE_DIR)), (1, self.before), shown)
+            self.assertIn(said, shown)
+            self.assertTrue(shown.endswith(kept + "\n"), shown)
+            if on_the_page:
+                self.assertIn("Not signed in to Tangled", self.browser.page())
+                self.assertIn(on_the_page, self.browser.page())
+
+    def test_after_deny(self):
+        self.assert_as_before("deny", "it was denied in the browser", "It was denied in the browser.")
+
+    def test_after_a_closed_tab(self):
+        with mock.patch.object(tangled_session, "APPROVAL_SECONDS", 0.01):
+            self.assert_as_before("close", "nobody approved it in the browser")
+
+    def test_after_ctrl_c(self):
+        self.assert_as_before("cancel", "suede: cancelled. ")
+
+    def test_after_approving_as_another_account(self):
+        self.browser.does = "studio.example"
+        for run, wanted in ((self.log_in, "ada"), (self.sign_in, "suede")):
+            shown, why = run(), "t was approved as @studio.example, and not as @%s.example" % wanted
+            self.assertEqual((self.code, contents(lib.STATE_DIR)), (1, self.before), shown)
+            self.assertIn(why, shown)
+            self.assertIn(why, self.browser.page())
+            self.assertTrue(services.oauth(self.tangled)["sessions"][-1]["ended"], "the server still has that login")
+
+    def test_when_the_network_goes_while_the_page_is_open(self):
+        visits = self.browser.visit
+
+        def unplug_and_visit(address):
+            write(self.tangled, "offline", "")
+            visits(address)
+
+        with mock.patch.object(self.browser, "visit", unplug_and_visit):
+            self.assertIn("Tangled could not be reached", self.log_in())
         self.assertEqual((self.code, contents(lib.STATE_DIR)), (1, self.before))
-
-    def test_after_a_wrong_password_an_empty_one_and_ctrl_c_at_the_prompt(self):
-        for typed, said in (("wrong", "the login refused a password session"), ("", "no password was typed"),
-                            (KeyboardInterrupt(), "cancelled"), (EOFError(), "cancelled")):
-            self.prompt.side_effect = [typed]
-            self.assert_as_before(said, "Suede's login on Tangled is as it was.")
-
-    def test_after_ctrl_c_while_tangled_is_asked_and_when_it_does_not_answer(self):
-        for happens, said in ((KeyboardInterrupt(), "cancelled"),
-                              (subprocess.TimeoutExpired("tangled", 60), "Tangled could not be reached")):
-            with mock.patch.object(tangled, "start", side_effect=happens):
-                self.assert_as_before(said)
-
-    def test_when_the_account_wants_a_second_factor_it_shows_what_tangled_says(self):
-        asked = "Error: a sign in code is needed\nHint: pass the code with --auth-factor\n"
-        with mock.patch.object(tangled, "start", return_value=subprocess.CompletedProcess([], 1, "", asked)):
-            self.assert_as_before(asked.strip())
 
     def test_when_the_disk_is_full_before_another_account_is_noted(self):
         self.change_account(ADA, keys=[read(self.key() + ".pub")])
@@ -165,11 +236,24 @@ class LoginThatStaysTest(OnTangled):
             self.sign_in(handle="ada.example")
         self.assertEqual(contents(lib.STATE_DIR), self.before)
 
-    def test_what_a_killed_run_left_is_gone_after_the_next(self):
-        write(self.login + ".new", "accounts.json", "[{")
-        self.sign_in()
-        self.assertEqual((self.code, self.logins(), os.path.exists(self.login + ".new")),
-                         (0, [(SUEDE, "valid")], False))
+    def test_a_sign_in_that_only_another_page_calls_back_goes_on_waiting(self):
+        """What calls lacks the word that only the sign-in page was given."""
+        opens = self.browser.open
+
+        def open_after_a_stranger(address):
+            waiting = services.oauth(self.tangled)["waiting"]
+            with self.assertRaises(urllib.error.HTTPError) as refused:
+                urllib.request.urlopen(list(waiting.values())[-1]["redirect_uri"] + "?code=x&state=guess", timeout=5)
+            refused.exception.close()
+            opens(address)
+
+        with mock.patch.object(self.browser, "open", open_after_a_stranger):
+            self.assertIn("\u2713 You are signed in", self.log_in())
+
+    def test_suede_keeps_no_login_of_the_account_it_had_before(self):
+        self.change_account(ADA, keys=[read(self.key() + ".pub")])
+        self.sign_in(handle="ada.example")
+        self.assertEqual((self.record()["did"], self.logins(AS_SUEDE)), (ADA, ["ada.example"]))
 
 
 class RefusedTest(OnTangled):
@@ -179,7 +263,7 @@ class RefusedTest(OnTangled):
         for part in said + ("Nothing was changed",):
             self.assertIn(part, shown)
         self.assertEqual((self.code, self.steps, self.files_on_disk()), (1, [], before))
-        self.prompt.assert_not_called()
+        self.assertEqual(self.browser.opened, [])
 
     def test_a_key_that_the_host_does_not_know_as_the_accounts(self):
         other = self.key("other-key")
@@ -205,14 +289,18 @@ class RefusedTest(OnTangled):
         self.assertIn("`--tangled <handle>` names", self.set_up("--no-backup", "--key", self.key()))
         self.assertEqual((self.code, self.files_on_disk()), (1, before))
 
-    def test_without_a_terminal_without_tangled_and_from_claude(self):
-        with mock.patch("sys.stdin", mock.Mock(isatty=lambda: False)):
-            self.assert_refused("there is no terminal to ask in")
-        self.missing = {"tangled"}
-        self.assert_refused("`tangled` is not installed", BREW)
-        self.missing = set()
+    def test_a_person_who_names_no_account_that_there_is(self):
+        before = self.files_on_disk()
+        for handle, said in (("ada", "is not a handle on Tangled"),
+                             ("nobody.example", "there is no account @nobody.example. Nothing was stored.")):
+            self.assertIn(said, self.log_in(handle))
+            self.assertEqual((self.code, self.browser.opened, self.files_on_disk()), (1, [], before))
+
+    def test_from_claude(self):
         with mock.patch.dict(os.environ, AS_SUEDE):
             self.assert_refused("in their own terminal")
+            self.assertIn("`suede login ada.example` in their own terminal", self.log_in())
+        self.assertEqual((self.code, self.browser.opened), (1, []))
 
 
 class DoctorTest(OnTangled):
@@ -234,6 +322,8 @@ class DoctorTest(OnTangled):
         self.missing = set()
         self.assert_says(installed, (state, "run `suede setup --tangled <handle> --key <path>`"))
         self.sign_in("--key", self.key())
+        stand_in.answer(["auth", "login", "suede.example", "--password", PASSWORD],
+                        dict(os.environ, TANGLED_STATE_DIR=self.login))
         self.assert_says(installed, ("ok", ""))
         logins = os.path.join(self.login, "accounts.json")
         stand_in.save(logins, [dict(login, status="expired") for login in stand_in.load(logins)])

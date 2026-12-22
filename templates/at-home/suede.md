@@ -55,7 +55,7 @@ A project is on Tangled when its `suede.json` says `"host": "tangled"`, or its `
 - **CI reads no description there.** `suede merge` and `suede automerge` do, and refuse a bad one. Send the PR back to the builder with the line that the refusal names.
 - **Private repositories do not work there yet.** A private project stays on GitHub.
 - **After a move, open PRs and issues are still on GitHub.** Finish or close them before `suede move`, or tell the user which stay behind.
-- **`Suede is not signed in to Tangled` or `Suede's login has ended`**: ask the user to run the `suede setup --tangled` command that the message names, in their own terminal. It asks for an app password, which you never ask for or take.
+- **`Suede is not signed in to Tangled` or `Suede's login has ended`**: ask the user to run the `suede setup --tangled` command that the message names, in their own terminal. It opens their browser. Never sign in for them, and never ask for a password.
 - **CI has 5 minutes** for the whole run, waiting for a machine included, where GitHub's has 15. The merge needs a green pull request pipeline with `suede-ci` on the exact commit; a push pipeline does not count. A project whose tests need longer cannot merge there: tell the user.
 - **A merge is a merge commit** of the reviewed commit, and `suede automerge` prints a `git revert -m 1` for it.
 - **`landed on main outside the Suede gate`**: someone pushed there without `suede merge`. Suede filed an issue for it. Tell the user in one line with its link.

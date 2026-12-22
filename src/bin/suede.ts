@@ -4,7 +4,7 @@ import { Cancelled } from '../ask.ts';
 import { COMMANDS, FROM_THE_PACKAGE, type Command } from '../commands.ts';
 import { Exit, type Context } from '../context.ts';
 import { commandHelp, everydayHelp, helpFor, isPassedOn, unknownCommand } from '../help.ts';
-import { isSetUp, requireCurrent, runLocked } from '../locked-copy.ts';
+import { isSetUp, requireCurrent, runLocked, waitingOutCtrlC } from '../locked-copy.ts';
 import { runFromPackage, takeRoot } from '../routing.ts';
 import { enterRoot } from '../scratch-root.ts';
 import { runToday } from '../today.ts';
@@ -39,7 +39,7 @@ async function main(argv: string[]): Promise<void> {
 	const [first, ...rest] = line.args;
 	if (first !== undefined && (Object.hasOwn(FROM_THE_PACKAGE, first) || first === 'lock')) {
 		// It enters the root itself, once it has seen that the folder may be used as one.
-		process.exitCode = runFromPackage(line);
+		process.exitCode = waitingOutCtrlC(() => runFromPackage(line));
 		if (first !== 'update' || process.exitCode !== 0) return;
 		const notice = await newerVersionNotice();
 		if (notice !== undefined) console.log(notice);

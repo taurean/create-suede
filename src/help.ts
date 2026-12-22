@@ -27,7 +27,8 @@ export function everydayHelp(): string {
 		...(title === 'Tasks' ? [row('(just suede)', 'Show what needs you')] : []),
 		...names.map((name) => row(name, COMMANDS[name]?.summary ?? ''))
 	]);
-	const suede = { help: HELP, ...FROM_THE_PACKAGE, doctor: DOCTOR };
+	const login = COMMANDS.login?.summary ?? '';
+	const suede = { help: HELP, ...FROM_THE_PACKAGE, login, doctor: DOCTOR };
 	sections.push([
 		paint('bold', 'Suede'),
 		...Object.entries(suede).map(([name, summary]) => row(name, summary))
@@ -52,7 +53,7 @@ export function commandHelp(name: string, { summary, usage, flags = {} }: Comman
 	const lines = [`${paint('bold', `suede ${name}`)}${usage ? ` ${usage}` : ''}`, summary];
 	const options = Object.entries(flags).map(([flag, { help }]) => row(`--${flag}`, help));
 	if (options.length > 0) lines.push('', ...options);
-	if (usage) {
+	if (usage?.includes('[')) {
 		lines.push('', 'Everything in brackets is optional. Suede uses where you are, or asks.');
 	}
 	return lines.join('\n');
