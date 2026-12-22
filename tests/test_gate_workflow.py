@@ -99,6 +99,7 @@ class InstalledWorkflowTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         project = os.path.join(temp.name, "project")
         git(temp.name, "init", "-q", project)
+        git(project, "remote", "add", "origin", "https://github.com/o/project.git")
         with mock.patch.object(cli, "register_project"):
             output_of(cli.cmd_init, types.SimpleNamespace(path=project, cloud=False, keep_existing=False, hooks_only=False))
         with open(TEMPLATE) as template, open(os.path.join(project, ".github", "workflows", "suede-gate.yml")) as got:
@@ -109,6 +110,7 @@ class InstalledWorkflowTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         project = os.path.join(temp.name, "project")
         git(temp.name, "init", "-q", project)
+        git(project, "remote", "add", "origin", "https://github.com/o/project.git")
         with mock.patch.object(cli, "register_project"):
             output_of(cli.cmd_init, types.SimpleNamespace(path=project, cloud=True, keep_existing=False, hooks_only=False))
         for path in (".github/workflows/suede-ci.yml", ".claude/settings.json"):

@@ -3,7 +3,7 @@ import functools
 import os
 import re
 import subprocess
-from typing import List, Tuple
+from typing import Optional, Tuple
 
 from . import lib
 from .host_types import Failure
@@ -15,13 +15,27 @@ TANGLED_ADDRESS = re.compile(r"(\w+://)?([^@/]+@)?([\w-]+\.)*tangled\.(org|sh)(:
 
 
 def of(path: str) -> str:
-    """The host of the project that `path` is in."""
-    chosen = (lib.load_contract(lib.main_checkout(path)) or {}).get(SETTING)
+    """The host of the project that `path` is in, as its main checkout says."""
+    return said_in(lib.main_checkout(path) or path)
+
+
+def said_in(checkout: str) -> str:
+    """The host of the project by the suede.json of this checkout, which can be a worktree."""
+    chosen = _setting(checkout)
     if chosen is None:
-        return TANGLED if any(map(TANGLED_ADDRESS.match, origins(path))) else GITHUB
+        return TANGLED if any(map(TANGLED_ADDRESS.match, origins(checkout))) else GITHUB
     if chosen not in HOSTS:
         raise Failure("`%s` in suede.json is %r, and can be %s" % (SETTING, chosen, " or ".join(map(repr, HOSTS))))
     return chosen
+
+
+def is_settled(checkout: str) -> bool:
+    """Whether the project says where it is, with the setting or an `origin`."""
+    return _setting(checkout) is not None or bool(origins(checkout))
+
+
+def _setting(checkout: str) -> Optional[str]:
+    return (lib.load_contract(checkout) or {}).get(SETTING)
 
 
 def origins(path: str) -> Tuple[str, ...]:

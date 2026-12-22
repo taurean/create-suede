@@ -7,7 +7,7 @@ import tempfile
 import time
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from . import answers, cli, gate, host, lib, project_settings, versions, worktrees
+from . import answers, cli, gate, host, identity, lib, project_settings, versions, worktrees
 
 HOST_SECONDS = 3
 AT_ONCE = 32
@@ -145,7 +145,8 @@ def has_origin(checkout: str) -> bool:
 
 
 def facts(name: str, checkout: str, has_remote: bool, said: Answers) -> dict:
-    """What `suede list --json` says about one project. Only the host's answer tells an `origin` on another host."""
+    """What `suede list --json` says about one project. `on_github` is from before there was a second host: it says that
+    the project is on one. Only the host's answer tells an `origin` that is on neither."""
     project = {"name": name, "checkout": checkout, "problem": None, "tasks": []}
     if not os.path.isdir(checkout):
         return dict(project, problem="its folder is gone: %s. If it moved, run `suede add` in its new place"
@@ -158,7 +159,7 @@ def facts(name: str, checkout: str, has_remote: bool, said: Answers) -> dict:
     last = versions.newest(lib.git(["tag", "--list"], checkout)[1].splitlines())
     version = manifest.version or last
     return dict(project, base=base, has_origin=has_remote,
-                on_github=has_remote and said.problem != NO_REMOTE, version=version,
+                on_github=has_remote and said.problem != NO_REMOTE, host=host.name(checkout), version=version,
                 versioning=versions.scheme(version, project_settings.versioning(name, checkout) or manifest.versioning),
                 problem=said.problem if has_remote else NO_REMOTE,
                 issues=said.issues and [{"number": issue.id, "id": issue.id, "shown": issue.shown, "title": issue.title}
@@ -189,10 +190,11 @@ def overview(only: Optional[str], ask_until: Optional[float]) -> dict:
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
         found = list(pool.map(lambda item: facts(*item, item[0] in reachable, said.get(item[0], Answers())),
                               sorted(projects.items())))
-    root, chosen = lib.repo_root(os.getcwd()), answers.read()
+    root, chosen, suede = lib.repo_root(os.getcwd()), answers.read(), identity.recorded()
     return {"projects": [dict(project, listed=project["name"] in listed) for project in found],
             "here": here and {"project": here[0], "task": None if os.path.realpath(root) == os.path.realpath(here[1])
                               else os.path.basename(root)},
+            "suede_on_tangled": suede and {"handle": suede.handle, "did": suede.did},
             "home": lib.AT_HOME, "github": trouble, "terminal": chosen.get("terminal"),
             "backup": bool(chosen.get("backup")), "signs_commits": bool(chosen.get("sign_commits"))}
 

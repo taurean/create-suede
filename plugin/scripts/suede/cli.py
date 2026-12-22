@@ -14,8 +14,8 @@ import tempfile
 import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
-from . import attestation, backup, checks, clock, finish, gate, git_access, home, host, identity, installation, ledger, lib, lsp, \
-    night, notes, overview, projects, session, sim, terminal, turn, verify
+from . import attestation, backup, checks, clock, finish, gate, git_access, home, host, host_choice, identity, installation, ledger, lib, \
+    lsp, night, notes, overview, projects, session, sim, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -2123,6 +2123,39 @@ def install_hooks(root: str, overwrite: bool) -> None:
                      overwrite=overwrite)
 
 
+def write_host(root: str, chosen: str) -> None:
+    path = os.path.join(root, lib.CONTRACT_FILE)
+    text = read_text(path)
+    with open(path, "w") as handle:
+        handle.write(text.replace("{", '{\n  "%s": "%s"%s' % (host_choice.SETTING, chosen, "," * bool(json.loads(text))),
+                                  1))
+    print("%s puts this project on Tangled. For GitHub, write \"%s\": \"%s\" there and run `suede init` again"
+          % (path, host_choice.SETTING, host_choice.GITHUB))
+
+
+def install_github_files(root: str, templates: str, overwrite: bool) -> None:
+    workflows = os.path.join(root, ".github", "workflows")
+    install_file(os.path.join(templates, "ci.yml"), os.path.join(workflows, "suede-ci.yml"), overwrite=overwrite)
+    install_file(os.path.join(templates, "suede-gate.yml"), os.path.join(workflows, "suede-gate.yml"),
+                 overwrite=overwrite)
+    own_template = None if overwrite else pull_request_template(root)
+    install_file(os.path.join(templates, "pull_request_template.md"),
+                 own_template or os.path.join(root, ".github", "pull_request_template.md"), overwrite=overwrite)
+
+
+def install_tangled_files(root: str, templates: str, overwrite: bool) -> None:
+    target, base = os.path.join(root, ".tangled", "workflows", "suede-ci.yml"), \
+        lib.protected_branches(lib.load_contract(root))[0]
+    is_new = overwrite or not os.path.exists(target)
+    install_file(os.path.join(templates, "tangled-ci.yml"), target, overwrite=overwrite)
+    if is_new:
+        text = read_text(target)
+        with open(target, "w") as handle:
+            handle.write(text.replace("    branch: main\n", "    branch: %s\n" % json.dumps(base), 1))
+    print("On Tangled all of a CI run has 5 minutes unless the spindle allows more, where it has 15 on GitHub. Name "
+          "the packages that the project's commands need under `dependencies` in %s" % target)
+
+
 def cmd_init(args) -> None:
     root = lib.repo_root(os.path.realpath(os.path.expanduser(args.path)))
     if not root:
@@ -2131,15 +2164,17 @@ def cmd_init(args) -> None:
         install_hooks(root, overwrite=True)
         register_project(lib.main_checkout(root))
         return
-    templates, overwrite = os.path.join(SOURCE_ROOT, "templates"), not args.keep_existing
-    scripts, workflows = lib.SCRIPTS, os.path.join(root, ".github", "workflows")
+    templates, scripts, overwrite = os.path.join(SOURCE_ROOT, "templates"), lib.SCRIPTS, not args.keep_existing
+    is_settled = host_choice.is_settled(root)
+    with explained("nothing was written"):
+        on_tangled = not is_settled or host_choice.said_in(root) == host_choice.TANGLED
+    if on_tangled and args.cloud:
+        fail("nothing was written: --cloud is for GitHub projects. A cloud session gets its repository from GitHub, and "
+             "Suede's key and login for Tangled are only on this Mac")
     install_file(os.path.join(templates, "suede.json"), os.path.join(root, "suede.json"), overwrite=False)
-    install_file(os.path.join(templates, "ci.yml"), os.path.join(workflows, "suede-ci.yml"), overwrite=overwrite)
-    install_file(os.path.join(templates, "suede-gate.yml"), os.path.join(workflows, "suede-gate.yml"),
-                 overwrite=overwrite)
-    own_template = None if overwrite else pull_request_template(root)
-    install_file(os.path.join(templates, "pull_request_template.md"),
-                 own_template or os.path.join(root, ".github", "pull_request_template.md"), overwrite=overwrite)
+    if not is_settled:
+        write_host(root, host_choice.TANGLED)
+    (install_tangled_files if on_tangled else install_github_files)(root, templates, overwrite)
     install_file(os.path.join(scripts, "suede", "checks.py"), os.path.join(root, ".suede", "checks.py"),
                  overwrite=overwrite)
     install_hooks(root, overwrite)
