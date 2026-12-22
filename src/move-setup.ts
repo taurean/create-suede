@@ -18,6 +18,7 @@ import { join, relative } from 'node:path';
 import type { Context } from './context.ts';
 import { run } from './exec.ts';
 import { askLocked } from './locked-copy.ts';
+import { tildify } from './style.ts';
 
 const SUBJECT = 'Set up Suede on Tangled';
 /** What is Suede's in a project. What of it is not committed yet goes into the commit as it is. */
@@ -99,6 +100,27 @@ export async function isSetup(checkout: string, commit: string): Promise<boolean
 
 export async function filesChangedBy(checkout: string, commit: string): Promise<string[]> {
 	return lines(await git(checkout, ['diff', '--name-only', 'HEAD', commit]));
+}
+
+/**
+ * Stops at a file of Suede's in the checkout that holds what neither HEAD nor the commit has, because `land` would
+ * overwrite it. A setup commit has what the checkout had when it was made, so only an earlier run's can lack an edit.
+ */
+export async function requireNoEditSince(checkout: string, commit: string): Promise<void> {
+	for (const path of await filesChangedBy(checkout, commit)) {
+		const file = join(checkout, path);
+		if (path === IGNORE || !existsSync(file)) continue;
+		const mine = readFileSync(file, 'utf8');
+		const known = [
+			await committed(checkout, 'HEAD', path),
+			await committed(checkout, commit, path)
+		];
+		if (!known.includes(mine)) {
+			throw new Error(
+				`${path} was edited after the earlier run of \`suede move\` made the setup commit ${commit.slice(0, 7)}, and going on would overwrite the edit. The file is as you left it. Move it aside, run this again, and then put your edit back in:\n  cd ${tildify(checkout)} && mv ${path} ${path}.mine`
+			);
+		}
+	}
 }
 
 /** Moves the checkout on to the commit. Every file that is not Suede's stays as it is, staged or not. */

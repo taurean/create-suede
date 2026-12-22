@@ -219,6 +219,22 @@ describe('moving a project to a repository of an organisation', { tags: ['slow']
 		expect([git(pantry, 'rev-parse', 'HEAD'), git(larder(), 'for-each-ref')]).toEqual(before);
 	});
 
+	it('stops at a file edited since a run that ended before its files landed, and then finishes', () => {
+		const setup = git(pantry, 'rev-parse', 'HEAD');
+		const path = join(pantry, '.suede', 'setup.sh');
+		git(pantry, 'update-ref', 'HEAD', 'HEAD~1');
+		write(path, '#!/bin/sh\npnpm install\n');
+		const { code, said } = move();
+		expect(said).toContain('.suede/setup.sh was edited after the earlier run');
+		expect(code).toBe(1);
+		expect(readFileSync(path, 'utf8')).toBe('#!/bin/sh\npnpm install\n');
+		expect(git(pantry, 'rev-parse', 'HEAD')).not.toBe(setup);
+
+		write(path, '#!/bin/sh\n');
+		expect(move().code).toBe(0);
+		expect(git(pantry, 'rev-parse', 'HEAD')).toBe(setup);
+	});
+
 	it('goes back to GitHub, names what GitHub lacks, and deletes nothing', () => {
 		const setup = git(pantry, 'log', '-1', '--format=%h %s');
 		const { code, said } = move('--back');

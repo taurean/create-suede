@@ -10,7 +10,7 @@ import type { Context } from './context.ts';
 import { run } from './exec.ts';
 import { RemoteFailure, runGit } from './git-access.ts';
 import { askLocked } from './locked-copy.ts';
-import { filesChangedBy, isSetup, land, makeSetup } from './move-setup.ts';
+import { filesChangedBy, isSetup, land, makeSetup, requireNoEditSince } from './move-setup.ts';
 import {
 	findTarget,
 	requireRoomFor,
@@ -230,6 +230,7 @@ async function makePlan(
 	return whileWorking(`Asking Tangled about ${target.path}`, async () => {
 		const there = target.refs.get(`refs/heads/${base}`);
 		const isStarted = there !== undefined && (await isSetup(checkout, there));
+		if (isStarted) await requireNoEditSince(checkout, there);
 		const commit = isStarted ? there : await makeSetup(context, project);
 		await requireRoomFor(project, target, commit);
 		const tags = [...(await tagsOf(checkout)).keys()].filter((ref) => !target.refs.has(ref));
@@ -342,12 +343,16 @@ export async function reportCi(
 	}
 }
 
-/** What is left once `origin` is Tangled. A second run does it again, and finds it done. */
-async function finish(context: Context, project: Project): Promise<void> {
+/**
+ * What is left once `origin` is Tangled. A second run does it again, and finds it done. `planned` is the commit that
+ * this run pushed, or undefined when an earlier one did.
+ */
+async function finish(context: Context, project: Project, planned?: string): Promise<void> {
 	const { checkout, base } = project;
 	const commit = await git(checkout, 'rev-parse', `refs/remotes/origin/${base}`);
 	if (await isSetup(checkout, commit)) {
 		await requireOnBase(project);
+		if (commit !== planned) await requireNoEditSince(checkout, commit);
 		await land(checkout, commit);
 	}
 	await askLocked(context, ['moved', '--', checkout]);
@@ -365,6 +370,7 @@ async function move(context: Context, project: Project, suede: Suede, { wanted, 
 	if (!remotes.has('origin') && !(remotes.has(GITHUB) && isOnTangled(started))) {
 		throw new Error(`${name} has no \`origin\`, so there is nothing to move.`);
 	}
+	let planned: string | undefined;
 	if (remotes.has('origin')) {
 		if (remotes.has(GITHUB)) {
 			throw new Error(
@@ -385,6 +391,7 @@ async function move(context: Context, project: Project, suede: Suede, { wanted, 
 			});
 			if (!agreed) throw new Cancelled();
 		}
+		planned = plan.commit;
 		await push(context, plan).catch((error: Error) => {
 			throw new Error(
 				`${error.message}\n\n${name} is still on GitHub, and works as before. To finish the move:\n  suede move ${name} ${plan.target.path}`,
@@ -393,7 +400,7 @@ async function move(context: Context, project: Project, suede: Suede, { wanted, 
 		});
 	}
 	await makeTangledOrigin(project);
-	await finish(context, project);
+	await finish(context, project, planned);
 }
 
 /** Makes GitHub `origin` again. Pushes and deletes nothing. */

@@ -14,7 +14,7 @@ describe('moving a project to a repository that is not there yet', { tags: ['slo
 	let mac: ScratchMachine;
 	afterEach(() => mac.remove());
 
-	it('makes it with a spindle, and finishes after the network dropped halfway', () => {
+	it('makes it with a spindle, and finishes after the network dropped halfway, but not over an edit made since', () => {
 		mac = new ScratchMachine();
 		mac.signInToTangled();
 		const pantry = mac.project('pantry');
@@ -33,7 +33,18 @@ describe('moving a project to a repository that is not there yet', { tags: ['slo
 		const pushed = git(knot, 'rev-parse', 'main');
 
 		rmSync(join(mac.tangled, 'offline'));
-		const { code, said } = mac.suede(pantry, 'move', 'pantry', 'ada.example/pantry', '--yes');
+		const again = () => mac.suede(pantry, 'move', 'pantry', 'ada.example/pantry', '--yes');
+		const edited = '{ "project": "pantry", "budgets": { "min_tests": 3 } }\n';
+		write(join(pantry, 'suede.json'), edited);
+		const refused = again();
+		expect(refused.said).toContain('suede.json was edited after the earlier run');
+		expect(refused.said).toContain('mv suede.json suede.json.mine');
+		expect(refused.code).toBe(1);
+		expect(readFileSync(join(pantry, 'suede.json'), 'utf8')).toBe(edited);
+		expect(git(knot, 'tag')).toBe('');
+		rmSync(join(pantry, 'suede.json'));
+
+		const { code, said } = again();
 		expect(said).not.toMatch(/✓ (Made|Pushed main)/);
 		expect(said).toContain('✓ Pushed 1 tag');
 		expect(code).toBe(0);
