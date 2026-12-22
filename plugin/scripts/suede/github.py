@@ -9,7 +9,7 @@ import subprocess
 import tempfile
 from typing import Callable, Dict, Iterable, List, Optional, Tuple
 
-from . import gate, host_choice, lib
+from . import gate, lib
 from .host_types import FAILED, PASSED, PENDING, SECONDS, Check, Comment, Failure, Id, IsPullRequest, Issue, NoAccess, \
     NotFound, NotInstalled, NotOnHost, Offline, PullRequest, SignedOut, Unreadable
 
@@ -473,6 +473,6 @@ def resolved(root: str, ident: Id) -> Id:
     if not found:
         raise NotFound("%s is not the number or the link of a PR or an issue on GitHub" % ident)
     if not any(re.search(r"[/:]%s(\.git)?/?$" % re.escape(found.group(1)), address, re.IGNORECASE)
-               for address in host_choice.origins(root)):
+               for address in lib.origins(root)):
         raise NotFound("%s is not in this project's repository" % ident)
     return int(found.group(2))

@@ -1,5 +1,6 @@
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -238,13 +239,28 @@ def base_ref(root: str, contract: Optional[dict]) -> str:
     return "HEAD"
 
 
+def origins(path: str) -> Tuple[str, ...]:
+    """The address of `origin` as the project writes it and, where the person's git settings make another of it, as git
+    reads it too; none without an `origin`."""
+    return _origins(os.path.realpath(path))
+
+
+@functools.lru_cache(maxsize=None)
+def _origins(path: str) -> Tuple[str, ...]:
+    """Kept, because every question about a project starts here, and no command of Suede changes an `origin`."""
+    _, settings = git(["config", "--get-regexp", r"^(remote\.origin\.url|url\..*\.insteadof)$"], path)
+    written = [line.split(" ", 1)[1] for line in settings.splitlines() if line.startswith("remote.origin.url ")]
+    if not written or "\nurl." not in "\n" + settings:
+        return tuple(written[:1])
+    return written[0], git(["remote", "get-url", "origin"], path)[1]
+
+
 def project_name(path: str) -> str:
     main = main_checkout(path)
     contract = load_contract(main)
     if contract and contract.get("project"):
         return contract["project"]
-    code, url = git(["remote", "get-url", "origin"], existing_dir(path))
-    remote = REMOTE_REPOSITORY.fullmatch(url) if code == 0 else None
+    remote = REMOTE_REPOSITORY.fullmatch(origins(main)[-1]) if main and origins(main) else None
     if remote:
         return remote.group(1)
     return os.path.basename(main or os.path.abspath(path)).lstrip("@")

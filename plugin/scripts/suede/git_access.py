@@ -10,7 +10,7 @@ import tempfile
 from time import monotonic
 from typing import Dict, List, Optional, Tuple
 
-from . import host_choice, host_types, identity
+from . import host_choice, host_types, identity, lib
 
 TRANSFERS = ("fetch", "push")
 SSH_CONNECT_SECONDS = 10
@@ -55,7 +55,7 @@ def environment(cwd: Optional[str]) -> Dict[str, str]:
     """With every prompt off, on top of the owner's own ssh command, or with Suede's own key where Suede acts. For ssh
     the first of two options counts, so a limit that the owner set stays."""
     try:
-        env = identity.git_environment(next(iter(host_choice.origins(cwd)), "")) \
+        env = identity.git_environment(next(iter(lib.origins(cwd)), "")) \
             if cwd and identity.is_suede() and host_choice.is_tangled(cwd) else None
     except host_types.Failure as unready:
         raise Failure(str(unready))

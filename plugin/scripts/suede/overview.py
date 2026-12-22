@@ -141,7 +141,7 @@ def tasks_of(name: str, checkout: str, base: str, base_ref: str, said: Answers) 
 
 
 def has_origin(checkout: str) -> bool:
-    return os.path.isdir(checkout) and lib.git(["remote", "get-url", "origin"], checkout)[0] == 0
+    return os.path.isdir(checkout) and bool(lib.origins(checkout))
 
 
 def facts(name: str, checkout: str, has_remote: bool, said: Answers) -> dict:

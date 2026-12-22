@@ -193,7 +193,7 @@ def do(root: str, args: List[str], text: Optional[str] = None) -> None:
 
 def _named(root: str) -> str:
     """The project's repository, as `--repo` takes it. `tangled` would take it from a remote called `upstream` first."""
-    for address in host_choice.origins(root):
+    for address in lib.origins(root):
         found = re.fullmatch(r"(?:\w+://)?(?:[^/@]*@)?[^/:]+(?::\d+(?=/))?[:/]+(.+?)(?:\.git)?/?", address)
         if found and re.fullmatch(r"did:[^/]+|@?[^/]+/[^/]+", found.group(1)):
             return found.group(1).lstrip("@")

@@ -18,6 +18,7 @@ if "push" in json.load(sys.stdin)["tool_input"]["command"]:
     sys.exit(print("Blocked by Suede guard: %s.", file=sys.stderr) or 2)
 """
 CHECK_GUARD = installation.check_guard
+REAL_RUN = lib.run
 HOOK = {"matcher": "Bash|Edit", "hooks": [
     {"type": "command", "command": "/usr/bin/python3", "args": [installation.GUARD_HOOK, "guard"]}]}
 RULES = {"permissions": {"deny": ["Read(//diary/**)", "Edit(//usr/local/suede/**)"]}, "sandbox": {"enabled": True},
@@ -102,8 +103,10 @@ class ScratchMachine(WithGitHub):
         write(folder, "dist/suede-files.json", json.dumps(sorted(files)))
         return folder
 
-    def run_program(self, command, **_kwargs):
+    def run_program(self, command, **options):
         """Does what `claude plugin` does to Claude Code's own files, and answers for `gh` and `git config`."""
+        if "--get-regexp" in command:
+            return REAL_RUN(command, **options)
         if command[:2] == ["git", "config"]:
             return (0, "true\n") if self.signs_commits else (1, "")
         if command[0] != "claude":
