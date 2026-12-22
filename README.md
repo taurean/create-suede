@@ -40,15 +40,15 @@ suede notes pantry        # what has merged since the last release
 | `suede close [project] [issue]`             | Closes an issue you will not finish, with its pull request and worktree                    |
 | `suede prune [project]`                     | Removes worktrees whose work has merged                                                    |
 
-**Starting.** A number or `#12` is an issue; any other text is the title of a new one. A single word that names no project is asked about before it becomes an issue. The worktree goes in `.claude/worktrees/<number>-<title>` of the main checkout, on a branch from the latest base branch on GitHub (`main`, unless the project's `suede.json` names another). Env files are the `.env`, `.env.*` and `.dev.vars` files at the top of the main checkout that git ignores; they are linked, so a secret you rotate is new everywhere. Dependencies are installed with the package manager whose lockfile is there. If the issue has a worktree already, `start` takes you there and adds what is missing, so it also finishes an install that was stopped. A task that Claude is working on is left alone.
+**Starting.** A number, `#12` or an issue's link is an issue, and so is the key that Tangled can give one instead of a number, such as `3lzqk22222223`; any other text is the title of a new one. A single word that names no project is asked about before it becomes an issue. The worktree goes in `.claude/worktrees/<number>-<title>` of the main checkout, on a branch from the latest base branch on `origin` (`main`, unless the project's `suede.json` names another). Env files are the `.env`, `.env.*` and `.dev.vars` files at the top of the main checkout that git ignores; they are linked, so a secret you rotate is new everywhere. Dependencies are installed with the package manager whose lockfile is there. If the issue has a worktree already, `start` takes you there and adds what is missing, so it also finishes an install that was stopped. A task that Claude is working on is left alone.
 
 **Moving your terminal.** No program can change the folder of the shell it runs in. So the first `start` or `go` asks whether to add one line to your zsh or bash startup file, which loads a small function that does. Say no and `suede` prints the `cd` command and copies it. `suede config terminal on` or `off` changes your mind; `off` removes exactly that line.
 
-**Removing.** `prune` and `close` name what would be lost before they ask, and Enter removes nothing: uncommitted files, commits that are nowhere on GitHub, and ignored files such as an env file that is not a link. A worktree that someone works in is never removed, nor is a branch on GitHub. For each branch that goes, `suede` prints the command that brings it back. `prune --yes` removes only merged worktrees that hold nothing else, and `prune --dry-run` only says what it would remove. A squash merge counts as merged when the pull request had your last commit.
+**Removing.** `prune` and `close` name what would be lost before they ask, and Enter removes nothing: uncommitted files, commits that are nowhere on `origin`, and ignored files such as an env file that is not a link. A worktree that someone works in is never removed, nor is a branch on `origin`. For each branch that goes, `suede` prints the command that brings it back. `prune --yes` removes only merged worktrees that hold nothing else, and `prune --dry-run` only says what it would remove. A squash merge counts as merged when the pull request had your last commit.
 
 **Merging.** `merge` holds a pull request to its checks, and one that Claude built to its review as well. For work you did yourself without a review, it says so and asks.
 
-**When GitHub or `origin` does not answer.** No command waits for a password or a silent server, and none takes a failed answer for "no pull request". A remote that has not answered in 12 seconds is given up, before anything is made. A download or upload may take as long as it needs; it stops after a minute in which nothing moves. The message names the remote, how it was reached and the likely cause, and then gives git's own words:
+**When the host or `origin` does not answer.** No command waits for a password or a silent server, and none takes a failed answer for "no pull request". A remote that has not answered in 12 seconds is given up, before anything is made. A download or upload may take as long as it needs; it stops after a minute in which nothing moves. The message names the remote, how it was reached and the likely cause, and then gives git's own words:
 
 ```
 `git fetch` failed with origin (https://github.com/someone/pantry.git, over https): login refused
@@ -61,15 +61,34 @@ fatal: could not read Username for 'https://github.com': terminal prompts disabl
 | Command                          | What it does                                                                       |
 | -------------------------------- | ---------------------------------------------------------------------------------- |
 | `suede list [--json]`            | Each project's version, open issues and work in progress                           |
-| `suede new [name]`               | Creates a project from the template                                                |
-| `suede clone [url]`              | Downloads a project to `~/Developer/<name>`, from a URL or from your GitHub        |
+| `suede new [name] [--host …]`    | Creates a project from the template, on `tangled` or `github`                      |
+| `suede clone [url]`              | Downloads a project to `~/Developer/<name>`, from Tangled or GitHub                |
 | `suede add [folder]`             | Puts a project you already have on your list                                       |
 | `suede config [setting] [value]` | Changes the terminal, the backup, signed commits, or how a project's versions work |
 | `suede remove [project]`         | Takes a project off your list. Its files stay                                      |
 
-`suede new` asks for the name, a one-line purpose, how versions work and whether to create a GitHub repository. Then it copies the template's latest tag to `~/Developer/<name>`, installs, commits, adds the git hooks, and puts the project on your list. `pnpm create suede` does the same; without Suede set up on the Mac it leaves out the last two.
+`suede new` asks for the name, a one-line purpose, how versions work and where its repository goes: Tangled first, then GitHub, private or public, or nowhere yet. `--host tangled` or `--host github` settles the first half. Then it copies the template's latest tag to `~/Developer/<name>`, installs, commits, adds the git hooks, and puts the project on your list. `pnpm create suede` does the same; without Suede set up on the Mac it leaves out the last two.
+
+A private project is never made public. Private repositories on Tangled are invite-only for now: when Tangled refuses one, nothing is made there, and `new` offers GitHub instead.
+
+`suede clone` takes any address, `<owner>/<name>` on GitHub, or `<handle>/<name>` on Tangled, such as `ada.example/pantry`. Without one it lists your repositories on GitHub. A project cloned from the address of its page on Tangled, over https, needs `tangled auth setup-git` before you can push; `<handle>/<name>` goes over ssh and does not.
 
 `suede add` offers Suede's own files (`suede.json`, the CI workflows, the git hooks and the pull request template) for a project you can push to, on a new branch. Hooks, workflows and templates you have already are kept and named.
+
+### Tangled and GitHub
+
+A project is on [Tangled](https://tangled.org) or on GitHub, and every command works on both. Its `origin` says which. `"host": "tangled"` or `"host": "github"` in its `suede.json` goes before that: set it for a knot of your own. `suede init` writes `"tangled"` for a project that has no `origin` yet. An address that is neither, with no `host`, counts as GitHub.
+
+You act as yourself on both, with your own login: `gh auth login`, and `tangled auth login <handle>` with [`tangled`](https://cli.tangled.org) installed. Suede changes neither login, nor your git settings, your ssh keys or a project's `.git/config`.
+
+What differs on Tangled:
+
+- **Claude has an account of its own there**, so you can always tell who wrote a commit, a pull request or a comment. See "Suede's account on Tangled" below. On GitHub Claude still works under your account.
+- **A merge is a merge commit** of the exact commit that was reviewed and checked, where GitHub gets a squash. If the network drops half-way, the same command finishes it.
+- **A question from Claude is a label**, `suede: stopped`, where GitHub has a draft. It holds the merge until Claude goes on.
+- **CI is `.tangled/workflows/suede-ci.yml`.** All of a run has 5 minutes unless its spindle allows more. Name the packages your commands need under `dependencies`. CI reads the pull request's description without a login, so in a private repository, where that cannot be done, it fails.
+- **Suede looks for commits that went around it.** On GitHub the workflow `suede-gate.yml` does that. On Tangled, `merge`, `automerge`, `dispatch` and `night` name each commit that landed on the base branch without a merge by Suede on this Mac, and file one issue for it.
+- **Cloud sessions do not work**, because they get their repository from GitHub.
 
 ### Releases
 
@@ -89,7 +108,9 @@ Run `release` inside a project made from the template. It works without the rest
 
 ### What Claude may not do
 
-A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`, `remove`, `config` and `close` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. A command that would have to ask where nobody can answer exits 1 and names what is missing.
+A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`, `remove`, `config` and `close` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. A command that would have to ask where nobody can answer exits 1 and names what is missing. `release` is refused there too for a project on Tangled, because it would push as you.
+
+Who acts is settled by one environment variable, `SUEDE_ACTS_AS=suede`. Suede's settings for Claude Code set it for every session, and the guard refuses a `suede` command that lacks it or tries to change it. You never set it: without it, you act. It works under `--root` too, which is how to try out both.
 
 ## Checking the version
 
@@ -122,6 +143,18 @@ It needs macOS, Apple's Command Line Tools (`xcode-select --install`) and [Claud
 | `suede setup --sign-commits`    | Has Claude's commits signed as your git signs yours. Without it they are unsigned |
 
 Run it again at any time to change an answer. If it is stopped half-way, the next `suede setup` or `suede update` finishes it and does not ask again.
+
+### Suede's account on Tangled
+
+Claude can work on a Tangled project once Suede has an account there. Make one, add an ssh key without a passphrase to it, and run:
+
+```bash
+suede setup --tangled <handle> --key <path of its private key>
+```
+
+It checks the key with Tangled, asks once for an app password of that account, which it neither shows nor keeps, and signs Suede in. The login is in `~/.suede/tangled`, apart from yours. Run it again to sign in anew or to change the key; a wrong password or Ctrl-C leaves the login that was there. `suede doctor` says when the login has ended.
+
+Suede's account owns nothing. It is a collaborator on your repositories: `suede new` adds it, and for a repository you have already, run `tangled repo collaborator add <handle> --repo <you>/<name>`. Where it may not push, no task starts, and `suede` prints that command.
 
 ### `@home`
 
@@ -182,7 +215,7 @@ suede --root /tmp/try-suede setup --no-backup
 suede --root /tmp/try-suede doctor
 ```
 
-The locked copy then goes to `/tmp/try-suede/usr/local/suede`, the managed settings to `/tmp/try-suede/Library`, and `/tmp/try-suede/home` is the home folder. It needs no password. The folder must be new, empty, or one that `--root` made before. It has no sign-in to GitHub, not even one from `GH_TOKEN`.
+The locked copy then goes to `/tmp/try-suede/usr/local/suede`, the managed settings to `/tmp/try-suede/Library`, and `/tmp/try-suede/home` is the home folder. It needs no password. The folder must be new, empty, or one that `--root` made before. It has no sign-in to GitHub or Tangled, not even one from `GH_TOKEN` or `TANGLED_STATE_DIR`.
 
 ## Development
 

@@ -95,7 +95,7 @@ For an update scenario, check out `origin/main`, then build, install and launch 
 
 ## Never
 
-- Read source files, tests, the diff, `suede show`, `suede results`, or `gh pr`. If you cannot work out how to run something from the places in step 3, that is a finding, not a reason to read the code.
+- Read source files, tests, the diff, `suede show`, `suede results`, `gh pr`, or `tangled pull`. If you cannot work out how to run something from the places in step 3, that is a finding, not a reason to read the code.
 - Run the project's test suite. CI already ran it; your test is driving the scenarios.
 - Fix anything, commit, or push. Report what you saw.
 

@@ -22,8 +22,8 @@ Run `suede` only as a standalone Bash command, never chained, piped or redirecte
 A project that is not in `projects.json` yet needs this before the loop below can dispatch anything in it. This setup is the one change to a project that you make yourself:
 
 1. Run `suede init <path>`, which adds `suede.json`, the CI workflows and the git hooks, and registers the project. Claude Code asks the user for a yes first. In the same message, ask the user to run `claude` once in the project's folder and accept the trust prompt; no worker can start before that.
-2. Fill in `project` and `commands` in its `suede.json`. Leave a command empty when the project has none.
-3. Commit the new files on a task branch and open a pull request for the user to merge. Workers start from the main branch on GitHub, so they see these files only once that is merged.
+2. Fill in `project` and `commands` in its `suede.json`. Leave a command empty when the project has none. A project without an `origin` gets `"host": "tangled"`; write `"github"` there instead when it will be shared with people on GitHub, and run `suede init` again.
+3. Commit the new files on a task branch and open a pull request for the user to merge. Workers start from the main branch on `origin`, so they see these files only once that is merged.
 
 ## The loop
 
@@ -42,6 +42,19 @@ A project that is not in `projects.json` yet needs this before the loop below ca
    A PR may merge from behind its base, in every repo, unless it is R0 or CI on the base is red. When a merge is refused as behind, run `suede update-branch --project <name> --task <slug>`: a clean merge keeps the pass once CI is green. A PR refused for a conflict goes back to the builder.
    When main is red, the refusal prints the failing run. Dispatch a fix with `--fixes <pr>`, naming the PR that broke it, or re-run the job if it was a flake. Until main passes, only a PR that contains main and passes CI merges.
 10. **Improve.** After a batch of tasks, or when something went wrong twice, run `/suede:retro`. Suede's own files come with the npm package, so no change to them is made here: put what fits in `CLAUDE.md` or in the project, and tell the user the rest in one line. Then see "When to start a new session".
+
+## Projects on Tangled
+
+A project is on Tangled when its `suede.json` says `"host": "tangled"`, or its `origin` is there. The loop and every command are the same. What differs:
+
+- **You act as Suede.** The settings of every Claude session set `SUEDE_ACTS_AS=suede`, so what you do on Tangled is done by Suede's own account. The user's own commands act as the user. Never unset or change it, and never ask for the user's login.
+- **Ids can be keys**, such as `3lzqk22222223`, where GitHub has numbers. Pass what Suede printed, or the link.
+- **Suede is a collaborator, never an owner.** When `suede dispatch` says that Suede may not push, relay the command it prints; the repository's owner runs it.
+- **`Suede is not signed in to Tangled` or `Suede's login has ended`**: ask the user to run the `suede setup --tangled` command that the message names, in their own terminal. It asks for an app password, which you never ask for or take.
+- **CI has 5 minutes** for the whole run, waiting for a machine included, where GitHub's has 15. The merge needs a green pull request pipeline with `suede-ci` on the exact commit; a push pipeline does not count. A project whose tests need longer cannot merge there: tell the user.
+- **A merge is a merge commit** of the reviewed commit, and `suede automerge` prints a `git revert -m 1` for it.
+- **`landed on main outside the Suede gate`**: someone pushed there without `suede merge`. Suede filed an issue for it. Tell the user in one line with its link.
+- **`--cloud` does not work there.**
 
 ## Judging, not redoing
 
@@ -149,4 +162,4 @@ A block from the Suede guard, a deny rule, or the sandbox is a decision that was
 
 - Never edit `suede.md`: every update replaces it. The user's own instructions go in `CLAUDE.md` beside it, and how they like to be written to in `preferences.md`.
 - When something of Suede's is out of date, ask the user to run `suede update` in their own terminal.
-- When `suede doctor` prints `FAIL`, follow that line: it ends with what clears it. Do this for each one. Only the user can run `suede setup`, `suede update`, `suede install` and `gh auth login`. Ask them to do it in their own terminal. A `note` is the user's own choice. Leave it.
+- When `suede doctor` prints `FAIL`, follow that line: it ends with what clears it. Do this for each one. Only the user can run `suede setup`, `suede update`, `suede install`, `gh auth login` and `tangled auth login`. Ask them to do it in their own terminal. A `note` is the user's own choice. Leave it.
