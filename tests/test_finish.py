@@ -153,6 +153,16 @@ class CloseTest(FinishTest):
             self.assertEqual(self.suede("close", "pantry-42-recipe-search"), ("", 0))
         self.assertEqual(cli.load_tasks()["pantry-42-recipe-search"]["status"], "closed")
 
+    def test_a_preview_of_a_task_is_json_and_leaves_it_in_the_status_with_and_without_its_project(self):
+        self.record()
+        self.record("gone", project="gone", repo="/no/such/project")
+        for task, project in (("pantry-42-recipe-search", "pantry"), ("pantry-gone", "gone")):
+            self.assertEqual(self.planned("close", task), {"task": task, "project": project, "status": "running",
+                                                           "becomes": "closed"})
+            self.assertIn("[%s]" % task, self.suede("status")[0])
+            self.suede("close", task)
+            self.assertNotIn("[%s]" % task, self.suede("status")[0])
+
 
 class PullRequestTest(FinishTest):
     def test_without_flags_the_title_and_body_come_from_the_issue_and_the_commits(self):

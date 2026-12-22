@@ -12,6 +12,7 @@ from . import checks, cli, host, lib, overview, removal, verify, versions, workt
 
 COMPLETED, NOT_PLANNED = "completed", "not planned"
 REASONS = (COMPLETED, NOT_PLANNED)
+CLOSED = "closed"  # a worker's task that `suede status` lists no more
 COMMITS_SHOWN = 10
 MANAGERS = (("pnpm-lock.yaml", "pnpm"), ("yarn.lock", "yarn"), ("bun.lock", "bun"), ("bun.lockb", "bun"))
 
@@ -167,8 +168,13 @@ def close_issue(checkout: str, ident: host.Id, reason: str) -> None:
 
 
 def cmd_close(args) -> None:
-    if args.issue is None and args.project in cli.load_tasks():
-        cli.update_task(args.project, status="closed")
+    task = cli.load_tasks().get(args.project) if args.issue is None else None
+    if task:
+        if args.json:
+            print(json.dumps({"task": args.project, "project": task["project"], "status": task["status"],
+                              "becomes": CLOSED}))
+        else:
+            cli.update_task(args.project, status=CLOSED)
         return
     cli.person_only("close")
     if args.issue is None:
