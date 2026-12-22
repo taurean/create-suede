@@ -83,6 +83,19 @@ Run `release` inside a project made from the template. It works without the rest
 
 A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`, `remove`, `config` and `close` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. A command that would have to ask where nobody can answer exits 1 and names what is missing.
 
+### Rogue mode
+
+`suede rogue-mode [claude arguments]` asks for your Mac password and starts one Claude session, in the current folder, without Suede's guard, sandbox, rules, plugin and instructions. Leaving the session ends it. Every other session stays guarded, also one that Claude starts from inside it, and so does the same conversation when you resume it with plain `claude --resume`. Claude cannot open it.
+
+- **Still on:** rules that an administrator put in the managed settings, your own settings, plugins and `CLAUDE.md` text, Suede's auto-mode rules when you use auto mode, and CI and GitHub's rules.
+- **Nothing merges there.** `suede merge`, `suede automerge`, `gh pr merge`, a merge through `gh api` or `curl`, and Tangled's are refused in every mode. This reads the commands Claude runs, not the inside of a script file that it runs, and it does not stop a `git push` to `main`.
+- **What Claude deletes, sends or publishes there may be permanent.** Suede does not hold it back.
+- It starts in the asking mode, with bypass in the mode cycle. It sets `--settings` and `--append-system-prompt` itself and refuses yours.
+- Suede's git hooks stand down for git that the session runs. A project with older copies of them needs `suede init <path> --hooks-only` once.
+- `suede status` and `suede doctor` show each open session. The ledger in `~/.suede` records when each opened and closed.
+
+If Claude ever refuses to start after an update, `suede update` has printed the command that goes back.
+
 ## Checking the version
 
 ```bash

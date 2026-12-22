@@ -38,7 +38,8 @@ FROM_A_CHECKOUT = re.compile(r".+ at [0-9a-f]{7,40}( .*)?")
 GUARD_HOOK = lib.LOCKED_COPY + "/scripts/hook.py"
 ESCAPE = "\x1b"
 COMMITS_UNSIGNED = ("GIT_CONFIG_COUNT", "GIT_CONFIG_KEY_0", "GIT_CONFIG_VALUE_0")
-EXECUTABLE = ("bin/suede", "plugin/scripts/hook.py")
+POLICY_HELPER = "plugin/scripts/policy-helper"
+EXECUTABLE = ("bin/suede", "plugin/scripts/hook.py", POLICY_HELPER)
 INSTALL_CLAUDE = "`curl -fsSL https://claude.ai/install.sh | bash`"
 
 SOURCE_ROOT = lib.SOURCE_ROOT
@@ -401,6 +402,18 @@ def check_guard() -> None:
                  % ("refuse" if refuses else "allow", command, proc.returncode, lib.tail(proc.stdout)))
 
 
+def helper_answers(copy: str) -> bool:
+    """Whether the policy helper in `copy` answers as it must outside rogue mode. When it does not, no Claude starts."""
+    code, said, _errors = lib.read([os.path.join(copy, POLICY_HELPER)], timeout=10)
+    return code == 0 and said.strip() == "{}"
+
+
+def way_back(installed: Optional[str]) -> str:
+    restore = ("npm install -g %s@%s && suede update --allow-older" % (PACKAGE_NAME, installed) if installed else
+               "sudo rm '%s'" % MANAGED_SETTINGS)
+    return "If Claude does not start after this, go back without it: %s" % restore
+
+
 def lock_command(digest: str) -> List[str]:
     suede = [PYTHON, os.path.join(SOURCE_ROOT, "bin", "suede")]
     return (suede + ["--root", lib.ROOT] if lib.ROOT else ["sudo"] + suede) + ["lock", "--digest", digest]
@@ -447,12 +460,14 @@ def package_to_apply(command: str, allow_older: bool = False) -> Package:
 
 def put_in_place(package: Package, work: Work, chosen: dict) -> None:
     """Does the work, step by step, and says so after each. A run that is stopped in here is finished by the next."""
+    installed = locked_version()
     if work.lock:
         check_guard()
         if not lib.ROOT:
             print("Your password is needed once, so that Claude cannot change the guard.", flush=True)
         if subprocess.call(lock_command(package_digest(package))) != 0:
             fail("the lock step did not finish. Run `suede update` again.")
+        print(way_back(installed), flush=True)
     if work.install and subprocess.call([os.path.join(LOCK_ROOT, "bin", "suede"), "install"]) != 0:
         sys.exit(1)
     if work.home or work.briefs:
@@ -668,6 +683,9 @@ def cmd_lock(args) -> None:
         fail("the package at %s changed after `suede update` showed what it would do. Nothing was replaced. Run it "
              "again." % SOURCE_ROOT)
     finish_staging(package)
+    if "policyHelper" in suede_rules(staging_copy()) and not helper_answers(staging_copy()):
+        remove(staging_copy())
+        fail("the new policy helper did not answer `{}`, and Claude would not start with it. Nothing was replaced.")
     if os.path.isdir(LOCK_ROOT):
         os.rename(LOCK_ROOT, previous_copy())
     os.rename(staging_copy(), LOCK_ROOT)
@@ -771,6 +789,8 @@ def doctor_checks() -> List[Check]:
         checked("gitleaks installed (secret scanning)", shutil.which("gitleaks") is not None,
                 "run `brew install gitleaks`"),
     ]
+    if "policyHelper" in suede_rules(LOCK_ROOT):
+        checks_run.append(checked("the policy helper answers", helper_answers(LOCK_ROOT), repair))
     if old_plugin_is_left():
         checks_run.append(Check("FAIL", "%s removed" % OLD_PLUGIN, repair))
     if not lib.ROOT:

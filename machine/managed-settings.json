@@ -1,4 +1,8 @@
 {
+  "policyHelper": {
+    "path": "/usr/local/suede/plugin/scripts/policy-helper",
+    "timeoutMs": 10000
+  },
   "permissions": {
     "disableBypassPermissionsMode": "disable",
     "deny": [

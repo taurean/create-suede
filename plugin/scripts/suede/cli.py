@@ -15,7 +15,7 @@ import time
 from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
 
 from . import attestation, backup, checks, clock, finish, gate, home, installation, ledger, lib, lsp, night, notes, \
-    overview, projects, session, sim, terminal, turn, verify
+    overview, projects, rogue, session, sim, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -825,7 +825,15 @@ def last_message(task: dict) -> str:
     return message or "last message unavailable"
 
 
+def cmd_doctor(args) -> None:
+    for line in rogue.lines():
+        print("note " + line)
+    installation.cmd_doctor(args)
+
+
 def cmd_status(_args) -> None:
+    for line in rogue.lines():
+        print("note: " + line)
     reconcile_with_github()
     rows = [(key, value) for key, value in load_tasks().items() if value.get("status") not in FINISHED]
     if not rows:
@@ -2368,7 +2376,8 @@ def build_parser() -> argparse.ArgumentParser:
     setup.add_argument("--sign-commits", action="store_true", help="have Claude's commits signed, as your git signs yours")
     update = add("update", installation.cmd_update, "bring this machine to the npm package's version of Suede")
     update.add_argument("--allow-older", action="store_true", help="also when that version is older")
-    add("doctor", installation.cmd_doctor, "check the installation")
+    add("doctor", cmd_doctor, "check the installation")
+    add(rogue.COMMAND, None, "start one Claude session without Suede's rules; for the person, with their password")
     init = add("init", cmd_init, "add the Suede contract, CI, and git hooks to a project")
     init.add_argument("path", nargs="?", default=".")
     init.add_argument("--cloud", action="store_true", help="also vendor hooks for cloud sessions")
@@ -2391,8 +2400,16 @@ def refuse_when_sandboxed() -> None:
 
 
 def main(argv: Optional[List[str]] = None) -> None:
+    words = sys.argv[1:] if argv is None else argv
+    if words[:1] == [rogue.ROOT_STEP]:
+        rogue.write_pass(words[1:])
+        return
+    if words[:1] == [rogue.COMMAND] and words[1:] not in (["--help"], ["-h"]):  # the rest is for `claude`
+        rogue.open_session(words[1:])
+        return
     parser = build_parser()
     args = parser.parse_args(argv)
+    rogue.refuse_inside(" ".join(filter(None, (args.command, getattr(args, "action", None)))))
     if args.command == "work" and bool(args.repo) == bool(args.project):
         parser.error("work takes <repo> <task> or --project <name> <task>")
     at_night = night.is_night_session(claude_session())

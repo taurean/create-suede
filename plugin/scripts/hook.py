@@ -23,6 +23,7 @@ def session_start(event: dict) -> None:
 
 HOOKS = {
     "guard": guard.run,
+    "merges": guard.run_merges,
     "lint-edit": verify.lint_edit,
     "task-tests": verify.task_tests,
     "stop": stop,
@@ -42,7 +43,7 @@ def main() -> None:
     except SystemExit:
         raise
     except Exception:
-        if name == "guard":
+        if name in ("guard", "merges"):
             lib.block("Blocked by Suede guard: the guard itself failed, so the action is refused.\n"
                       + traceback.format_exc(limit=3))
         traceback.print_exc()
