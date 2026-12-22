@@ -31,6 +31,13 @@ os.environ.pop("REX_BLOCK", None)
 os.environ["PATH"] = os.pathsep.join(folder for folder in os.environ["PATH"].split(os.pathsep)
                                      if not os.path.exists(os.path.join(folder, "rex")))
 
+from suede import passes  # noqa: E402
+
+# The suite also runs in a rogue-mode session, whose pass would have `dispatch`, `work` and `night start` refuse in
+# every test. A program that a test starts from this checkout still sees the pass.
+IN_ROGUE_MODE = sys.platform == "darwin" and passes.inside(os.getpid())
+passes.FOLDER = tempfile.mkdtemp(prefix="suede-test-passes-")
+
 from tests import places  # noqa: E402
 
 subprocess.run = places.remembering(places.git_run)
