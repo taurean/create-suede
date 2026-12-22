@@ -660,26 +660,115 @@ def screen(event: dict) -> Optional[str]:
 
 
 INTERPRETERS = ("python", "node", "perl", "ruby", "osascript")
-MERGE_CLIENTS = {"gh", "suede", "tangled", "tng", "tngl", "knot", "curl", "wget", "http", "https"}
-MERGE_TEXT = re.compile(r"(?i)\bgh\b.{0,80}\bmerge\b|\bsuede\b.{0,80}merge\b|\btangled\b.{0,80}merge|"
-                        r"(mergePullRequest|enablePullRequestAutoMerge|pulls/\S+/merge\b)", re.S)
+HTTP_CLIENTS = {"curl", "wget", "http", "https", "xh"}
+# Tangled's CLI, from `tangled --help` of 0.1.0: `tangled pull merge`, and `pr` is another name for `pull`.
+TANGLED = "tangled"
+MERGE_CLIENTS = {"gh", "suede", TANGLED} | HTTP_CLIENTS
+# The flags that take a value wherever they stand, so the word after one is not a subcommand.
+VALUE_FLAGS = {"gh": {"-R", "--repo"}, TANGLED: {"-R", "--repo", "-u", "--user"}, "suede": {"--root"}}
+PULL_REQUEST = ("pr", "pull")
+# What merges on a host: GitHub's REST endpoints and GraphQL mutations, and the knot's XRPC method.
+ENDPOINTS = (r"\bpulls/[^/\s?#]+/merge\b|/merges\b|\bsh\.tangled\.repo\.merge\b|mergePullRequest|"
+             r"enablePullRequestAutoMerge|enqueuePullRequest")
+MERGE_ENDPOINT = re.compile("(?i)" + ENDPOINTS)
+# A line with none of this cannot be a merge, whatever its variables hold.
+MERGE_HINT = re.compile(r"(?i)merge|enqueuePullRequest")
+MERGE_TEXT = re.compile(r"(?i)\b(gh|tangled)\b.{0,80}\bmerge\b|\bsuede\b.{0,80}merge\b|\b(pr|pull)\s+merge\b|"
+                        + ENDPOINTS, re.S)
+WHOLLY_UNREAD = re.compile(r"\s*(\$\{?[\w@*]+\}?|\$\(.*\)|`.*`|\{\})\s*", re.S)
+REDIRECT = re.compile(r"\d*(<<<|<<|<>|<|>>|>\||>)&?(.*)", re.S)
+STDIN = {"-", "/dev/stdin", "/dev/fd/0"}
+FEEDS_ARGUMENTS = {"xargs", "parallel"}
 
 
-def merges(name: str, args: List[str]) -> bool:
-    """Whether `name args` merges a pull request or switches on a host's auto-merge, or hides whether it does."""
-    words, text = non_flags(args), " ".join(args)
+def unread(word: str) -> bool:
+    """Whether the shell puts something in `word` that the guard cannot see."""
+    return "$" in word or "`" in word or word == "{}"
+
+
+def subcommand_words(name: str, args: List[str]) -> List[str]:
+    words, index = [], 0
+    while index < len(args):
+        if args[index] in VALUE_FLAGS.get(name, ()):
+            index += 1
+        elif not args[index].startswith("-"):
+            words.append(args[index])
+        index += 1
+    return words
+
+
+def merges(name: str, args: List[str], hint: bool) -> bool:
+    """Whether `name args` merges a pull request or switches on a host's auto-merge, or hides whether it does. `hint`
+    says that the line it is in names a merge somewhere."""
+    words, text = subcommand_words(name, args), " ".join(args)
+    from_a_file = any(arg.startswith("@") or "=@" in arg for arg in args)
+    if name in HTTP_CLIENTS:
+        return bool(MERGE_ENDPOINT.search(text)) or (bool(re.search(r"(?i)graphql|xrpc", text))
+                                                     and (from_a_file or (hint and any(map(unread, args)))))
     if name == "suede":
-        return any(word in ("merge", "automerge") for word in words[:3])
-    if name == "gh":
-        if "api" in words[:3]:
-            return "merge" in text.lower() or "--input" in text or bool(re.search(r"=@", text))
-        return "merge" in words if "pr" in words else "alias" in words[:1] and "merge" in text
-    if name in ("curl", "wget", "http", "https"):
-        return bool(re.search(r"(?i)github|tangled|tngl", text)) and "merge" in text.lower()
-    return "merge" in text.lower()
+        return words[:1] in (["merge"], ["automerge"]) or any(map(unread, words[:1]))
+    if any(map(unread, words[:2])):
+        return True
+    if name == TANGLED:
+        if words[:2] == ["util", "api"]:
+            return bool(MERGE_HINT.search(text)) or from_a_file or (hint and any(map(unread, args)))
+        return words[:1] in (["pull"], ["pr"]) and words[1:2] == ["merge"]
+    if words[:1] == ["api"]:
+        if MERGE_ENDPOINT.search(text):
+            return True
+        if "graphql" in words:
+            return "--input" in args or from_a_file or any(
+                arg.startswith("query=") and WHOLLY_UNREAD.fullmatch(arg[len("query="):]) for arg in args)
+        return hint and any(map(unread, args))
+    if words[:1] == ["alias"]:
+        return bool(MERGE_HINT.search(text)) or words[1:2] == ["import"]
+    if words[:2] == ["repo", "edit"]:
+        return any(arg.startswith("--enable-auto-merge") and not arg.endswith("=false") for arg in args)
+    return words[:2] == ["pr", "merge"]
 
 
-def check_merges(command: str) -> bool:
+def without_redirects(args: List[str]) -> List[str]:
+    kept, index = [], 0
+    while index < len(args):
+        found = REDIRECT.fullmatch(args[index])
+        if found:
+            index += 0 if found.group(2) else 1
+        else:
+            kept.append(args[index])
+        index += 1
+    return kept
+
+
+def runs_unread_commands(argv: List[str]) -> bool:
+    """Whether `argv` runs commands that are not in it: a shell that reads them from stdin or from a variable, `eval`
+    or `source` of one, or `xargs` handing the rest to a program that can merge."""
+    names = [os.path.basename(word) for word in argv]
+    if set(names) & FEEDS_ARGUMENTS and set(names) & (MERGE_CLIENTS - HTTP_CLIENTS):
+        return True
+    for index, name in enumerate(names):
+        if name not in SHELLS:
+            continue
+        rest = without_redirects(argv[index + 1:])
+        flags = "".join(arg[1:] for arg in rest if arg.startswith("-") and not arg.startswith("--"))
+        scripts = [arg for arg in rest if not arg.startswith("-") or arg == "-"]
+        if "c" in flags:
+            if scripts and WHOLLY_UNREAD.fullmatch(scripts[0]):
+                return True
+        elif "s" in flags or not scripts or scripts[0] in STDIN or unread(scripts[0]):
+            return True
+    command = strip_prefix(list(argv))
+    if command[:1] == ["eval"]:
+        return any(map(unread, command[1:]))
+    if command[:1] in (["source"], ["."]):
+        rest = without_redirects(command[1:])
+        return not rest or rest[0] in STDIN or unread(rest[0])
+    return False
+
+
+def check_merges(command: str, hint: Optional[bool] = None) -> bool:
+    """Whether `command` merges or could: a line that names a merge and runs something the guard cannot read is taken
+    for one. `hint` is passed on to the commands inside this one."""
+    hint = bool(MERGE_HINT.search(command)) if hint is None else hint
     text = command.replace("\\\n", " ").replace("\n", " ; ")
     try:
         tokens = tokenize(BACKTICK.sub(lambda match: " ; %s ; " % match.group(1), text))
@@ -691,14 +780,19 @@ def check_merges(command: str) -> bool:
             argv.append(token)
             continue
         names = [os.path.basename(word) for word in argv]
-        if any(name in MERGE_CLIENTS and merges(name, argv[index + 1:]) for index, name in enumerate(names)):
+        if hint and (any(map(unread, strip_prefix(list(argv))[:1])) or runs_unread_commands(argv)):
+            return True
+        # Whatever the program is called: a link, an alias or a variable may stand for `gh` or `tangled`.
+        if any(first in PULL_REQUEST and second == "merge" for first, second in zip(argv, argv[1:])):
+            return True
+        if any(name in MERGE_CLIENTS and merges(name, argv[index + 1:], hint) for index, name in enumerate(names)):
             return True
         if any(name in SHELLS or name in ("eval", "su") for name in names) and any(
-                " " in word and check_merges(word) for word in argv):
+                " " in word and check_merges(word, hint) for word in argv):
             return True
-        if any(name.startswith(INTERPRETERS) for name in names) and MERGE_TEXT.search(" ".join(argv)):
+        if any(name.startswith(INTERPRETERS) for name in names) and MERGE_TEXT.search(command):
             return True
-        if any(check_merges(found.group(1)) for found in map(SUBSHELL.search, argv) if found):
+        if any(check_merges(found.group(1), hint) for found in map(SUBSHELL.search, argv) if found):
             return True
         argv = []
     return False
@@ -706,7 +800,9 @@ def check_merges(command: str) -> bool:
 
 def run_merges(event: dict) -> None:
     if event.get("tool_name", "").startswith("mcp__") or check_merges((event.get("tool_input") or {}).get("command", "")):
-        lib.block("Blocked by Suede: nothing merges from a rogue-mode session. The person merges, in their own terminal.")
+        lib.block("Blocked by Suede: nothing merges from a rogue-mode session, and this merges or could. The person "
+                  "merges, in their own terminal. If it is no merge, write the command out: no variable or "
+                  "substitution as the program or its subcommand, and no shell that reads its commands from a pipe.")
 
 
 def run(event: dict) -> None:

@@ -6,6 +6,8 @@ import sys
 import tempfile
 import unittest
 
+from tests import IN_ROGUE_MODE
+
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUEDE = os.path.join(ROOT, "bin", "suede")
 
@@ -60,6 +62,7 @@ class SandboxedRunTest(unittest.TestCase):
         self.read_only(self.state)
         self.assert_told_it_is_sandboxed(self.suede("results", "--repo", self.repo, "--pr", "12"))
 
+    @unittest.skipIf(IN_ROGUE_MODE, "in a rogue-mode session `dispatch` refuses before it looks at the sandbox")
     def test_a_sandboxed_dispatch_says_so_and_records_no_task(self):
         self.read_only(os.path.join(self.state, "state"), self.state)
         brief = os.path.join(self.tmp, "brief.md")
