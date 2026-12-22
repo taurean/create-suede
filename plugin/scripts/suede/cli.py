@@ -1899,7 +1899,8 @@ def cmd_night_start(args) -> None:
              "ends it"))
     if "'AC Power'" not in must(["pmset", "-g", "batt"]):
         fail("no night started: the Mac runs on battery; plug it in and try again")
-    projects = projects_for_the_night()
+    deadline = night.next_at(args.until, now)
+    projects = projects_for_the_night(deadline)
     if last and not night.is_over(last, now):
         print("the keeper of the night that began at %s was killed; ending that night first"
               % night.shown_time(last["started"]))
@@ -1907,7 +1908,7 @@ def cmd_night_start(args) -> None:
         with night.one_at_a_time():
             stop_night_session(last)
         write_night_report(night.settled())
-    tonight = night.begin(night.next_at(args.until, now), args.max_merges, projects, now)
+    tonight = night.begin(deadline, args.max_merges, projects, now)
     lib.log_event("night_started", night=tonight["id"], deadline=tonight["deadline"], max_merges=args.max_merges)
     start_keeper(tonight, place)
     with night.one_at_a_time():
@@ -1919,8 +1920,9 @@ def cmd_night_start(args) -> None:
               % (trouble, night.RETRY_SECONDS // 60))
 
 
-def projects_for_the_night() -> List[str]:
-    """The registered projects that the night may build in; fails when there is none, with what each one lacks."""
+def projects_for_the_night(deadline: int) -> List[str]:
+    """The registered projects that the night may build in; fails when there is none, with what each one lacks, or when
+    Suede's login would end before the night does and one of them needs it."""
     qualified, lacking, events = [], [], ledger.read_events()
     for name in sorted(read_projects()):
         try:
@@ -1933,8 +1935,16 @@ def projects_for_the_night() -> List[str]:
             lacking.append("%s:\n    - %s" % (name, "\n    - ".join(blockers[gate.STANDARD])))
         else:
             qualified.append(name)
+    if any(map(wants_nights_on_tangled, read_projects().values())):
+        trouble = tangled_login.trouble_before(deadline + night.FINISHING_HOURS * 3600)
+        if trouble:
+            fail("no night started: " + trouble)
     return qualified or fail("no night started: no project qualifies.\n  " + "\n  ".join(
         lacking or ["no project is registered"]))
+
+
+def wants_nights_on_tangled(checkout: str) -> bool:
+    return installation.is_on_tangled(checkout) and night.switched_on(lib.load_contract(checkout), datetime.date.today())
 
 
 def start_keeper(tonight: dict, place: TextIO) -> None:
@@ -2111,7 +2121,10 @@ def write_night_report(tonight: dict) -> None:
                   and (task["project"], task["task"]) == (pick.project, pick.task)][-1]
         waiting.append(night.Waiting(pick, pr, night.waiting_because(tonight, pick, pr, events, worker,
                                                                      shown_status(worker), last_message(worker))))
-    short, full = night.report(tonight, merged, waiting, events, night.keeper_lives(), int(time.time()))
+    projects = read_projects()
+    trouble = tangled_login.known_trouble(time.time()) \
+        if any(installation.is_on_tangled(projects.get(name, "")) for name in tonight["projects"]) else None
+    short, full = night.report(tonight, merged, waiting, events, night.keeper_lives(), int(time.time()), trouble)
     path = lib.state_path("nights", tonight["id"] + ".md")
     with open(path, "w") as handle:
         handle.write("\n".join(full) + "\n")
