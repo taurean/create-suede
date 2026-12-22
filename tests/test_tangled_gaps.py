@@ -3,8 +3,8 @@ import json
 import os
 import unittest
 
-from suede import host, identity
-from tests.tangled import WithTangled, commit, environment, git, layout_with_a_pull_request, stand_in
+from suede import host
+from tests.tangled import SUEDE, Everyone, WithTangled, commit, environment, git, layout_with_a_pull_request
 from tests.test_checks_and_gate import GOOD_BODY
 from tests.test_tangled_commands import CommandTest
 
@@ -30,8 +30,7 @@ def layout_with_gaps(base):
     commit(worktree, "suede.json", with_limit(45))
     head = commit(worktree, "cart.py", MARKED)
     git(worktree, "push", "-q", "-f", "origin", "HEAD:refs/heads/worktree-list", env=env)
-    stand_in.answer(["pull", "resubmit", "1", "--head", head, "--repo", "ada.example/pantry"],
-                    dict(env, TANGLED_STATE_DIR=os.path.join(base, "state", identity.LOGIN)), None)
+    Everyone(env["STAND_IN_TANGLED"]).submits(SUEDE, "1", head)
 
 
 class GapTest(WithTangled):

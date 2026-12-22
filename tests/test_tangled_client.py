@@ -13,11 +13,11 @@ from unittest import mock
 from suede import identity, lib, tangled_client, tangled_session
 from suede.host_types import Failure, NoAccess, NotFound, Offline, SignedOut, Unfinished, Unreadable
 from tests import services
-from tests.tangled import ADA, AS_SUEDE, BOB, STUDIO, SUEDE, stand_in
+from tests.tangled import ADA, AS_SUEDE, BOB, STAND_IN, STUDIO, SUEDE, on_services, send, stand_in
 
 TICKET = tangled_client.TICKET
 ATTESTATION = tangled_client.ATTESTATION
-KNOT, OLD_KNOT = services.services.KNOT, services.services.OLD_KNOT
+KNOT, OLD_KNOT = stand_in.KNOT, stand_in.OLD_KNOT
 AT_ONCE = multiprocessing.get_context("fork")
 
 
@@ -42,8 +42,7 @@ class OnServices(unittest.TestCase):
         env = {name: "" for name in ("CLAUDE_CODE_SESSION_ID", "CLAUDECODE", identity.SWITCH)}
         for patcher in (mock.patch.dict(os.environ, dict(env, STAND_IN_TANGLED=self.folder)),
                         mock.patch.object(lib, "STATE_DIR", self.state),
-                        mock.patch.object(tangled_client, "send", services.send),
-                        *(() if self.signs else services.without_signatures())):
+                        *on_services(self.signs)):
             patcher.start()
             self.addCleanup(patcher.stop)
         os.makedirs(self.state)
@@ -76,7 +75,7 @@ class OnServices(unittest.TestCase):
 
     def repository(self, name="diary", **facts):
         """A private repository of Ada's, or with `visibility="public"` one that everyone sees."""
-        made = self.client().create_private(KNOT, name)
+        made = self.client().create(KNOT, name, is_private=True)
         path = "repositories/ada.example.%s.json" % name
         self.file(path, dict(self.file(path), **facts))
         return self.client().repository_at(made.did)
@@ -88,7 +87,7 @@ class OnServices(unittest.TestCase):
 class SessionTest(OnServices):
     def ends_now(self, on_this_mac):
         """The access token ends, and this Mac knows it by the clock, or only once the server says so."""
-        services.services.change_sessions(self.folder, "ada.example", ends=0)
+        stand_in.change_sessions(self.folder, "ada.example", ends=0)
         path = os.path.join(self.state, "tangled-logins", "person", ADA + ".json")
         held = stand_in.load(path)
         if on_this_mac:
@@ -124,7 +123,7 @@ class SessionTest(OnServices):
 
     def test_nobody_signed_in(self):
         with self.as_suede():
-            for ask in (lambda: self.client().repository(ADA, "pantry"), lambda: self.client().create_private(KNOT, "x")):
+            for ask in (lambda: self.client().repository(ADA, "pantry"), lambda: self.client().create(KNOT, "x", is_private=True)):
                 with self.assertRaises(SignedOut) as stopped:
                     ask()
                 self.assertEqual(str(stopped.exception), "Suede is not signed in to Tangled. The person runs `suede setup "
@@ -151,7 +150,7 @@ class SessionTest(OnServices):
     def test_a_login_that_ended_does_not_make_another_account_act(self):
         services.sign_in(self.folder, "studio.example")
         self.assertEqual(self.client().session.did, STUDIO)
-        services.services.change_sessions(self.folder, "studio.example", ends=0, ended=True)
+        stand_in.change_sessions(self.folder, "studio.example", ends=0, ended=True)
         for _ in range(2):
             with self.assertRaisesRegex(SignedOut, "@studio.example"):
                 self.client().repository(ADA, "pantry")
@@ -182,7 +181,7 @@ class WhereTest(OnServices):
     def test_a_handle_that_nobody_has_and_one_that_its_account_does_not_claim(self):
         with self.assertRaisesRegex(NotFound, "there is no account @nobody.example"):
             tangled_client.account("nobody.example")
-        with mock.patch.object(services.services.Services, "did", lambda *_: BOB), \
+        with mock.patch.object(stand_in.Services, "did", lambda *_: BOB), \
                 self.assertRaisesRegex(NotFound, "@ada.example leads to, did:plc:bob, does not go by that name"):
             tangled_client.account("ada.example")
 
@@ -229,7 +228,7 @@ class RecordTest(OnServices):
 
     def test_a_write_whose_attestation_fails_says_that_it_is_saved(self):
         client, repository = self.client(), self.repository()
-        real = services.send
+        real = send
 
         def without_the_pocket(verb, url, headers, body=None):
             if "pocket.putRecord" in url and ATTESTATION.encode() in (body or b""):
@@ -282,15 +281,15 @@ class PrivateRepositoryTest(OnServices):
 
     def test_a_knot_that_cannot_keep_it_private_and_a_name_that_is_taken_make_nothing(self):
         with self.assertRaisesRegex(Failure, "knot.old.example cannot hold private repositories. Nothing was made"):
-            self.client().create_private(OLD_KNOT, "diary")
+            self.client().create(OLD_KNOT, "diary", is_private=True)
         self.assertFalse(os.path.exists(os.path.join(self.folder, "repositories")))
         self.repository()
         with self.assertRaisesRegex(Failure, "you already have a private repository Diary on Tangled"):
-            self.client().create_private(KNOT, "Diary")
+            self.client().create(KNOT, "Diary", is_private=True)
         self.assertEqual(os.listdir(os.path.join(self.folder, "repositories")), ["ada.example.diary.json"])
 
     def test_one_that_cannot_be_listed_is_not_left_behind(self):
-        real = services.send
+        real = send
 
         def with_a_full_pocket(verb, url, headers, body=None):
             if "pocket.putRecord" in url:
@@ -299,7 +298,7 @@ class PrivateRepositoryTest(OnServices):
 
         with mock.patch.object(tangled_client, "send", with_a_full_pocket), \
                 self.assertRaisesRegex(Failure, "refused with 500: no space left"):
-            self.client().create_private(KNOT, "diary")
+            self.client().create(KNOT, "diary", is_private=True)
         self.assertEqual(os.listdir(os.path.join(self.folder, "repositories")), [])
 
 
@@ -365,7 +364,7 @@ class SendTest(unittest.TestCase):
 
     def test_the_stand_in_answers_only_for_a_scratch_disk(self):
         with tempfile.TemporaryDirectory() as folder:
-            env = {tangled_client.STAND_IN: services.SERVICES, "STAND_IN_TANGLED": folder}
+            env = {tangled_client.STAND_IN: STAND_IN, "STAND_IN_TANGLED": folder}
             with mock.patch.dict(os.environ, env):
                 with mock.patch.object(lib, "ROOT", folder):
                     said = tangled_client.send("GET", tangled_client.DIRECTORY + "/" + ADA, {})

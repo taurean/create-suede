@@ -5,22 +5,22 @@ import importlib.util
 import os
 import subprocess
 import tempfile
+import time
 import unittest
 import urllib.error
 import urllib.request
 from unittest import mock
 
-from suede import installation, lib, tangled, tangled_client, tangled_login, tangled_session
+from suede import installation, lib, tangled, tangled_login, tangled_session
 from tests import services
 from tests.machine import ScratchMachine, read, write
-from tests.tangled import ADA, AS_SUEDE, PASSWORD, STAND_IN, SUEDE, environment, git, stand_in, start
+from tests.tangled import ADA, AS_SUEDE, STAND_INS, SUEDE, environment, git, on_services, stand_in, without_signatures
 
-BREW = "`brew tap tangled/tap https://tangled.org/tangled.org/homebrew-tap && brew install tangled/tap/tangled`"
 REAL_RUN = tangled_login.run_program
 
 
 def load_ssh():
-    loader = importlib.machinery.SourceFileLoader("stand_in_ssh", os.path.join(os.path.dirname(STAND_IN), "ssh"))
+    loader = importlib.machinery.SourceFileLoader("stand_in_ssh", os.path.join(STAND_INS, "ssh"))
     module = importlib.util.module_from_spec(importlib.util.spec_from_loader("stand_in_ssh", loader))
     loader.exec_module(module)
     return module
@@ -62,16 +62,13 @@ class OnTangled(ScratchMachine):
         env = environment(self.tmp)
         self.tangled = env["STAND_IN_TANGLED"]
         self.projects = os.path.join(self.tmp, "projects.json")
-        self.login = os.path.join(lib.STATE_DIR, "tangled")
         self.browser = services.Browser(self.tangled)
         for patcher in (mock.patch.dict(os.environ, dict(env, SUEDE_PROJECTS=self.projects)),
-                        mock.patch.object(tangled, "start", start),
-                        mock.patch.object(tangled_login, "run_program", run_program),
-                        mock.patch.object(tangled_client, "send", services.send)):
+                        mock.patch.object(tangled_login, "run_program", run_program), *on_services()):
             patcher.start()
             self.addCleanup(patcher.stop)
         self.addCleanup(tangled.forget)
-        stand_in.answer(["auth", "login", "ada.example", "--password", PASSWORD], env)
+        stand_in.Services(self.tangled).make(ADA, "pantry")
         self.change_account(keys=[read(self.key() + ".pub")])
 
     def run_program(self, command, **options):
@@ -164,8 +161,7 @@ class SignInTest(OnTangled):
         git(home, "init", "-q", "pantry")
         git(os.path.join(home, "pantry"), "remote", "add", "origin", "git@tangled.org:ada.example/pantry")
         stand_in.save(self.projects, {"pantry": os.path.join(home, "pantry")})
-        places = [os.path.join(home, name) for name in (".ssh", ".local", "pantry", ".suede/tangled-logins/person")] + [
-            os.path.join(self.tangled, "login")]
+        places = [os.path.join(home, name) for name in (".ssh", ".local", "pantry", ".suede/tangled-logins/person")]
 
         def theirs():
             return [contents(place) for place in places] + [read(home, ".gitconfig")]
@@ -180,7 +176,7 @@ class LoginThatStaysTest(OnTangled):
 
     def setUp(self):
         super().setUp()
-        for patcher in services.without_signatures():
+        for patcher in without_signatures():
             patcher.start()
             self.addCleanup(patcher.stop)
         self.sign_in("--key", self.key())
@@ -307,30 +303,36 @@ class DoctorTest(OnTangled):
     def setUp(self):
         super().setUp()
         self.set_up()
+        for patcher in without_signatures():
+            patcher.start()
+            self.addCleanup(patcher.stop)
 
-    def assert_says(self, *expected):
-        """What it says of Tangled: the state, and what clears it."""
+    def says(self):
+        """Each of its lines about Tangled: the state, the login, and what clears it."""
         tangled.forget()
         with self.running_from(self.lock):
-            found = {check.label: (check.state, check.advice) for check in installation.doctor_checks()}
-        self.assertEqual((found["tangled installed"], found["Suede signed in to Tangled"]), expected)
+            return [tuple(check) for check in installation.doctor_checks() if "signed in to Tangled" in check.label]
 
     def assert_each_says_what_clears_it(self, state):
-        installed = ("ok", "")
-        self.missing = {"tangled"}
-        self.assert_says((state, "run " + BREW), (state, "not known without `tangled`"))
-        self.missing = set()
-        self.assert_says(installed, (state, "run `suede setup --tangled <handle> --key <path>`"))
+        suede, person = "Suede signed in to Tangled", "you signed in to Tangled"
+        self.assertEqual(self.says(), [(state, suede, "run `suede setup --tangled <handle> --key <path>`"),
+                                       (state, person, "run `suede login <handle>`")])
         self.sign_in("--key", self.key())
-        stand_in.answer(["auth", "login", "suede.example", "--password", PASSWORD],
-                        dict(os.environ, TANGLED_STATE_DIR=self.login))
-        self.assert_says(installed, ("ok", ""))
-        logins = os.path.join(self.login, "accounts.json")
-        stand_in.save(logins, [dict(login, status="expired") for login in stand_in.load(logins)])
-        self.assert_says(installed, (state, "the login of @suede.example has ended; run `suede setup --tangled "
-                                            "suede.example`"))
+        for handle in ("ada.example", "studio.example"):
+            self.log_in(handle)
+        found, expected = self.says(), time.strftime("until about %a %d %b at ", time.localtime(time.time() + 14 * 86400))
+        self.assertEqual([(each[0], each[2]) for each in found], [("ok", "")] * 3)
+        for (_, label, _), start in zip(found, (suede + " as @suede.example, ", person + " as @studio.example, ",
+                                                person + " as @ada.example, ")):
+            self.assertTrue(label.startswith(start + expected), label)
+        for handle in ("suede.example", "studio.example"):
+            stand_in.change_sessions(self.tangled, handle, ends=0, ended=True)
+        ended = [(state, suede + " as @suede.example", "the login has ended; run `suede setup --tangled suede.example`"),
+                 (state, person + " as @studio.example", "the login has ended; run `suede login studio.example`")]
+        self.assertEqual(self.says(), ended + found[2:])
         write(self.tangled, "offline", "")
-        self.assert_says(installed, (state, "Tangled could not be reached, so whether Suede is signed in is not known"))
+        away = "Tangled could not be reached: pds.example did not answer, so whether the login holds is not known"
+        self.assertEqual(self.says(), ended + [(state, person + " as @ada.example", away)])
 
     def test_without_a_project_on_tangled_it_only_notes(self):
         stand_in.save(self.projects, {"gone": os.path.join(self.tmp, "gone")})
@@ -342,6 +344,13 @@ class DoctorTest(OnTangled):
         git(pantry, "remote", "add", "origin", "git@tangled.org:ada.example/pantry")
         stand_in.save(self.projects, {"pantry": pantry})
         self.assert_each_says_what_clears_it("FAIL")
+
+    def test_a_login_that_the_tangled_program_made_is_left_alone_and_the_command_for_a_new_one_is_named(self):
+        write(lib.STATE_DIR, "tangled.json", lib.json_text({"handle": "suede.example", "did": SUEDE, "key": self.key()}))
+        write(lib.STATE_DIR, "tangled/accounts.json", "[]")
+        self.assertEqual(self.says()[0], ("note", "Suede signed in to Tangled", "run `suede setup --tangled suede.example`"))
+        self.sign_in()
+        self.assertEqual((self.code, read(lib.STATE_DIR, "tangled/accounts.json")), (0, "[]"))
 
 
 if __name__ == "__main__":

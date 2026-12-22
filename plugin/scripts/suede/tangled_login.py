@@ -7,10 +7,11 @@ import shlex
 import subprocess
 import sys
 import tempfile
+import time
 from typing import Callable, List, NamedTuple, NoReturn, Optional, Tuple
 
 from . import git_access, host_choice, identity, lib, tangled, tangled_session
-from .host_types import Failure, NotInstalled, Offline, SignedOut
+from .host_types import Failure, Offline, SignedOut
 
 HOST = "tangled.org"
 KEYS_PAGE = "https://tangled.org/settings/keys/new"
@@ -146,24 +147,78 @@ def in_browser(handle: str, keep: Callable[[dict], None], otherwise: str) -> str
         stop("@%s was not signed in to Tangled: %s. %s" % (handle, failure, otherwise))
 
 
-# `suede doctor`
+# `suede doctor` and the nights
 
 
-def sign_in_advice() -> Optional[str]:
-    """What to do before Suede can act on Tangled, or None when its login holds."""
+class Checked(NamedTuple):
+    """A login that there should be: what `suede doctor` calls it, and what to do about it if anything."""
+    label: str
+    advice: str
+
+
+def suedes_login() -> Optional[tangled_session.Login]:
     account = identity.recorded()
-    if not account:
-        return "run `%s`" % identity.SETUP
+    with identity.acting_as_suede():
+        return next((login for login in tangled_session.logins() if account and login.did == account.did), None)
+
+
+def setup_command() -> str:
+    account = identity.recorded()
+    return "suede setup --tangled " + account.handle if account else identity.SETUP
+
+
+def trouble_before(end: float) -> Optional[str]:
+    """What `known_trouble` finds, once Tangled was asked whether it has ended Suede's login early."""
     try:
         with identity.acting_as_suede():
             tangled.acting_did()
-    except Offline as failure:
-        return "%s, so whether Suede is signed in is not known" % failure
-    except SignedOut:
-        return "the login of @%s has ended; run `suede setup --tangled %s`" % (account.handle, account.handle)
+    except SignedOut:  # which is on record now
+        pass
     except Failure as failure:
         return str(failure)
-    return None
+    return known_trouble(end)
+
+
+def known_trouble(end: float) -> Optional[str]:
+    """Why Suede cannot act on Tangled for a night with this end, as far as this Mac knows, and what to run."""
+    login = suedes_login()
+    if login and not login.has_ended and login.ends >= end:
+        return None
+    if not login:
+        what = "Suede is not signed in to Tangled"
+    elif login.has_ended:
+        what = "Suede's login on Tangled has ended"
+    else:
+        what = "Suede's login on Tangled ends about %s, before the night does" % shown_moment(login.ends)
+    return "%s. Run `%s`" % (what, setup_command())
+
+
+def shown_moment(moment: float) -> str:
+    return time.strftime("%a %d %b at %H:%M", time.localtime(moment))
+
+
+def checked_logins() -> List[Checked]:
+    """Suede's login, then each of the person's. Those are not Suede's to look at, so it sees its own alone."""
+    with identity.acting_as_suede():
+        found = [_checked("Suede signed in to Tangled", suedes_login(), setup_command())]
+    if not identity.is_suede():
+        found += [_checked("you signed in to Tangled", each, "suede login " + each.handle)
+                  for each in tangled_session.logins()] \
+            or [_checked("you signed in to Tangled", None, "suede login <handle>")]
+    return found
+
+
+def _checked(label: str, login: Optional[tangled_session.Login], command: str) -> Checked:
+    if not login:
+        return Checked(label, "run `%s`" % command)
+    label += " as @" + login.handle
+    try:
+        tangled.acting_did(login.did)
+    except SignedOut:
+        return Checked(label, "the login has ended; run `%s`" % command)
+    except Failure as failure:
+        return Checked(label, "%s, so whether the login holds is not known" % failure)
+    return Checked("%s, until about %s" % (label, shown_moment(login.ends)), "")
 
 
 # `suede init`, `suede add` and `suede move`
@@ -177,7 +232,7 @@ def asked_of_suede(checkout: str) -> Tuple[Optional[str], bool]:
             with identity.acting_as_suede():
                 git_access.check(checkout)
         return trouble, True
-    except (Offline, NotInstalled) as failure:
+    except Offline as failure:
         return str(failure), False
     except Failure as failure:
         return str(failure), True

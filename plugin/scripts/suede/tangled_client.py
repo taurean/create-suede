@@ -5,36 +5,53 @@ A knot, a spindle and the index take a token that is good for one method for a m
 What someone writes on a knot counts as theirs only with an attestation: in public on their own server, or for a private
 repository in the pocket, the index's store for what nobody else may see.
 """
+import base64
 import calendar
+import contextlib
+import contextvars
 import datetime
+import functools
 import http.client
+import importlib.machinery
+import importlib.util
 import json
 import os
 import random
 import re
-import subprocess
 import time
 import urllib.parse
 import urllib.request
-from typing import Any, Callable, Dict, List, NamedTuple, Optional
+from typing import Any, Callable, Dict, Iterator, List, NamedTuple, Optional
 
-from . import identity, lib
+from . import identity, lib, tangled_stream
 from .host_types import Failure, NoAccess, NotFound, Offline, SignedOut, Unfinished, Unreadable
 
 INDEX = "api.tangled.org"
+# Tangled's own knot for new repositories, and the one that most are on.
+KNOT = "knot1.tangled.sh"
 POCKET = "did:web:tangled.org#tangled_pocket"
 DIRECTORY = "https://plc.directory"
 # What stands before the knots refuses the name that Python gives itself.
 USER_AGENT = "suede"
 SECONDS = 30
 TOKEN_SECONDS = 60
-# Names a program that answers in Tangled's place, for trying Suede out under `--root`.
+# The moment by which an answer has to be there, for a caller that waits for a list only so long.
+UNTIL: "contextvars.ContextVar[Optional[float]]" = contextvars.ContextVar("until", default=None)
+# A CI does not know a repository at once that was made a moment ago.
+DECLARED_AFTER = (2, 5)
+PAGE = 1000
+# Names a file of Python that answers in Tangled's place, for trying Suede out under `--root`.
 STAND_IN = "SUEDE_STAND_IN_FOR_TANGLED"
 
 MANIFEST = "org.tangled.repo.manifest"
 DECLARATION = "org.tangled.repo.declaration"
 ATTESTATION = "org.tangled.graph.attestation"
 TICKET = "org.tangled.track.ticket"
+COMMENT = "org.tangled.feed.comment"
+LABEL = "org.tangled.label.definition"
+COLLABORATOR = "org.tangled.graph.collaborator"
+SUBMIT = "org.tangled.review.submitPatch"
+LOGS = "org.tangled.ci.subscribePipelineLogs"
 HOLDS_PRIVATE = "knot-private-repos"
 # The knot stamps this on what it holds, and does not take it back.
 EDITOR = "x-tngl-editor"
@@ -89,20 +106,58 @@ class EveryAnswer(urllib.request.HTTPErrorProcessor):
 OPENER = urllib.request.build_opener(EveryAnswer)
 
 
+@contextlib.contextmanager
+def within(seconds: float) -> Iterator[None]:
+    """Whatever is asked in the block, answers that are not there after `seconds` count as Tangled being offline."""
+    before = UNTIL.set(time.monotonic() + seconds)
+    try:
+        yield
+    finally:
+        UNTIL.reset(before)
+
+
 def send(verb: str, url: str, headers: Dict[str, str], body: Optional[bytes] = None) -> Response:
     """Every request goes through here. Raises Offline when nothing answers; any answer, a refusal too, is returned."""
-    host = urllib.parse.urlsplit(url).hostname
-    if not url.startswith("https://"):  # accounts choose the addresses of their servers
-        raise Unreadable("Tangled names an address that Suede does not use, because it is not https: %s" % url)
+    host = _host_in(url)
     program = stand_in()
     if program:
         return _asked_of(program, verb, url, headers, body)
+    left = min(SECONDS, (UNTIL.get() or float("inf")) - time.monotonic())
+    if left <= 0:
+        raise unreached(host)
     request = urllib.request.Request(url, body, dict(headers, **{"User-Agent": USER_AGENT}), method=verb)
     try:
-        with OPENER.open(request, timeout=SECONDS) as answer:
+        with OPENER.open(request, timeout=left) as answer:
             return _response(answer.status, answer.headers, answer.read())
     except (OSError, http.client.HTTPException):
         raise unreached(host)
+
+
+def listen(url: str, headers: Dict[str, str]) -> List[bytes]:
+    """The messages of a stream, which goes through here as every other request goes through `send`."""
+    host = _host_in(url)
+    program = stand_in()
+    if program:
+        return heard(_asked_of(program, "GET", url, headers, None), host)
+    try:
+        return tangled_stream.messages(url, headers, USER_AGENT)
+    except tangled_stream.Refused as refused:
+        raise failure_of(Response(refused.status, {}, refused.body), host)
+    except (OSError, http.client.HTTPException):
+        raise unreached(host)
+
+
+def heard(answer: Response, host: str) -> List[bytes]:
+    """The messages in the answer of a stand-in, which opens no stream."""
+    if answer.status != 200:
+        raise failure_of(answer, host)
+    return [base64.urlsafe_b64decode(each + "=" * (-len(each) % 4)) for each in json.loads(answer.body)]
+
+
+def _host_in(url: str) -> str:
+    if not url.startswith("https://"):  # accounts choose the addresses of their servers
+        raise Unreadable("Tangled names an address that Suede does not use, because it is not https: %s" % url)
+    return urllib.parse.urlsplit(url).hostname or ""
 
 
 def _response(status: int, headers, body: bytes) -> Response:
@@ -118,13 +173,19 @@ def stand_in() -> Optional[str]:
     return os.environ.get(STAND_IN) if lib.ROOT else None
 
 
+@functools.lru_cache(maxsize=None)
+def _loaded(program: str):
+    loader = importlib.machinery.SourceFileLoader("stand_in_for_tangled", program)
+    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
+    loader.exec_module(module)
+    return module
+
+
 def _asked_of(program: str, verb: str, url: str, headers: Dict[str, str], body: Optional[bytes]) -> Response:
-    asked = json.dumps({"verb": verb, "url": url, "headers": headers, "body": (body or b"").decode()})
-    said = subprocess.run([program], input=asked, stdout=subprocess.PIPE, universal_newlines=True, check=True).stdout
-    answer = json.loads(said)
-    if answer is None:
+    found = _loaded(program).answer(os.environ["STAND_IN_TANGLED"], verb, url, headers, (body or b"").decode())
+    if found is None:
         raise unreached(urllib.parse.urlsplit(url).hostname)
-    return _response(answer["status"], answer["headers"], answer["body"].encode())
+    return _response(found[0], found[1], found[2].encode())
 
 
 def fields_of(answer: Response, host: str) -> dict:
@@ -140,12 +201,16 @@ def fields_of(answer: Response, host: str) -> dict:
 
 def xrpc(verb: str, host: str, method: str, params: Optional[dict] = None, body: Optional[dict] = None,
          headers: Optional[Dict[str, str]] = None) -> dict:
-    url = "https://%s/xrpc/%s" % (host, method) + ("?" + urllib.parse.urlencode(params) if params else "")
+    url = _address(host, method, params)
     data = None if body is None else json.dumps(body).encode()
     answer = send(verb, url, dict(headers or {}, **({"Content-Type": "application/json"} if data else {})), data)
     if answer.status != 200:
         raise failure_of(answer, host)
     return fields_of(answer, host)
+
+
+def _address(host: str, method: str, params: Optional[dict]) -> str:
+    return "https://%s/xrpc/%s" % (host, method) + ("?" + urllib.parse.urlencode(params, doseq=True) if params else "")
 
 
 def failure_of(answer: Response, host: str) -> Failure:
@@ -292,10 +357,27 @@ class Client:
 
     def index(self, method: str, params: dict) -> dict:
         """A question to the index, which shows a private repository only to a viewer who may see it."""
+        return xrpc("GET", INDEX, method, params, headers={"x-tangled-viewer": self.viewer()})
+
+    def viewer(self) -> str:
+        """The token that says to the index who asks. Raises SignedOut when the login no longer holds."""
         if self._viewer_ends < time.time() + TOKEN_SECONDS:
             made = self.signed("POST", INDEX, did_of_host(INDEX), "org.tangled.temp.viewer.createToken")
             self._viewer, self._viewer_ends = readable(lambda: (made["token"], seconds_of(made["expiresAt"])), INDEX)
-        return xrpc("GET", INDEX, method, params, headers={"x-tangled-viewer": self._viewer})
+        return self._viewer
+
+    def listed(self, method: str, params: dict, most: int = PAGE) -> List[dict]:
+        """At most the first `most` of what the index lists, newest first."""
+        found: List[dict] = []
+        cursor = None
+        while len(found) < most:
+            said = self.index(method, dict(params, limit=min(PAGE, most - len(found)), order="desc",
+                                           **({"cursor": cursor} if cursor else {})))
+            found += readable(lambda: said["items"], INDEX)
+            cursor = said.get("cursor")
+            if not cursor:
+                break
+        return found
 
     # Repositories
 
@@ -310,29 +392,72 @@ class Client:
         found = self.record(knot, "at://%s/%s/self" % (did, MANIFEST))
         return readable(lambda: _repository(did, knot, found["value"]), knot)
 
-    def create_private(self, knot: str, name: str) -> Repository:
-        """An older knot makes public what it is asked to keep private, so one that does not say that it can is not
-        asked."""
-        described = xrpc("GET", knot, "org.tangled.knot.describeKnot")
-        if HOLDS_PRIVATE not in described.get("capabilities", []):
-            raise Failure("%s cannot hold private repositories. Nothing was made" % knot)
-        if self.private_repository(name):
-            raise Failure("you already have a private repository %s on Tangled. Nothing was made" % name)
+    def create(self, knot: str, name: str, is_private: bool, spindle: Optional[str] = None,
+               branch: str = "main") -> Repository:
+        """`spindle` is the host that runs its CI. An older knot makes public what it is asked to keep private, so one
+        that does not say that it can is not asked."""
+        if is_private:
+            described = xrpc("GET", knot, "org.tangled.knot.describeKnot")
+            if HOLDS_PRIVATE not in described.get("capabilities", []):
+                raise Failure("%s cannot hold private repositories. Nothing was made" % knot)
+            if self.private_repository(name):
+                raise Failure("you already have a private repository %s on Tangled. Nothing was made" % name)
         now = timestamp()
-        made = self.signed("POST", knot, did_of_host(knot), "org.tangled.repo.createRepo",
-                           body={"name": name, "private": True, "createdAt": now})
-        repository = Repository(readable(lambda: made["did"], knot), self.session.did, name, knot, None, True)
+        body = {"name": name, "createdAt": now, "defaultBranch": branch}
+        if is_private:
+            body["private"] = True
+        if spindle:
+            body["spindle"] = did_of_host(spindle)
+        made = self.signed("POST", knot, did_of_host(knot), "org.tangled.repo.createRepo", body=body)
+        repository = Repository(readable(lambda: made["did"], knot), self.session.did, name, knot, spindle, is_private)
+        declared = {"collection": DECLARATION, "rkey": name.lower(), "record": {
+            "$type": DECLARATION, "repo": repository.did, "createdAt": now}}
         try:
-            self._pocket("POST", "putRecord", body={"collection": DECLARATION, "rkey": name.lower(), "record": {
-                "$type": DECLARATION, "repo": repository.did, "createdAt": now}})
+            if is_private:
+                self._pocket("POST", "putRecord", body=declared)
+            else:
+                self.session.ask("POST", "com.atproto.repo.createRecord", body=dict(declared, repo=self.session.did))
         except BaseException as stopped:
             try:
                 self.delete(repository)
             except Failure as failure:
-                raise Unfinished("the private repository %s was made on %s, but Tangled does not list it, and it could "
-                                 "not be deleted again (%s). It is %s" % (name, knot, failure, repository.did)) from stopped
+                raise Unfinished("the repository %s was made on %s, but Tangled does not list it, and it could not be "
+                                 "deleted again (%s). It is %s" % (name, knot, failure, repository.did)) from stopped
             raise
         return repository
+
+    def declare(self, repository: Repository) -> None:
+        """Has its CI run for a private repository. For a public one it does so by itself."""
+        host = repository.spindle or ""
+        for seconds in DECLARED_AFTER + (None,):
+            try:
+                self.signed("POST", host, did_of_host(host), "org.tangled.ci.declareRepo", body={"repo": repository.did})
+                return
+            except NoAccess:
+                failure: Failure = NoAccess("%s does not see the repository yet" % host)
+            except Offline as unreached_yet:
+                failure = unreached_yet
+            if seconds is None:
+                raise failure
+            time.sleep(seconds)
+
+    def let_in(self, repository: Repository, did: str) -> None:
+        """Makes the account a collaborator, who may read and push."""
+        self.signed("POST", repository.knot, repository.did, "com.atproto.repo.createRecord", body={
+            "repo": repository.did, "collection": COLLABORATOR, "rkey": did, "record": {
+                "$type": COLLABORATOR, "createdAt": timestamp()}})
+
+    def spaces(self, knot: str) -> List[str]:
+        """The DIDs of the private repositories on a knot that this account may see."""
+        found: List[str] = []
+        cursor = None
+        while True:
+            said = self.signed("GET", knot, did_of_host(knot), "org.tangled.space.listSpaces",
+                               dict({"limit": PAGE}, **({"cursor": cursor} if cursor else {})))
+            found += readable(lambda: [each["uri"] for each in said["spaces"]], knot)
+            cursor = said.get("cursor")
+            if not cursor:
+                return found
 
     def delete(self, repository: Repository) -> None:
         """For good. The knot answers alike for a repository that it does not show, so it is asked for it afterwards."""
@@ -364,6 +489,39 @@ class Client:
             return None
         return readable(lambda: found["value"]["repo"], INDEX)
 
+    # CI
+
+    def pipelines(self, repository: Repository, commits: List[str], trigger: str, limit: int) -> List[dict]:
+        """The runs of the commits, or of any without one, that this kind of event started. None where nothing runs CI."""
+        if not repository.spindle:
+            return []
+        method = "org.tangled.ci.queryPipelines"
+        said = xrpc("GET", repository.spindle, method, dict(
+            {"repo": repository.did, "triggers": [trigger], "limit": limit}, **({"commits": commits} if commits else {})),
+            headers=self._as_reader(repository, method))
+        return readable(lambda: said["pipelines"], repository.spindle)
+
+    def log(self, repository: Repository, pipeline: str, workflow: str) -> List[dict]:
+        """What a run printed: the start and the end of each step, and every piece of text with its `stream`."""
+        host = repository.spindle or ""
+        address = _address(host, LOGS, {"repo": repository.did, "pipeline": pipeline, "workflows": [workflow]})
+        frames = []
+        for message in listen(address, self._as_reader(repository, LOGS)):
+            head, body = readable(lambda: tangled_stream.decoded(message), host)
+            if head.get("op") == -1:
+                raise Failure("%s sent no log: %s" % (host, body.get("message") or body.get("error")))
+            frames.append(body)
+        return frames
+
+    def _as_reader(self, repository: Repository, method: str) -> Dict[str, str]:
+        """The CI of a private repository answers whoever its knot vouches for, and that of a public one everybody."""
+        if not repository.is_private:
+            return {}
+        minted = self.signed("POST", repository.knot, repository.did, "org.tangled.repo.mintToken", body={
+            "repo": repository.did, "aud": did_of_host(repository.spindle or ""), "lxm": method,
+            "exp": int(time.time()) + TOKEN_SECONDS - 5})
+        return {"Authorization": "Bearer " + readable(lambda: minted["token"], repository.knot)}
+
     # Records on a knot
 
     def record(self, knot: str, uri: str) -> dict:
@@ -372,8 +530,10 @@ class Client:
         return self.signed("GET", knot, repo, "com.atproto.repo.getRecord",
                            {"repo": repo, "collection": collection, "rkey": key})
 
-    def add(self, repository: Repository, collection: str, value: dict) -> Written:
-        return self._write(repository, "createRecord", collection, record=value)
+    def add(self, repository: Repository, collection: str, value: dict, key: Optional[str] = None) -> Written:
+        """The knot picks a key where none is given."""
+        return self._write(repository, "createRecord", {"collection": collection, "record": dict(
+            value, **{"$type": collection}), **({"rkey": key} if key else {})})
 
     def change(self, repository: Repository, uri: str, change: Callable[[dict], dict]) -> Written:
         """Replaces a record with what `change` makes of it, unless someone else changed it in between."""
@@ -381,11 +541,23 @@ class Client:
         _, collection, key = parts_of(uri)
         value, cid = readable(lambda: (dict(found["value"]), found["cid"]), repository.knot)
         value.pop(EDITOR, None)
-        return self._write(repository, "putRecord", collection, rkey=key, swapRecord=cid, record=change(value))
+        return self._write(repository, "putRecord", {"collection": collection, "rkey": key, "swapRecord": cid,
+                                                     "record": change(value)})
 
-    def _write(self, repository: Repository, what: str, collection: str, **more) -> Written:
-        said = self.signed("POST", repository.knot, repository.did, "com.atproto.repo." + what,
-                           body=dict(more, repo=repository.did, collection=collection))
+    def remove(self, repository: Repository, written: Written) -> None:
+        _, collection, key = parts_of(written.uri)
+        self.signed("POST", repository.knot, repository.did, "com.atproto.repo.deleteRecord", body={
+            "repo": repository.did, "collection": collection, "rkey": key, "swapRecord": written.cid})
+
+    def submit(self, repository: Repository, ticket: str, base: str, head: str, branch: str) -> Written:
+        """Makes a round of a pull request, which is a record that only the knot writes."""
+        return self._write(repository, SUBMIT, {"patch": {
+            "ticket": parts_of(ticket)[2], "base": {"oid": base}, "head": {"oid": head}, "sourceRepo": repository.did,
+            "sourceBranch": branch}})
+
+    def _write(self, repository: Repository, what: str, body: dict) -> Written:
+        method = what if "." in what else "com.atproto.repo." + what
+        said = self.signed("POST", repository.knot, repository.did, method, body=dict(body, repo=repository.did))
         written = readable(lambda: Written(said["uri"], said["cid"]), repository.knot)
         try:
             self._attest(repository, written, said.get("x-tngl-change"))

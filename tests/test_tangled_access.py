@@ -158,7 +158,8 @@ class NewProjectTest(AccessTest):
 
     def assert_says_how_suede_becomes_a_collaborator(self, said):
         self.assertIn("Suede cannot work on ada-pantry yet.", said)
-        self.assertIn("\n  tangled repo collaborator add %s --repo ada.example/pantry\n" % SUEDE, said)
+        self.assertIn("its owner lets Suede, which is @suede.example, in at "
+                      "https://tangled.org/ada.example/pantry/settings/access\n", said)
 
     def test_before_suede_is_a_collaborator_init_says_how_it_becomes_one(self):
         self.change(collaborators=[])
@@ -168,11 +169,12 @@ class NewProjectTest(AccessTest):
         self.change(collaborators=[])
         self.assert_says_how_suede_becomes_a_collaborator(self.add())
 
-    def test_a_repository_that_suede_does_not_see_gets_its_page_because_the_command_cannot_find_it(self):
-        os.remove(self.file)
-        said = self.add()
-        self.assertIn("Its owner lets it in at its page on https://tangled.org, under Settings", said)
-        self.assertNotIn("collaborator add", said)
+    def test_a_repository_that_suede_does_not_see_may_be_private_or_not_exist_and_it_says_how_suede_is_let_in(self):
+        for change in (lambda: self.change(visibility="private", collaborators=[]), lambda: os.remove(self.file)):
+            change()
+            said = self.add()
+            self.assertIn("%s is private or does not exist. If it is private, its owner lets Suede, which is "
+                          "@suede.example, in at Settings \u2192 Access on its page on https://tangled.org" % DID, said)
 
     def test_a_key_that_tangled_does_not_know_is_told_apart(self):
         self.change_keys(SUEDE)
@@ -196,7 +198,7 @@ class NewProjectTest(AccessTest):
         lib._origins.cache_clear()
         self.assertNotIn("Suede can", self.init())
         self.assertIsNone(self.add())
-        self.assertEqual((self.signed_in(), self.calls()), ([], []))
+        self.assertEqual((self.signed_in(), self.requests()), ([], []))
 
 
 if __name__ == "__main__":

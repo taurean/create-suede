@@ -1,6 +1,4 @@
-"""Tangled's services for the tests: `tests/stand-ins/tangled-services`, run in this process, and someone at a browser."""
-import importlib.machinery
-import importlib.util
+"""Tangled's sign-in for the tests: someone at a browser, and what the stand-in for them saw."""
 import json
 import os
 import re
@@ -8,36 +6,9 @@ import signal
 import threading
 import urllib.error
 import urllib.request
-from unittest import mock
 
-from suede import tangled_client, tangled_session
-from tests.tangled import STAND_IN
-
-SERVICES = STAND_IN + "-services"
-
-
-def load_services():
-    loader = importlib.machinery.SourceFileLoader("stand_in_services", SERVICES)
-    module = importlib.util.module_from_spec(importlib.util.spec_from_loader(loader.name, loader))
-    loader.exec_module(module)
-    return module
-
-
-services = load_services()
-
-
-def send(verb, url, headers, body=None):
-    """What `tangled_client.send` does, without a process."""
-    found = services.answer(os.environ["STAND_IN_TANGLED"], verb, url, headers, (body or b"").decode())
-    if found is None:
-        raise tangled_client.unreached(url.split("/")[2])
-    return tangled_client.Response(found[0], {name.lower(): text for name, text in found[1].items()}, found[2].encode())
-
-
-def without_signatures():
-    """For tests that are not about the proofs: making one and checking it start a process each."""
-    return (mock.patch.object(tangled_session, "_signature", lambda _key, _text: ""),
-            mock.patch.object(services.Services, "proved", lambda *_args: "a key"))
+from suede import tangled_session
+from tests.tangled import stand_in
 
 
 class Browser:
@@ -53,7 +24,7 @@ class Browser:
 
     def open(self, address):
         self.opened.append(address)
-        page = services.Services(self.folder).page(address)
+        page = stand_in.Services(self.folder).page(address)
         if self.does == "close":
             return
         if self.does == "cancel":
@@ -61,7 +32,7 @@ class Browser:
             return
         with open(page) as handle:
             links = dict(re.findall(r'<a id="([^"]+)" href="([^"]+)"', handle.read()))
-        self.visit(services.html.unescape(links[self.does]))
+        self.visit(stand_in.html.unescape(links[self.does]))
 
     def visit(self, address):
         thread = threading.Thread(target=self._get, args=(address,), daemon=True)

@@ -38,6 +38,8 @@ APPROVAL_SECONDS = 5 * 60
 # A token that ends sooner than this is refreshed before it is used.
 SPARE_SECONDS = 30
 PAGE_SECONDS = 5
+# How long the accounts' servers let a login of a public client last, however much it is used.
+LASTS_SECONDS = 14 * 24 * 3600
 OPENSSL = "/usr/bin/openssl"
 PERSON = "person"
 
@@ -51,6 +53,11 @@ class Login(NamedTuple):
     handle: str
     signed_in: float
     has_ended: bool
+
+    @property
+    def ends(self) -> float:
+        """When it is expected to end, which no server says."""
+        return self.signed_in + LASTS_SECONDS
 
 
 # Keys and proofs
@@ -223,16 +230,16 @@ def ended(held: dict) -> SignedOut:
         held["handle"], identity.how_to_sign_in(held["handle"])))
 
 
-def acting() -> "Session":
-    """The session of whoever acts: Suede as the account on its record, and a person as the one they signed in to last.
-    It never opens a browser."""
+def acting(owner: str = "") -> "Session":
+    """The session of whoever acts: Suede as the account on its record, and a person as the one of theirs with the handle
+    or DID `owner`, or else as the one they signed in to last. It never opens a browser."""
     if identity.is_suede():
         did = identity.account().did
     else:
         found = logins()
         if not found:
             raise nobody_signed_in()
-        did = found[0].did
+        did = next((login.did for login in found if owner in (login.did, login.handle)), found[0].did)
     session = Session(did)
     session.held()
     return session

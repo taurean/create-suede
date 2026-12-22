@@ -5,14 +5,12 @@ import subprocess
 from unittest import mock
 
 from suede import host, lib, tangled
-from tests.tangled import ADA, AS_SUEDE, BOB, PASSWORD, STAND_IN, STUDIO, SUEDE, commit, git, stand_in
+from tests.tangled import ADA, AS_SUEDE, BOB, STAND_IN, STUDIO, commit, git, stand_in
 from tests.test_tangled_access import DID, FROM_THE_PAGE, AccessTest
 from tests.test_tangled_commands import CommandTest
 
-COMMAND = "tangled repo collaborator add %s --repo ada.example/pantry" % SUEDE
-SHUT_OUT = "Suede's account cannot push to ada.example/pantry. You let it in with this command:\n  " + COMMAND
-PAGE = "https://tangled.org/%s/settings, under Settings \u2192 Access: add suede.example"
-NO_PRIVATE = "Tangled's command line cannot work with private repositories yet"
+WAY_IN = "its owner lets Suede, which is @suede.example, in at https://tangled.org/%s/settings/access"
+SHUT_OUT = "Suede's account cannot push to %s: " + WAY_IN
 # Tangled, asked as `git`, refuses the key of an account that may push nowhere.
 KNOWS_NO_KEY_AS_GIT = """#!/bin/sh
 for last; do :; done
@@ -36,9 +34,9 @@ class PushTest(AccessTest):
         os.rename(self.knot, os.path.join(self.folder, "knot", handle, "pantry"))
         self.origin("git@tangled.org:%s/pantry" % handle)
 
-    def ada_signs_in_as(self, handle):
-        stand_in.answer(["auth", "login", handle, "--password", PASSWORD],
-                        dict(os.environ, TANGLED_STATE_DIR=os.path.join(self.folder, "login")))
+    def makes(self, name, **how):
+        """Ada makes another repository."""
+        stand_in.Services(self.folder).make(ADA, name, **how)
 
 
 class MayPushTest(PushTest):
@@ -54,7 +52,6 @@ class MayPushTest(PushTest):
         self.assertTrue(host.can_push(self.repo))
         self.assertEqual((git(knot, "for-each-ref"), git(self.repo, "for-each-ref")), before)
         self.assertFalse(os.path.exists(os.path.join(self.base, "hook-ran")))
-        self.assertFalse([call for call in self.calls() if "collaborator" in call])
 
     def test_a_person_is_asked_about_as_git_with_their_own_key_also_from_an_https_address(self):
         for name, address, may in (("ada", "https://tangled.org/ada.example/pantry", True),
@@ -65,8 +62,7 @@ class MayPushTest(PushTest):
         self.assertEqual(self.signed_in(), [("git", "tangled.org", self.key(name)) for name in ("ada", "bob")])
 
     def test_a_new_repository_can_be_pushed_to_before_either_side_has_a_commit(self):
-        stand_in.answer(["repo", "create", "attic"], dict(
-            os.environ, TANGLED_USER=ADA, TANGLED_STATE_DIR=os.path.join(self.folder, "login")))
+        self.makes("attic")
         new = os.path.join(self.base, "attic")
         git(self.base, "init", "-q", new)
         git(new, "remote", "add", "origin", "git@tangled.org:ada.example/attic")
@@ -74,11 +70,10 @@ class MayPushTest(PushTest):
         with self.as_ada(), self.as_person("ada"):
             self.assertTrue(host.can_push(new))
 
-    def test_no_push_access_is_told_with_the_command_that_gives_it(self):
+    def test_no_push_access_is_told_with_the_page_that_gives_it(self):
         self.assertIsNone(host.worker_trouble(self.repo))
         self.change(collaborators=[])
-        self.assertIn("tangled repo collaborator add did:plc:suede --repo ada.example/pantry",
-                      host.worker_trouble(self.repo))
+        self.assertEqual(host.worker_trouble(self.repo), SHUT_OUT % (("ada.example/pantry",) * 2))
 
     def test_a_public_repository_that_suede_only_reads_takes_no_push(self):
         self.change(collaborators=[])
@@ -98,27 +93,15 @@ class LetInTest(PushTest):
         super().setUp()
         self.change(collaborators=[BOB])
 
-    def trouble_at_the_terminal(self):
+    def test_a_person_and_a_claude_session_are_told_the_same_page_and_the_persons_login_is_left_alone(self):
         with self.as_ada(), self.as_person("ada"):
-            return host.worker_trouble(self.repo)
+            told = host.worker_trouble(self.repo)
+        self.assertEqual((told, host.worker_trouble(self.repo)), (SHUT_OUT % (("ada.example/pantry",) * 2),) * 2)
+        self.assertFalse([each for each in self.requests() if each.startswith(ADA)])
 
-    def test_the_owner_at_the_terminal_gets_the_command(self):
-        self.assertEqual(self.trouble_at_the_terminal(), SHUT_OUT)
-
-    def test_the_command_names_the_login_that_owns_it_when_another_is_current(self):
-        self.ada_signs_in_as("studio.example")
-        self.assertTrue(self.trouble_at_the_terminal().endswith("\n  %s --user ada.example" % COMMAND))
-
-    def test_for_an_organisation_it_is_the_settings_page(self):
+    def test_for_an_organisation_it_is_the_page_of_its_repository(self):
         self.moves_to(STUDIO)
-        self.assertEqual(self.trouble_at_the_terminal(), "Suede's account cannot push to studio.example/pantry. "
-                         "studio.example lets it in at " + PAGE % "studio.example/pantry")
-
-    def test_a_claude_session_names_both_and_leaves_the_persons_login_alone(self):
-        said = host.worker_trouble(self.repo)
-        self.assertIn("\n  %s\n" % COMMAND, said)
-        self.assertTrue(said.endswith("at " + PAGE % "ada.example/pantry"), said)
-        self.assertFalse([call for call in self.calls() if call.startswith(ADA)])
+        self.assertEqual(host.worker_trouble(self.repo), SHUT_OUT % (("studio.example/pantry",) * 2))
 
     def test_without_push_access_no_task_starts_and_there_is_no_worktree(self):
         brief = os.path.join(self.base, "brief.md")
@@ -127,13 +110,13 @@ class LetInTest(PushTest):
         said = self.refused("dispatch", "--repo", self.repo, "--task", "sort", "--tier", "R1", "--size", "S",
                             "--brief", brief)
         self.assertTrue(said.startswith("suede: no session started: Suede's account cannot push to"), said)
-        self.assertIn(COMMAND, said)
+        self.assertIn(WAY_IN % "ada.example/pantry", said)
         self.assertFalse(os.path.exists(os.path.join(self.repo, ".claude", "worktrees", "sort")))
 
     def test_a_refused_push_says_it_too(self):
         said = self.refused_push()
         self.assertIn("aren't authorized to push", said)
-        self.assertIn("\n  %s\n" % COMMAND, said)
+        self.assertIn(WAY_IN % "ada.example/pantry", said)
         self.assertNotIn("Suede's own key", said)
 
     def refused_push(self):
@@ -149,33 +132,24 @@ class LetInTest(PushTest):
         os.chmod(os.path.join(folder, "ssh"), 0o755)
         with mock.patch.dict(os.environ, PATH=folder + os.pathsep + os.environ["PATH"]):
             said = host.worker_trouble(self.repo)
-        self.assertIn(COMMAND, said)
+        self.assertIn(WAY_IN % "ada.example/pantry", said)
         self.assertNotIn("suede setup", said)
 
 
 class PrivateTest(PushTest):
-    """Git reaches a private repository for whoever is let in. The `tangled` command finds it for nobody."""
-
     def setUp(self):
         super().setUp()
-        self.change(visibility="private")
+        self.change(visibility="private", declared=True, leased=True)
 
-    def test_where_suede_may_push_the_command_line_is_the_reason_and_not_access(self):
-        self.assertEqual(host.worker_trouble(self.repo), "Suede may push to ada.example/pantry, but it is private, and "
-                         + NO_PRIVATE)
+    def test_where_suede_is_let_in_nothing_is_in_its_way(self):
+        self.assertIsNone(host.worker_trouble(self.repo))
 
     def test_not_let_in_it_cannot_be_told_from_one_that_is_not_there(self):
         self.change(collaborators=[])
-        said = host.worker_trouble(self.repo)
-        self.assertIn("does not see ada.example/pantry: it is private, or there is no such repository. "
-                      + NO_PRIVATE, said)
-        self.assertIn("https://tangled.org/ada.example/pantry/settings", said)
-        self.assertNotIn("collaborator add", said)
-
-    def test_the_commands_that_ask_tangled_say_it(self):
+        says = "ada.example/pantry is private or does not exist. If it is private, " + WAY_IN % "ada.example/pantry"
+        self.assertEqual(host.worker_trouble(self.repo), says)
         for command in (["issues"], ["issues", "1"], ["results", "--pr", "1"]):
-            self.assertIn("the project's repository is private or does not exist. " + NO_PRIVATE,
-                          self.refused(*command))
+            self.assertIn(says, self.refused(*command))
 
 
 class ReachTest(PushTest):
@@ -203,7 +177,7 @@ class ReachTest(PushTest):
 
     def test_what_is_in_the_way_comes_bare(self):
         self.change(collaborators=[])
-        self.assertEqual(self.reach(), {"trouble": SHUT_OUT, "checked": True})
+        self.assertEqual(self.reach(), {"trouble": SHUT_OUT % (("ada.example/pantry",) * 2), "checked": True})
 
     def test_offline_nothing_was_checked(self):
         self.goes_offline()

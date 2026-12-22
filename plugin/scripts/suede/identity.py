@@ -20,8 +20,6 @@ LOGIN = "tangled"
 SESSIONS = "tangled-logins"
 KNOWN_HOSTS = "tangled-known-hosts"
 SETUP = "suede setup --tangled <handle> --key <path>"
-# An account or a password from here would act for whoever is meant.
-OF_SOMEONE_ELSE = ("TANGLED_USER", "TANGLED_PASSWORD")
 
 
 class Account(NamedTuple):
@@ -62,7 +60,7 @@ def refuse(why: str) -> NoReturn:
 
 
 def login_folder() -> str:
-    """What the `tangled` program keeps of Suede's login."""
+    """The login that an earlier Suede made with the `tangled` program. Nothing uses it, and Claude may not either."""
     return os.path.join(lib.STATE_DIR, LOGIN)
 
 
@@ -94,22 +92,6 @@ def how_to_sign_in(handle: str = "<handle>") -> str:
         return "The person runs `%s` in their own terminal" % (
             "suede setup --tangled " + known.handle if known else SETUP)
     return "Run `suede login %s`" % handle
-
-
-def sign_in_command() -> str:
-    """The same for the login that the `tangled` program uses."""
-    return how_to_sign_in() if is_suede() else "Run `tangled auth login <handle>`"
-
-
-def tangled_environment() -> Dict[str, str]:
-    """For the `tangled` program: whose login it uses, and that it neither asks nor decorates."""
-    env = dict(os.environ, NO_COLOR="1", TANGLED_INTERACTIVE="never", TANGLED_HYPERLINKS="never", TANGLED_PAGER="cat",
-               TANGLED_DIFF_PAGER="cat", TANGLED_CONFIG_ITEMS="ui.graphics=none", GIT_TERMINAL_PROMPT="0")
-    if is_suede():
-        for name in OF_SOMEONE_ELSE:
-            env.pop(name, None)
-        env.update(TANGLED_STATE_DIR=login_folder(), TANGLED_USER=account().did)
-    return env
 
 
 # Git
