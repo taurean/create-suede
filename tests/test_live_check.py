@@ -29,8 +29,10 @@ class LiveCheckTest(unittest.TestCase):
         run = lib.run
         self.addCleanup(lib.set_root, "")
         for patcher in (mock.patch.dict(os.environ, {
-                            **environment(base), "HOME": os.path.join(base, "home"), tangled_client.STAND_IN: STAND_IN,
+                            **environment(base), tangled_client.STAND_IN: STAND_IN,
                             "SUEDE_STATE_DIR": self.state, identity.SWITCH: identity.SUEDE}),
+                        # Not HOME, with which Apple's `git` takes ten times as long to start.
+                        mock.patch.object(os.path, "expanduser", lambda path: path.replace("~", os.path.join(base, "home"))),
                         mock.patch.object(tangled_client, "send", self.send),
                         mock.patch.object(lib, "run", lambda command, **how: self.browser.open(command[1])
                                           if command[0] == "open" else run(command, **how)),
