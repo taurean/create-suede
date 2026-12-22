@@ -337,11 +337,11 @@ def _time_of_check(text: str) -> Optional[int]:
     return None if text.startswith(NEVER_RAN) else timestamp(text)
 
 
-def failed_log(root: str, check: Check) -> str:
+def failed_log(root: str, check: Check, most: int) -> str:
     job = ACTIONS_JOB.search(check.link or "")
     if not job:
         raise Failure("%s is not a GitHub Actions job" % check.link)
-    return gh(["run", "view", "--job", job.group(1), "--log-failed"], root)
+    return "\n".join(gh(["run", "view", "--job", job.group(1), "--log-failed"], root).splitlines()[-most:])
 
 
 def red_runs(root: str, base: str) -> List[str]:

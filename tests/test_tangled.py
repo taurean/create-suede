@@ -6,7 +6,7 @@ from unittest import mock
 from suede import host, identity, tangled
 from tests import tangled as fake
 from tests.test_checks_and_gate import GOOD_BODY
-from tests.tangled import ADA, BOB, SUEDE, WithTangled, commit, git
+from tests.tangled import ADA, BOB, SUEDE, WithTangled, commit, git, layout_with_a_pull_request, stand_in
 
 BASE = "main"
 
@@ -228,15 +228,42 @@ class CheckTest(WithTangled):
         self.change_ticket(body="No sections any more.")
         self.assertIn("description does not meet the format", self.gaps(host.pull_request(self.worktree, 1))[0])
 
-    def test_the_log_of_a_failed_one_can_be_read(self):
-        pr = self.opened(ci="failed")
-        (check,) = host.checks(self.worktree, pr)
-        self.assertIn("1 test failed", host.failed_log(self.worktree, check))
-
     def test_a_red_base_is_known(self):
         self.assertEqual(host.red_runs(self.repo, BASE), [])
         self.change(commits={self.base_head(): "failed"})
         self.assertEqual(len(host.red_runs(self.repo, BASE)), 1)
+
+
+class FailedLogTest(WithTangled):
+    """`suede results --log` of a run whose last step is `Suede checks`, which failed unless a test says otherwise."""
+    layout = staticmethod(layout_with_a_pull_request)
+    sent = stand_in.frames("suede-ci.yml")
+
+    def log(self, status="failed", sent=None):
+        self.change(commits={git(self.worktree, "rev-parse", "HEAD"): status})
+        with mock.patch.object(stand_in, "frames", return_value=self.sent if sent is None else sent):
+            return self.suede("results", "--pr", "1", "--log").split("Log: suede-ci.yml\n")[1].splitlines()
+
+    def test_it_is_the_failed_step_alone_from_its_first_line_to_its_last(self):
+        self.assertEqual(self.log(), ["\u25b8 Suede checks", "test_the_list_is_empty", "FAIL: 1 test failed",
+                                      "\u2717 Suede checks failed"])
+
+    def test_a_long_one_keeps_the_name_of_the_step_and_its_end(self):
+        printed = [{"step": 4, "stream": "stdout", "content": "line %d\n" % each, "workflow": "suede-ci.yml"}
+                   for each in range(500)]
+        shown = self.log(sent=self.sent[:-1] + printed + self.sent[-1:])
+        self.assertEqual(shown[:3], ["\u25b8 Suede checks", "(422 lines left out)", "line 420"])
+        self.assertEqual(shown[-2:], ["line 499", "\u2717 Suede checks failed"])
+
+    def test_of_a_run_that_ran_out_of_time_it_is_the_step_that_did_not_end(self):
+        last = next(index for index, frame in enumerate(self.sent) if frame["content"].startswith("FAIL"))
+        self.assertEqual(self.log("timeout", self.sent[:last]),
+                         ["\u25b8 Suede checks", "test_the_list_is_empty", "\u2717 Suede checks did not end"])
+
+    def test_of_a_run_that_failed_outside_its_steps_it_says_so_with_the_link(self):
+        (said,) = self.log(sent=[])
+        self.assertIn("cannot read the log: none of its steps failed: https://tangled.org/ada.example/pantry/pipelines/",
+                      said)
 
 
 class TroubleTest(WithTangled):

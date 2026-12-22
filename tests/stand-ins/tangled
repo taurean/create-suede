@@ -489,11 +489,8 @@ def about_project(tangled, args, flag, flags, words, text):
         return repository.written(repository.uri(key, "org.tangled.label.definition"), url=repository.url)
     if (kind, verb) == ("pipeline", "list"):
         return repository.pipelines(flag("revision"), flag("trigger"), int(flag("limit", "30")))
-    if (kind, verb) == ("pipeline", "logs"):
-        run = next(run for run in repository.data["pipelines"] if run["id"] == flag("pipeline"))
-        if "json" in flags:
-            return "\n".join(json.dumps(frame) for frame in frames(run["workflows"][0]))
-        return "\u25b8 checks\n%s: FAIL: 1 test failed\n" % run["commit"][:8]
+    if (kind, verb) == ("pipeline", "logs") and "json" in flags:
+        return "\n".join(json.dumps(frame) for frame in frames(rest[0]))
     if (kind, verb) == ("repo", "collaborator") and rest[0] == "list":
         return [{"addedBy": repository.data["owner"], "cid": "bafycollab", "createdAt": "2026-12-01T10:00:00Z",
                  "effectiveSince": "2026-12-01T10:00:00Z", "subject": did,
@@ -507,15 +504,22 @@ def about_project(tangled, args, flag, flags, words, text):
     return None
 
 
-def frames(workflow):
-    """The log of a run in which the project's tests failed, as the spindle sends it."""
-    def step(number, name, **more):
-        return dict({"kind": "user", "step": number, "content": name, "workflow": workflow}, **more)
+def frames(name):
+    """The log of a run in which the project's tests failed, in the order that the spindle sends it: what comes from the
+    machine is of kind `system`, and the debug shell is offered before the failed step ends."""
+    def step(number, title, *printed, kind="user", ends="success", meanwhile=()):
+        about = {"step": number, "workflow": name}
+        lines = [dict(about, stream="stdout", content=line + "\n") for line in printed]
+        end = dict(about, kind=kind, content=title, status="end")
+        return [dict(about, kind=kind, content=title, status="start")] + lines + list(meanwhile) + [
+            dict(end, outcome=ends) if ends else end]
 
-    return [step(1, "Project setup", status="start"), step(1, "Project setup", status="end", outcome="success"),
-            step(2, "Suede checks", status="start"),
-            {"step": 2, "stream": "stderr", "content": "FAIL: 1 test failed\n", "workflow": workflow},
-            step(2, "Suede checks", status="end", outcome="failed")]
+    copied = ["copying path '/nix/store/%032d-perl5.42.3' from 'http://127.0.0.1:10500'..." % each for each in range(40)]
+    debug_shell = step(5, "Debug shell", "Workflow failed, connect within 5m0s to debug until shell exit or workflow "
+                       "timeout:", "    ssh -tt -J debug@spindle.example -p 2223 %s" % name, kind="system", ends=None)
+    return step(-1, "microVM setup", *copied, kind="system") + step(0, "Clone repository", kind="system") + \
+        step(1, "Base branch") + step(2, "Secret scan", "no leaks found") + step(3, "Project setup", "Done in 4.1s") + \
+        step(4, "Suede checks", "test_the_list_is_empty", "FAIL: 1 test failed", ends="failed", meanwhile=debug_shell)
 
 
 def patches(tangled, fields):

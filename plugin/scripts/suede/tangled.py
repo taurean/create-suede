@@ -741,10 +741,34 @@ def ci_gaps(root: str, pr: PullRequest, found: List[Check]) -> List[str]:
                    if check.bucket != PASSED]
 
 
-def failed_log(root: str, check: Check) -> str:
+def failed_log(root: str, check: Check, most: int) -> str:
+    """The step that failed: its name, at most the last `most` lines that it printed, and how it ended. What the machine
+    and the other steps printed is left out. Steps can overlap: Tangled offers a debug shell before the failed one
+    ends."""
     pipeline = check.link.split("/pipelines/")[1].split("/")[0]
     acting_did()
-    return tangled(["pipeline", "logs", "--pipeline", pipeline, "--repo", _named(root), check.name])
+    said = tangled(["pipeline", "logs", "--json", "--pipeline", pipeline, "--repo", _named(root), check.name])
+    frames = [_parsed(line) for line in said.split("\n") if line]
+    log = _read(_failed_step, frames, most)
+    if log is None:
+        raise Failure("none of its steps failed: " + check.link)
+    return log
+
+
+def _failed_step(frames: List[dict], most: int) -> Optional[str]:
+    """None when none did. A run that is out of time stops in a step, which then has no end."""
+    ends = {frame["step"]: frame for frame in frames if frame.get("status") == "end"}
+    started = [frame for frame in frames if frame.get("status") == "start"]
+    failed = next((step for step in started if ends.get(step["step"], {}).get("outcome") not in (None, "success")),
+                  next((step for step in started if step["step"] not in ends), None))
+    if not failed:
+        return None
+    printed = "".join(frame["content"] for frame in frames if frame["step"] == failed["step"] and "stream" in frame)
+    lines = printed.splitlines()
+    left_out = ["(%d lines left out)" % (len(lines) - most)] if len(lines) > most else []
+    how = "failed" if failed["step"] in ends else "did not end"
+    return "\n".join(["\u25b8 " + failed["content"]] + left_out + lines[-most:]
+                     + ["\u2717 %s %s" % (failed["content"], how)])
 
 
 def red_runs(root: str, base: str) -> List[str]:

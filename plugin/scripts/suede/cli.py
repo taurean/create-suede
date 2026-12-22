@@ -1394,7 +1394,7 @@ def ci_summary(buckets: List[str]) -> str:
 
 def failed_step_log(root: str, check: host.Check) -> str:
     try:
-        return "\n".join(host.failed_log(root, check).splitlines()[-LOG_TAIL_LINES:])
+        return host.failed_log(root, check, LOG_TAIL_LINES)
     except host.Failure as failure:
         return "cannot read the log: %s" % failure
 
