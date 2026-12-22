@@ -1,6 +1,6 @@
 """Tangled as the host of a project's pull requests and issues. Only this module knows its commands, links and names,
-apart from the guard's rules, the login of `suede setup` and `checks.py`, which runs alone in CI. `host.py` says what
-each function means, and is what the rest of Suede calls.
+apart from the guard's rules and the login of `suede setup`. `host.py` says what each function means, and is what the
+rest of Suede calls.
 
 An issue and a pull request are both tickets, whose id here is their AT-URI: at://<repository>/<collection>/<key>. The
 key is what a person sees, and is not always a number. A pull request is a series of rounds, each of one fixed commit;
@@ -713,16 +713,30 @@ def checks(root: str, pr: PullRequest) -> List[Check]:
     return _checks_in(root, runs, pr.head, str(pr.id))
 
 
+def _left_by_ci(root: str, pr: PullRequest) -> List[str]:
+    """What is wrong with the commits that CI could not tell: it does not read the description, which a raised limit
+    must be stated in, and in a private repository it has no base to compare with."""
+    base = "origin/" + pr.base
+    parted = _git(root, ["merge-base", base, pr.head])
+    try:
+        old, new = (body_checks.contract_at(root, commit) for commit in (parted, pr.head))
+    except ValueError as error:
+        return ["suede.json is not valid JSON at %s, or where it left %s: %s" % (pr.head[:8], base, error)]
+    markers = body_checks.added_markers(root, [parted, pr.head], new.get("marker_ignore"))
+    return ["the PR description: " + problem for problem in body_checks.unasked_raises(old, new, base, pr.body)] + (
+        ["stub or hack markers added:\n    " + "\n    ".join(markers)] if markers else [])
+
+
 def ci_gaps(root: str, pr: PullRequest, found: List[Check]) -> List[str]:
-    """Each with its link. Nothing runs again on Tangled when someone edits a description, so its format, which CI
-    checked as it was, is checked here."""
+    """Those of CI each with its link. Once it ran, the commits must be here: `files` fetches them."""
     wording = ["the PR description does not meet the format: " + problem for problem in body_checks.lint_pr_body(pr.body)]
     if not found:
         return wording + ["no pull request pipeline ran for %s (%s/pipelines); one that a push started does not count"
                 % (pr.head[:8], _repository(root).url)]
     names = {os.path.splitext(check.name)[0] for check in found}
-    gaps = wording + ([] if WORKFLOW in names else ["the pipeline has no `%s` workflow, only %s: %s" % (
-        WORKFLOW, ", ".join(check.name for check in found), found[0].link)])
+    gaps = wording + _left_by_ci(root, pr) + ([] if WORKFLOW in names else [
+        "the pipeline has no `%s` workflow, only %s: %s" % (
+            WORKFLOW, ", ".join(check.name for check in found), found[0].link)])
     return gaps + ["`%s` is %s: %s" % (check.name, check.bucket, check.link) for check in found
                    if check.bucket != PASSED]
 

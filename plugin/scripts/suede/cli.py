@@ -2162,14 +2162,15 @@ def install_github_files(root: str, templates: str, overwrite: bool) -> None:
 def install_tangled_files(root: str, templates: str, overwrite: bool) -> None:
     target, base = os.path.join(root, ".tangled", "workflows", "suede-ci.yml"), \
         lib.protected_branches(lib.load_contract(root))[0]
-    is_new = overwrite or not os.path.exists(target)
+    names_base = base != "main" and (overwrite or not os.path.exists(target))
     install_file(os.path.join(templates, "tangled-ci.yml"), target, overwrite=overwrite)
-    if is_new:
+    if names_base:
         text = read_text(target)
         with open(target, "w") as handle:
             handle.write(text.replace("    branch: main\n", "    branch: %s\n" % json.dumps(base), 1))
-    print("On Tangled all of a CI run has 5 minutes unless the spindle allows more, where it has 15 on GitHub. Name "
-          "the packages that the project's commands need under `dependencies` in %s" % target)
+    print("On Tangled all of a CI run has 5 minutes unless the spindle allows more, where it has 15 on GitHub. An "
+          "executable %s runs before the checks: let it install what the project's commands need"
+          % os.path.join(root, ".suede", "setup.sh"))
 
 
 def ignore_worktrees(root: str) -> None:

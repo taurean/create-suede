@@ -1,20 +1,17 @@
-"""`suede init` on a project that is on Tangled, and the CI that it installs there."""
+"""`suede init` on a project that is on Tangled."""
 import contextlib
 import io
 import json
 import os
-import re
 import subprocess
 import tempfile
 import types
 import unittest
 from unittest import mock
 
-from suede import checks, cli, gate, host_choice, lib
-from tests.tangled import commit, git
-from tests.test_checks_and_gate import GOOD_BODY
+from suede import cli, gate, host_choice, lib
+from tests.tangled import git
 
-URI = "at://did:plc:ada-pantry/org.tangled.track.ticket/5"
 TEMPLATES = os.path.join(lib.SOURCE_ROOT, "templates")
 
 
@@ -45,6 +42,7 @@ class InitTest(unittest.TestCase):
         self.assertEqual(json.loads(self.read("suede.json"))["host"], "tangled")
         self.assertTrue(host_choice.is_tangled(self.root))
         self.assertIn("5 minutes", said)
+        self.assertIn(".suede/setup.sh", said)
         self.assertIsNotNone(self.read(".tangled", "workflows", "suede-ci.yml"))
         self.assertFalse(os.path.exists(os.path.join(self.root, ".github")))
         self.assertEqual(self.read(".git", "config"), before)
@@ -81,33 +79,6 @@ class InitTest(unittest.TestCase):
             self.assertEqual(gate.tier_floor([path], {}), gate.SENSITIVE)
 
 
-class WorkflowTest(unittest.TestCase):
-    """The first step of the workflow, run as a spindle does: on a checkout of one commit, made by its hash."""
-
-    def test_it_gets_the_whole_history_and_the_base(self):
-        with open(os.path.join(TEMPLATES, "tangled-ci.yml")) as handle:
-            step = re.search(r"name: Full history\n    command: \|\n((?:      .*\n)+)", handle.read()).group(1)
-        with tempfile.TemporaryDirectory() as base:
-            origin, run = os.path.join(base, "origin"), os.path.join(base, "run")
-            git(base, "init", "-q", "-b", "main", origin)
-            git(origin, "config", "uploadpack.allowAnySHA1InWant", "true")
-            git(origin, "config", "user.name", "Ada")
-            git(origin, "config", "user.email", "ada@example.com")
-            for name in ("one", "two"):
-                commit(origin, name)
-            git(origin, "switch", "-q", "-c", "task")
-            commit(origin, "three")
-            head = commit(origin, "four")
-            git(base, "init", "-q", run)
-            git(run, "remote", "add", "origin", "file://" + origin)
-            git(run, "fetch", "-q", "--depth=1", "origin", head)
-            git(run, "checkout", "-q", "--detach", head)
-            subprocess.run(["bash", "-e", "-c", step], cwd=run, check=True, env=dict(
-                os.environ, TANGLED_SHA=head, TANGLED_REF_NAME="task", TANGLED_PR_TARGET_BRANCH="main"))
-            self.assertEqual(git(run, "log", "--format=%s", "origin/main..HEAD"), "Add four\nAdd three")
-            self.assertEqual(git(run, "rev-list", "--count", "HEAD"), "4")
-
-
 class PushHookTest(unittest.TestCase):
     """The hook lets the first push of a new base branch through, however long the repository's hashes are."""
 
@@ -118,36 +89,6 @@ class PushHookTest(unittest.TestCase):
                 hook = subprocess.run(["sh", os.path.join(TEMPLATES, "pre-push")], input=pushed, cwd=TEMPLATES,
                                       stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
                 self.assertEqual(hook.returncode == 0, allowed, (length, held, hook.stderr))
-
-
-class DescriptionTest(unittest.TestCase):
-    """What `checks.py ci` makes of the pull request that a pipeline on Tangled runs for."""
-
-    def body(self, answer, **env):
-        """`answer` is what Tangled says, or the error of asking it."""
-        opened = mock.patch("urllib.request.urlopen", side_effect=[answer] if isinstance(answer, Exception) else
-                            [io.BytesIO(answer if isinstance(answer, bytes) else json.dumps(answer).encode())])
-        with opened as asked, mock.patch.dict(os.environ, dict({"GITHUB_EVENT_PATH": "", "TANGLED_PR_AT_URI": URI,
-                                                               "TANGLED_PIPELINE_KIND": "pull_request"}, **env)):
-            return checks.pr_body(), asked
-
-    def test_it_is_read_from_the_pull_request_that_the_run_names(self):
-        body, asked = self.body({"body": {"text": GOOD_BODY}, "targetBranch": "main"})
-        self.assertEqual(body, GOOD_BODY)
-        self.assertIn("uri=at%3A%2F%2Fdid%3Aplc%3Aada-pantry%2F", asked.call_args[0][0])
-
-    def test_an_empty_one_is_one_that_fails_the_format(self):
-        self.assertTrue(checks.lint_pr_body(self.body({"targetBranch": "main"})[0]))
-
-    def test_one_that_cannot_be_read_fails_the_run(self):
-        for answer in (OSError("no route"), b"<html>", {"title": {"text": "an issue"}}):
-            with self.subTest(answer=answer), self.assertRaises(checks.Unread):
-                self.body(answer)
-        with self.assertRaises(checks.Unread):
-            self.body({}, TANGLED_PR_AT_URI="")
-
-    def test_a_push_has_none(self):
-        self.assertIsNone(self.body({}, TANGLED_PIPELINE_KIND="push")[0])
 
 
 if __name__ == "__main__":
