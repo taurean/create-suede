@@ -5,13 +5,14 @@ Everything git can revert is deliberately not handled here.
 import argparse
 import contextlib
 import io
+import json
 import os
 import re
 import shlex
 import tempfile
 from typing import List, Optional
 
-from . import attestation, cli, lib, night
+from . import attestation, cli, lib, night, passes
 from .secret_files import secret_in
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
@@ -798,11 +799,72 @@ def check_merges(command: str, hint: Optional[bool] = None) -> bool:
     return False
 
 
+# The commands that Claude Code asks the person about, as the rogue-mode session's `ask` rules spell them.
+PLAIN_MERGES = tuple(rule[len("Bash("):-len(" *)")] for rule in passes.MERGE_ASK)
+# With any of these the shell could run more than the one command, or another one.
+NOT_PLAIN = set("$`;&|()<>{}\\\n\r!~*?[]#=")
+MERGE_FLAGS = ("--squash", "--merge", "--rebase", "--auto", "--delete-branch")
+REPOSITORY = re.compile(r"[\w.-]+/[\w.-]+|did:[\w:.-]+|https://[\w./@:-]+")
+REST_MERGE = re.compile(r"repos/([\w.-]+/[\w.-]+)/pulls/(\d+)/merge\b")
+ASKS = "Suede: nothing merges from a rogue-mode session without the person's yes."
+
+
+def plain_merge(command: str) -> bool:
+    """Whether `command` is one merge and nothing else, written so that the session's `ask` rule is certain to match
+    it: Claude Code then asks the person, in every permission mode."""
+    if command != command.strip() or set(command) & NOT_PLAIN:
+        return False
+    try:
+        words = tokenize(command)
+    except ValueError:
+        return False
+    return any(command.startswith(plain + " ") and words[:3] == plain.split() and len(words) > 3
+               for plain in PLAIN_MERGES)
+
+
+def paste_line(command: str) -> str:
+    """The plain merge that `command` stands for, as far as it can be read: `<number>` where the pull request
+    cannot."""
+    words = re.sub(r"['\"`]", " ", command).split()
+    tangled = any(os.path.basename(word) == TANGLED for word in words)
+    repository = next((value for flag, value in zip(words, words[1:])
+                       if flag in ("-R", "--repo") and REPOSITORY.fullmatch(value)), None)
+    words = [word for index, word in enumerate(words)
+             if word not in ("-R", "--repo") and words[index - 1:index] not in (["-R"], ["--repo"])]
+    rest = next((words[index + 2:] for index in range(len(words) - 1)
+                 if words[index] in PULL_REQUEST and words[index + 1] == "merge"), [])
+    rest = rest[:next((index for index, word in enumerate(rest) if set(word) & set(";&|()")), len(rest))]
+    number = next((word for word in rest if re.fullmatch(r"\d+|https://[\w./-]+/pulls?/\d+", word)), None)
+    over_rest = REST_MERGE.search(command)
+    if over_rest and not number:
+        repository, number = over_rest.groups()
+    line = ["tangled pull merge" if tangled else "gh pr merge", number or "<number>"]
+    line += ["--repo", repository] if repository else []
+    return " ".join(line + [flag for flag in MERGE_FLAGS if flag in rest and not tangled])
+
+
+def merge_refusal(command: str) -> str:
+    line = paste_line(command)
+    unread = [what for what, missing in (("the pull request's number could not be read from this command", "<number>"),
+                                         ("without --repo it acts on the project of the folder it runs in", "--repo"))
+              if (missing in line) == (missing == "<number>")]
+    return ("Blocked by Suede: in a rogue-mode session a merge needs the person's yes, and only a plainly written one "
+            "can ask for it. Run it as the whole command, with nothing before or after it, and Claude Code asks them: "
+            "`%s`. Or they paste that line into their own terminal.%s If this is no merge, write the command out: no "
+            "variable or substitution as the program or its subcommand, and no shell that reads its commands from a "
+            "pipe." % (line, "".join(" %s%s." % (what[0].upper(), what[1:]) for what in unread)))
+
+
 def run_merges(event: dict) -> None:
-    if event.get("tool_name", "").startswith("mcp__") or check_merges((event.get("tool_input") or {}).get("command", "")):
-        lib.block("Blocked by Suede: nothing merges from a rogue-mode session, and this merges or could. The person "
-                  "merges, in their own terminal. If it is no merge, write the command out: no variable or "
-                  "substitution as the program or its subcommand, and no shell that reads its commands from a pipe.")
+    """A plain merge goes on to Claude Code's prompt, which the session's `ask` rule holds in every mode; this answer
+    asks for it as well. Everything else that merges or could is refused."""
+    command = (event.get("tool_input") or {}).get("command", "")
+    if event.get("tool_name") == "Bash" and plain_merge(command):
+        print(json.dumps({"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "ask",
+                                                 "permissionDecisionReason": ASKS}}))
+        return
+    if event.get("tool_name", "").startswith("mcp__") or check_merges(command):
+        lib.block(merge_refusal(command))
 
 
 def run(event: dict) -> None:

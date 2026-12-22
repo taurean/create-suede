@@ -17,7 +17,8 @@ REFUSED_INSIDE = {"dispatch", "work", "merge", "automerge", "night start"}
 OURS = ("--settings", "--append-system-prompt", "--append-system-prompt-file")
 MODES = ("--permission-mode", "--dangerously-skip-permissions")
 WHAT_IS_OFF = ("Rogue mode: Suede's rules, guard, plugin and instructions are off in this session only, until you leave "
-               "it. Merges are still refused here, and Suede's auto-mode rules still apply in auto mode.")
+               "it. A merge still needs your yes: Claude Code asks you before one, in every mode. Suede's auto-mode rules still "
+               "apply in auto mode.")
 
 
 def refuse_inside(command: str) -> None:

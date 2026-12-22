@@ -1,3 +1,5 @@
+import contextlib
+import io
 import json
 import os
 import shutil
@@ -95,12 +97,96 @@ class NothingMerges(unittest.TestCase):
                 with self.assertRaises(SystemExit):
                     guard.run_merges(event)
         said = block.call_args[0][0]
-        self.assertIn("nothing merges from a rogue-mode session", said)
+        self.assertIn("a merge needs the person's yes", said)
         self.assertIn("write the command out", said)
 
     def test_tangleds_command_is_the_one_its_help_names(self):
         self.assertEqual(guard.TANGLED, "tangled")
         self.assertEqual(guard.MERGE_CLIENTS - guard.HTTP_CLIENTS, {"gh", "suede", "tangled"})
+
+
+class APlainMergeAsks(unittest.TestCase):
+    """Claude Code asks the person before a command that the session's `ask` rule matches, so the hook lets through
+    only what that rule is certain to match."""
+
+    def answer(self, command, tool="Bash"):
+        """What the hook prints for `command`, or the refusal it blocks with."""
+        said = io.StringIO()
+        with mock.patch.object(lib, "block", side_effect=SystemExit) as block, contextlib.redirect_stdout(said):
+            try:
+                guard.run_merges({"tool_name": tool, "tool_input": {"command": command}})
+            except SystemExit:
+                return block.call_args[0][0]
+        return json.loads(said.getvalue()) if said.getvalue() else None
+
+    def test_one_plain_merge_goes_on_to_the_prompt(self):
+        for command in ("gh pr merge 51 --repo a/b --squash", "gh pr merge 5", "gh pr merge 5 --auto",
+                        "gh pr merge https://github.com/a/b/pull/5 --rebase --delete-branch",
+                        "gh pr merge 5 --squash --subject \"Add the lists\"", "tangled pull merge 5",
+                        "tangled pr merge 5 --repo a/b"):
+            with self.subTest(command):
+                self.assertEqual(self.answer(command), {"hookSpecificOutput": {
+                    "hookEventName": "PreToolUse", "permissionDecision": "ask", "permissionDecisionReason": guard.ASKS}})
+                self.assertTrue(any(command.startswith(rule[len("Bash("):-len("*)")]) for rule in passes.MERGE_ASK))
+
+    def test_the_rules_and_the_hook_name_the_same_commands(self):
+        self.assertEqual(guard.PLAIN_MERGES, ("gh pr merge", "tangled pull merge", "tangled pr merge"))
+        self.assertEqual(passes.MERGE_ASK, ["Bash(%s *)" % plain for plain in guard.PLAIN_MERGES])
+
+    def test_a_merge_that_the_rule_might_not_match_is_refused(self):
+        for command in ("gh pr merge", " gh pr merge 5", "gh pr merge 5\n", "gh  pr merge 5", "gh -R a/b pr merge 5",
+                        "/opt/homebrew/bin/gh pr merge 5", "cd x && gh pr merge 5", "gh pr merge 5; ls",
+                        "gh pr merge 5 | cat", "gh pr merge 5 > log", "gh pr merge $N", "gh pr merge `cat n`",
+                        "gh pr merge 5 &", "X=1 gh pr merge 5", "env gh pr merge 5", "gh pr merge 5 --subject 'it",
+                        "gh pr merge 5\ngh pr merge 6", "gh pr merge {5,6}", "tangled -R a/b pull merge 5",
+                        "echo 'gh pr merge 5' | bash", "$(which gh) pr merge 5", "GH=gh; $GH pr merge 5",
+                        "suede merge --pr 5", "suede automerge --pr 5", "gh api -X PUT repos/a/b/pulls/5/merge"):
+            with self.subTest(command):
+                self.assertFalse(guard.plain_merge(command))
+                self.assertIn("Blocked by Suede: in a rogue-mode session a merge needs the person's yes",
+                              self.answer(command))
+
+    def test_only_the_bash_tool_has_the_rule(self):
+        for tool in ("Monitor", "PowerShell"):
+            self.assertIn("Blocked by Suede", self.answer("gh pr merge 5", tool))
+
+    def test_what_is_no_merge_gets_no_answer(self):
+        for command in ("gh pr view 5", "gh pr list --search merge", "git merge feature"):
+            self.assertIsNone(self.answer(command))
+
+    def test_a_refusal_gives_the_line_to_paste(self):
+        for command, line in (("echo 'gh pr merge 5 --squash' | bash", "gh pr merge 5 --squash"),
+                              ("cd x && gh pr merge 5 --repo a/b --auto", "gh pr merge 5 --repo a/b --auto"),
+                              ("$(which gh) pr merge 5", "gh pr merge 5"),
+                              ("GH=gh; $GH pr -R a/b merge 5 --rebase", "gh pr merge 5 --repo a/b --rebase"),
+                              ("gh -R a/b pr merge 5 --delete-branch --squash",
+                               "gh pr merge 5 --repo a/b --squash --delete-branch"),
+                              ("gh api -X PUT repos/a/b/pulls/5/merge", "gh pr merge 5 --repo a/b"),
+                              ("curl -X PUT https://api.github.com/repos/a/b/pulls/5/merge", "gh pr merge 5 --repo a/b"),
+                              ("tangled -R a/b pr merge 7", "tangled pull merge 7 --repo a/b"),
+                              ("gh pr merge 5 | cat", "gh pr merge 5")):
+            with self.subTest(command):
+                self.assertEqual(guard.paste_line(command), line)
+                self.assertTrue(guard.plain_merge(line))
+                self.assertIn("and Claude Code asks them: `%s`. Or they paste that line into their own terminal."
+                              % line, self.answer(command))
+
+    def test_a_refusal_says_what_it_could_not_read(self):
+        for command, line, missing in (
+                ("N=5; gh pr merge $N --repo a/b", "gh pr merge <number> --repo a/b", ["number"]),
+                ("C='x'; $C merge", "gh pr merge <number>", ["number", "--repo"]),
+                ("gh pr merge 5 && ls", "gh pr merge 5", ["--repo"])):
+            with self.subTest(command):
+                said = self.answer(command)
+                self.assertIn("`%s`" % line, said)
+                self.assertEqual("The pull request's number could not be read from this command." in said,
+                                 "number" in missing)
+                self.assertEqual("Without --repo it acts on the project of the folder it runs in." in said,
+                                 "--repo" in missing)
+
+    def test_a_tool_of_a_connector_that_merges_is_refused_with_the_line(self):
+        said = self.answer("", "mcp__github__merge_pull_request")
+        self.assertIn("`gh pr merge <number>`", said)
 
 
 class ClaudeCannotOpenIt(unittest.TestCase):
@@ -198,7 +284,8 @@ class TheHelpersAnswer(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         others = os.path.join(temp.name, "others.json")
         with open(others, "w") as handle:
-            json.dump({**COMPANY, "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}]}}, handle)
+            json.dump({**COMPANY, "permissions": {"ask": ["Bash(npm publish *)"]},
+                       "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": []}]}}, handle)
         self.rogue = passes.Process(40, 1, "1.0", NATIVE_CLAUDE)
         self.shell = passes.Process(41, 40, "2.0", "/bin/zsh")
         for name, value in (("OTHER_RULES", others), ("has_pass", lambda holder: holder == self.rogue)):
@@ -220,6 +307,7 @@ class TheHelpersAnswer(unittest.TestCase):
         rules = answer["managedSettings"]
         self.assertEqual(rules["companyAnnouncements"], COMPANY["companyAnnouncements"])
         self.assertEqual(rules["hooks"]["PreToolUse"], [{"matcher": "Bash", "hooks": []}, passes.MERGE_HOOK])
+        self.assertEqual(rules["permissions"], {"ask": ["Bash(npm publish *)"] + passes.MERGE_ASK})
         self.assertNotIn("sandbox", rules)
 
     def test_a_claude_started_from_inside_it_is_guarded(self):
@@ -496,6 +584,10 @@ class ARogueModeSession(unittest.TestCase):
         cls.merging = cls.run_program([cls.suede, "rogue-mode", "--permission-mode", "bypassPermissions"],
                                       "echo 'gh pr merge 5' | bash", STAND_IN_ARGS="1")
         cls.reading = cls.run_program([cls.suede, "rogue-mode"], "gh pr list --search merge")
+        bypass = [cls.suede, "rogue-mode", "--permission-mode", "bypassPermissions"]
+        cls.plain = "gh pr merge 5 --repo a/b --squash"
+        cls.said_yes = cls.run_program(bypass, cls.plain, STAND_IN_ANSWER="yes", STAND_IN_RULES="1")
+        cls.said_no = cls.run_program(bypass, cls.plain, STAND_IN_ANSWER="no")
         cls.after = cls.run_program(["claude"])
         cls.status_after = cls.run_program([cls.suede, "status"])
         cls.doctor_after = cls.run_program([cls.suede, "doctor"])
@@ -547,16 +639,30 @@ class ARogueModeSession(unittest.TestCase):
     def test_in_bypass_mode_a_merge_through_a_pipe_is_refused(self):
         said = self.merging.splitlines()
         self.assertEqual(json.loads(said[2])[-2:], ["--permission-mode", "bypassPermissions"])
-        self.assertIn("Blocked by Suede: nothing merges from a rogue-mode session", said[3])
+        self.assertIn("Blocked by Suede: in a rogue-mode session a merge needs the person's yes", said[3])
+        self.assertIn("Claude Code asks them: `gh pr merge 5`. Or they paste that line", said[3])
         self.assertEqual(said[-2:], ["claude: the hook refused `echo 'gh pr merge 5' | bash`", "Rogue mode is closed."])
         self.assertNotIn("gh ran", self.merging)
+
+    def test_in_bypass_mode_a_plain_merge_waits_for_the_persons_yes(self):
+        asked = "claude: asked the person before `%s` (the rule Bash(gh pr merge *) and the hook merges): " % self.plain
+        self.assertIn("claude: ask rules %s\n" % json.dumps(passes.MERGE_ASK), self.said_yes)
+        self.assertIn(asked + "yes\ngh ran: pr merge 5 --repo a/b --squash\n", self.said_yes)
+        self.assertIn(asked + "no\nclaude: `%s` did not run\n" % self.plain, self.said_no)
+        self.assertNotIn("gh ran", self.said_no)
+
+    def test_a_normal_session_has_no_such_rule_and_keeps_its_guard(self):
+        said = self.run_program(["claude"], self.plain, STAND_IN_RULES="1", STAND_IN_ANSWER="yes")
+        self.assertNotIn("gh pr merge", said.splitlines()[1])
+        self.assertIn("merges go through `suede merge`", said)
+        self.assertNotIn("gh ran", said)
 
     def test_a_search_for_merges_runs(self):
         self.assertIn("gh ran: pr list --search merge\n", self.reading)
 
     def test_the_ledger_has_each_opening_and_close(self):
         kinds = [event["event"] for event in self.events]
-        self.assertEqual(kinds, ["rogue_opened", "rogue_closed"] * 3)
+        self.assertEqual(kinds, ["rogue_opened", "rogue_closed"] * 5)
         for opened, closed in zip(self.events[0::2], self.events[1::2]):
             self.assertEqual((opened["folder"], closed["folder"]), (self.work, self.work))
             self.assertEqual((closed["pid"], closed["began"]), (opened["pid"], opened["began"]))
