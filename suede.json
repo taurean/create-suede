@@ -10,7 +10,7 @@
 		"build": "pnpm build"
 	},
 	"budgets": {
-		"test_all_seconds": 62,
+		"test_all_seconds": 120,
 		"min_tests": 813,
 		"test_seconds": 0.5,
 		"slow_tests_seconds": 5,

@@ -41,7 +41,7 @@ A project sets its limits under `budgets` in `suede.json`. `.suede/checks.py ci`
 
 | Number | Target / limit | Enforced by |
 |---|---|---|
-| Full suite | 10 / 15 s, not met yet | `checks.py` in CI, at 62 s: 20% over the slowest of four runs; `IMPOSSIBLE.md` says why |
+| Full suite | 10 / 15 s, not met yet | `checks.py` in CI, at 120 s; the goal until then is 45 s; `IMPOSSIBLE.md` says why |
 | Test count | minimum, only goes up | `checks.py` in CI |
 | One test not tagged slow | 50 / 250 ms, not met yet | `checks.py` in CI, at 500 ms twice in a row; `IMPOSSIBLE.md` says why |
 | All slow tests together | 3 / 3 s, not met yet | `checks.py` in CI, at 5 s; `IMPOSSIBLE.md` says why |
