@@ -173,8 +173,9 @@ def ci_gaps(root: str, pr: PullRequest, found: List[Check]) -> List[str]:
     return _of(root).ci_gaps(root, pr, found)
 
 
-def failed_log(root: str, check: Check) -> str:
-    return _of(root).failed_log(root, check)
+def failed_log(root: str, check: Check, most: int) -> str:
+    """What the step that failed printed, at most its last `most` lines."""
+    return _of(root).failed_log(root, check, most)
 
 
 def red_runs(root: str, base: str) -> List[str]:

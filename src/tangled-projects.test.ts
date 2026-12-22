@@ -34,23 +34,27 @@ describe('projects on Tangled', { tags: ['slow'] }, () => {
 	});
 	afterAll(() => mac.remove());
 
-	it('says how to sign in to someone who is not, and makes nothing', () => {
-		const { code, said } = mac.inTerminal(mac.home, `${ANSWERS},enter`, 'new', 'tide');
-		expect(said).toMatch(
-			/● Tangled, private +invite-only for now\n│ {2}○ Tangled, public +anyone can see it\n│ {2}○ GitHub, private\n│ {2}○ GitHub, public +anyone can see it\n│ {2}○ None +add a remote later/
-		);
-		expect(said).toContain('you are not signed in. Run `tangled auth login <handle>`');
-		expect([code, existsSync(tide), made()]).toEqual([1, false, []]);
+	it('says how to sign in before the first question to someone who is not', () => {
+		const asked = mac.suede(mac.home, 'new', 'tide', '--host', 'tangled');
+		expect(asked.said).toContain('you are not signed in. Run `tangled auth login <handle>`');
+		expect(asked.said).not.toContain('What is it for');
+		expect([asked.code, existsSync(tide), made()]).toEqual([1, false, []]);
+
+		const { said } = mac.inTerminal(mac.home, `${ANSWERS},escape`, 'new', 'tide');
+		expect(said).toMatch(/Tangled is not offered: .*you are not signed in[^]*What is it for/);
+		expect(said).toMatch(/Repository\?\n│ {2}● GitHub, private/);
 	});
 
-	it('makes nothing public when Tangled refuses a private repository, and offers GitHub', () => {
+	it('makes nothing for a private project on Tangled, and says why', () => {
 		mac.askTangled('auth', 'login', 'ada.example', '--password', 'open-sesame');
-		const { said } = mac.inTerminal(mac.home, `${ANSWERS},enter,escape`, 'new', 'tide');
-		expect(said).toContain(
-			'Private repositories on Tangled are invite-only for now. Nothing was made there.'
+		const { code, said } = mac.inTerminal(mac.home, `${ANSWERS},enter`, 'new', 'tide');
+		expect(said).toMatch(
+			/● Tangled, private +not possible yet\n│ {2}○ Tangled, public +anyone can see it\n│ {2}○ GitHub, private\n│ {2}○ GitHub, public +anyone can see it\n│ {2}○ None +add a remote later/
 		);
-		expect(said).toMatch(/Where instead\?\n│ {2}● GitHub, private\n│ {2}○ None/);
-		expect([existsSync(tide), made()]).toEqual([false, []]);
+		expect(said).toContain(
+			"Tangled's command line cannot work with private repositories yet, so nothing was made."
+		);
+		expect([code, existsSync(tide), made()]).toEqual([1, false, []]);
 	});
 
 	it('makes a repository that hashes with SHA-256, pushes to it and lets Suede in', () => {
@@ -75,7 +79,10 @@ describe('projects on Tangled', { tags: ['slow'] }, () => {
 		expect(git(tide, 'remote', 'get-url', '--push', 'origin')).toBe(
 			'git@tangled.org:ada.example/tide'
 		);
-		expect(JSON.parse(readFileSync(repository(), 'utf8')).collaborators).toEqual(['did:plc:suede']);
+		expect(JSON.parse(readFileSync(repository(), 'utf8'))).toMatchObject({
+			collaborators: ['did:plc:suede'],
+			spindle: 'did:web:spindle.tangled.network'
+		});
 		expect(JSON.parse(readFileSync(join(tide, 'suede.json'), 'utf8'))).toMatchObject({
 			project: 'tide',
 			host: 'tangled'

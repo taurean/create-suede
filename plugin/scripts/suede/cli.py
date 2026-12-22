@@ -12,11 +12,11 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Dict, List, NoReturn, Optional, TextIO, Tuple
+from typing import Dict, List, NoReturn, Optional, Set, TextIO, Tuple
 
-from . import attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
-    identity, installation, ledger, lib, local_changes, lsp, night, notes, overview, projects, rogue, session, sim, \
-    tangled_login, terminal, turn, verify
+from . import agents, attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
+    identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, overview, projects, rogue, session, \
+    sim, tangled, tangled_login, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -30,6 +30,8 @@ MAX_WORKERS = 8
 STATUS_EXCERPT_CHARS = 100
 DRIFT_REVIEW_EVERY = 10
 GOAL_WARNING_MINUTES = 30
+CI_ASKED_SECONDS = 20
+CI_STARTS_MINUTES = 5
 FINISHED = ("merged", "closed", "reviewed", "tested", "continued")
 PROJECTS_FILE = "projects.json"
 OFFICIAL_MARKETPLACE = os.path.join(lib.HOME, ".claude", "plugins", "marketplaces", lsp.OFFICIAL, ".claude-plugin",
@@ -65,6 +67,8 @@ CLOSES_LINE = ("This task is %s issue %s. End `## What` in the PR description wi
                "closes the issue.")
 FIX_ROUND_LINE = ("Your PR failed its latest review or hands-on test. Fix what the verdict below found, commit, and "
                   "run `suede pr` to update the PR. The verdict, word for word:")
+RED_CI_LINE = ("CI failed on %s, your PR's head commit. Fix what failed, commit, and run `suede pr` to update the PR. The "
+               "end of each failed check's log:")
 
 SOURCE_ROOT = lib.SOURCE_ROOT
 
@@ -313,18 +317,18 @@ def cmd_dispatch(args) -> None:
     if args.fix_round and (args.cloud or args.role != "build"):
         fail("--fix-round resumes a local builder session; it cannot be combined with %s"
              % ("--cloud" if args.cloud else "--role " + args.role))
-    hosts = committed_allowed_hosts(repo)
+    hosts = worker_hosts(repo)
     running = [value for value in load_tasks().values() if value.get("status") == "running"]
     if len(running) >= MAX_WORKERS and not args.force:
         fail("%d workers already running (%s); the cap is %d. Wait, or `suede close <task-id>` a dead one."
              % (len(running), ", ".join(v["task"] for v in running), MAX_WORKERS))
     project = lib.project_name(repo)
-    findings = failed_verdict(repo, args.task) if args.fix_round else None
+    fix = what_to_fix(repo, args.task) if args.fix_round else None
     worktree_path = os.path.join(repo, lib.WORKTREES_DIR, args.task)
-    session, not_resumable = builder_session(project, args.task, worktree_path) if findings else (None, None)
+    session, not_resumable = builder_session(project, args.task, worktree_path) if fix else (None, None)
     increment = continued_increment(repo, project, args) if args.role == "build" else None
-    if args.role == "review" and not args.final:
-        refuse_review_without_new_commits(repo, args.task)
+    if args.role == "review":
+        refuse_useless_review(repo, args.task, args.final)
     estimate = estimate_minutes(project, args.tier, args.size)
     task_id = "%s-%s-%d" % (project, args.task, int(time.time()))
     values = {"task": args.task, "tier": args.tier, "project": project, "brief": read_text(args.brief)}
@@ -333,7 +337,6 @@ def cmd_dispatch(args) -> None:
     prompt = PROMPTS["final" if args.final else args.role] % values
     if args.role == "build" and args.issue:
         prompt += "\n\n" + CLOSES_LINE % (host.name(repo), host.shown(args.issue), host.closing_line(args.issue))
-    fix = FIX_ROUND_LINE + "\n\n" + findings if findings else None
     if fix:
         prompt += "\n\n" + fix
     model = MODELS[args.role][args.tier]
@@ -356,6 +359,10 @@ def cmd_dispatch(args) -> None:
             settings["sandbox"] = {"network": {"allowedDomains": hosts}}
         flags += ["--settings", json.dumps(settings)]
         command = ["claude", "--bg", "--worktree", worktree, "-n", "%s · %s" % (project, worktree)] + flags + [prompt]
+    if args.role == "build" and not args.cloud:
+        trouble = agents.end(builder_sessions(project, args.task), repo)
+        if trouble:
+            fail("no session started: an earlier builder of %s could work beside it. %s" % (args.task, trouble))
     if args.role == "build" and not increment and not args.cloud and not os.path.isdir(worktree_path):
         start_worktree_from_origin(repo, "worktree-" + args.task, worktree_path)
     record = {"project": project, "repo": repo, "task": args.task, "tier": args.tier, "size": args.size,
@@ -432,6 +439,13 @@ def worker_authorship(repo: str) -> Dict[str, str]:
         return identity.authorship() if host.name(repo) == host.TANGLED else {}
 
 
+def worker_hosts(repo: str) -> List[str]:
+    """The hosts that a worker reaches besides those of the machine's settings, which have GitHub's."""
+    hosts = committed_allowed_hosts(repo)
+    with explained("no session started"):
+        return list(dict.fromkeys(hosts + tangled.worker_hosts(repo))) if host.name(repo) == host.TANGLED else hosts
+
+
 def needs_scorecard(args) -> bool:
     return args.role == "build" and not args.fix_round
 
@@ -496,29 +510,14 @@ def started_session(output: str, repo: str) -> Tuple[Optional[str], str]:
     short = BACKGROUNDED.search(output)
     if not short:
         return None, "`claude --bg` printed no `backgrounded · <id> ·` line"
-    agents, trouble = listed_sessions(repo)
-    if agents is None:
+    listed, trouble = agents.listed(repo)
+    if listed is None:
         return None, trouble
-    found = [agent["sessionId"] for agent in agents if agent.get("id") == short.group(1)
+    found = [agent["sessionId"] for agent in listed if agent.get("id") == short.group(1)
              and str(agent.get("sessionId", "")).startswith(short.group(1))]
     if len(found) != 1:
         return None, "`claude agents --json` lists no session %s" % short.group(1)
     return found[0], ""
-
-
-def listed_sessions(cwd: str, *flags: str) -> Tuple[Optional[List[dict]], str]:
-    """What `claude agents --json` lists, or None and why it cannot be read."""
-    code, listed, errors = lib.read(["claude", "agents", "--json"] + list(flags), cwd=cwd, timeout=30)
-    if code != 0:
-        reason = (listed + errors).strip().splitlines() or ["exit %d" % code]
-        return None, "`claude agents --json` failed: %s" % reason[0]
-    try:
-        agents = json.loads(listed)
-    except ValueError:
-        agents = None
-    if not isinstance(agents, list):
-        return None, "`claude agents --json` printed no JSON list"
-    return [agent for agent in agents if isinstance(agent, dict)], ""
 
 
 def learn_session(task_id: str, started: str) -> dict:
@@ -568,21 +567,42 @@ def build_records(project: str, task: str) -> List[Tuple[str, dict]]:
             if value.get("project") == project and value.get("task") == task and value.get("role") == "build"]
 
 
-def failed_verdict(repo: str, task: str) -> str:
-    """The newest review or hands-on test on the task's open PR, as `suede results` prints it; it must be a fail."""
+def what_to_fix(repo: str, task: str) -> str:
+    """What the builder is told to fix on the task's open PR: the newest review or hands-on test, when that is a fail,
+    and each check that failed on the head commit. A verdict on an older commit was answered by the commits since, so
+    red CI on those takes its place."""
     pr = task_pr(repo, task)
     if not pr or pr.state != host.OPEN:
-        fail("worktree-%s has no open PR; --fix-round answers a failed review or hands-on test on one" % task)
-    for body in reversed(pr.comments):
-        record = latest_record(gate.VERDICT_MARKER, [body]) or latest_record(gate.TEST_RESULT_MARKER, [body])
-        if record:
-            result, sha, text = record
-            if result != "fail":
-                fail("the latest verdict on %s is %s on %s; --fix-round answers a fail, so no session started"
-                     % (pr.url, result, sha[:8]))
-            return text
-    fail("%s has no review or hands-on test verdict; --fix-round answers a failed one, so no session started"
-         % pr.url)
+        fail("worktree-%s has no open PR; --fix-round answers a failed verdict or red CI on one" % task)
+    markers = (gate.VERDICT_MARKER, gate.TEST_RESULT_MARKER)
+    records = (latest_record(marker, [body]) for body in reversed(pr.comments) for marker in markers)
+    verdict = next((record for record in records if record), None)
+    checks_run = ci_checks(repo, pr)
+    logs = failed_logs(repo, checks_run)
+    parts = []
+    if verdict and verdict[0] == "fail" and (verdict[1] == pr.head or not logs):
+        parts += [FIX_ROUND_LINE, verdict[2]]
+    if logs:
+        parts += [RED_CI_LINE % pr.head[:8]] + logs
+    if not parts:
+        fail("no session started: --fix-round answers a failed verdict or red CI. On %s %s, and CI: %s" % (
+            pr.url, "the latest verdict is %s on %s" % (verdict[0], verdict[1][:8]) if verdict
+            else "no verdict is recorded", ci_summary([check.bucket for check in checks_run]) if checks_run
+            else "no checks reported"))
+    return "\n\n".join(parts)
+
+
+def builder_sessions(project: str, task: str) -> Set[str]:
+    """Every session that was started or resumed to build the task."""
+    builds = {key for key, _ in build_records(project, task)}
+    return {session for session, task_id in clock.worker_sessions(ledger.read_events()) if task_id in builds}
+
+
+def end_builders(project: str, task: str, repo: str) -> None:
+    """After a merge, which stands whether or not they end."""
+    trouble = agents.end(builder_sessions(project, task), repo)
+    if trouble:
+        note("the session that built %s goes on: %s" % (task, trouble))
 
 
 def builder_session(project: str, task: str, worktree: str) -> Tuple[Optional[str], Optional[Tuple[str, str]]]:
@@ -697,12 +717,16 @@ def is_ancestor(root: str, commit: str, descendant: str) -> bool:
     return code == 0
 
 
-def refuse_review_without_new_commits(repo: str, task: str) -> None:
+def refuse_useless_review(repo: str, task: str, final: bool) -> None:
     pr = task_pr(repo, task)
     if not pr:
         return
+    failed = failed_names(ci_checks(repo, pr))
+    if failed:
+        fail("no session started: CI failed on %s, the head commit of %s (%s), so its builder goes first: "
+             "`suede dispatch --fix-round`" % (pr.head[:8], pr.url, ", ".join(failed)))
     verdict = gate.latest_verdict(pr.comments)
-    if verdict and verdict[1] == pr.head:
+    if verdict and verdict[1] == pr.head and not final:
         result, reviewed = verdict
         fail("nothing was committed on worktree-%s since the %s verdict on %s; a review needs new commits"
              % (task, result, reviewed[:8]))
@@ -861,6 +885,8 @@ def reconcile_with_host() -> None:
                 continue
             if state in states:
                 update_task(key, status=states[state])
+            if state == host.MERGED:
+                end_builders(value["project"], value["task"], value["repo"])
 
 
 def is_idle(task: dict) -> bool:
@@ -917,13 +943,51 @@ def late_goal_minutes(task: dict) -> Optional[float]:
     return minutes if minutes is not None and minutes >= GOAL_WARNING_MINUTES else None
 
 
+def ci_answer(task: dict) -> Optional[str]:
+    """How CI ended on the head of the pull request that the task opened, or None as long as it may still answer."""
+    repo, pushed = task["repo"], task.get("pr_head")
+    try:
+        pr = host.pull_request_from(repo, "worktree-" + task["task"])
+        if not pr:
+            return None
+        # A push can show there a little later, with the checks of the commit before it until then.
+        behind = pushed and pr.head != pushed \
+            and lib.git(["merge-base", "--is-ancestor", pr.head, pushed], repo)[0] == 0
+        checks_run = [] if behind else host.checks(repo, pr)
+    except host.Offline:
+        return None
+    except host.Failure as failure:
+        return "CI: cannot be read: %s" % failure
+    head = pushed if behind else pr.head
+    if not checks_run:
+        workflow = os.path.relpath(verify.ci_workflow(repo), repo)
+        if lib.git(["cat-file", "-e", "%s:%s" % (pushed or head, workflow)], repo)[0] != 0:
+            return "CI: none ran on %s, which has no suede-ci.yml" % head[:8]
+        if time.time() < task["pr_opened"] + CI_STARTS_MINUTES * 60:
+            return None
+        return "CI: none started on %s in %d minutes" % (head[:8], CI_STARTS_MINUTES)
+    how = ci_summary([check.bucket for check in checks_run])
+    if how == "pending":
+        return None
+    line = "CI: %s on %s" % (how, head[:8])
+    if how == "passing":
+        return line
+    return "%s: %s\nThe same dispatch with --fix-round sends the builder each failed check's log." % (
+        line, ", ".join(failed_names(checks_run)))
+
+
 def cmd_wait(args) -> None:
     deadline = time.time() + args.timeout * 60
+    awaits_ci = False
     while time.time() < deadline:
         task = load_tasks().get(args.task_id) or fail("unknown task %s" % args.task_id)
         shown = shown_status(task)
-        if shown != "running":
+        awaits_ci = shown == "pr_open"
+        answer = ci_answer(task) if awaits_ci else ""
+        if shown != "running" and answer is not None:
             print(("%s · %s is %s %s" % (task["project"], task["task"], shown, task.get("pr_url", ""))).rstrip())
+            if answer:
+                print(answer)
             if shown == "ended" or shown.startswith("idle"):
                 print(last_message(task))
             return
@@ -936,8 +1000,9 @@ def cmd_wait(args) -> None:
                      (time.time() - task["started"]) // 60, task["estimate_min"], args.task_id))
             lib.log_event("goal_warned", project=task["project"], task=task["task"])
             return
-        time.sleep(10)
-    fail("%s is still running after %d minutes" % (args.task_id, args.timeout))
+        time.sleep(CI_ASKED_SECONDS if awaits_ci else 10)
+    fail(("CI has not answered on the pull request of %s after %d minutes" if awaits_ci
+          else "%s is still running after %d minutes") % (args.task_id, args.timeout))
 
 
 def branch_line(root: str, pr: host.PullRequest) -> List[gate.Step]:
@@ -1228,8 +1293,8 @@ def cmd_pr(args) -> None:
         if without_flags:
             print("\u2713 %s the pull request" % ("Updated" if existing else "Opened"))
         host.mark_gate(root, head, False, GATE_WAITING)
-    update_task(task_id, status="pr_open", pr_url=pr.url, pr_opened=int(time.time()), tier=tier, draft=args.draft,
-                **ledger.reference(pr))
+    update_task(task_id, status="pr_open", pr_url=pr.url, pr_opened=int(time.time()), pr_head=head, tier=tier,
+                draft=args.draft, **ledger.reference(pr))
     lib.log_event("pr_opened", task_id=task_id, project=project, task=task, tier=tier, url=pr.url, draft=args.draft,
                   **ledger.reference(pr))
     print("%s%s\ntier: %s%s" % (pr.url, " (draft)" if args.draft else "", tier,
@@ -1387,9 +1452,17 @@ def ci_summary(buckets: List[str]) -> str:
 
 def failed_step_log(root: str, check: host.Check) -> str:
     try:
-        return "\n".join(host.failed_log(root, check).splitlines()[-LOG_TAIL_LINES:])
+        return host.failed_log(root, check, LOG_TAIL_LINES)
     except host.Failure as failure:
         return "cannot read the log: %s" % failure
+
+
+def failed_names(checks_run: List[host.Check]) -> List[str]:
+    return [check.name for check in checks_run if failing(check.bucket)]
+
+
+def failed_logs(root: str, checks_run: List[host.Check]) -> List[str]:
+    return ["Log: %s\n%s" % (check.name, failed_step_log(root, check)) for check in checks_run if failing(check.bucket)]
 
 
 def cmd_results(args) -> None:
@@ -1422,9 +1495,7 @@ def cmd_results(args) -> None:
     for check in checks_run:
         print("  %-8s %s" % (check.bucket, check.name))
     if args.log:
-        for check in checks_run:
-            if failing(check.bucket):
-                print("\nLog: %s\n%s" % (check.name, failed_step_log(root, check)))
+        print("".join("\n%s\n" % log for log in failed_logs(root, checks_run)), end="")
 
 
 def merged_through_gate(root: str, pr: host.PullRequest) -> bool:
@@ -1658,6 +1729,7 @@ def merge(args, automatic: bool) -> Tuple[str, host.PullRequest]:
     for key, value in load_tasks().items():
         if value.get("pr_url") == pr.url:
             update_task(key, status="merged", merged=int(time.time()))
+    end_builders(project, task, lib.main_checkout(root))
     ci = ci_interval(checks_run)
     lib.log_event("merged", url=pr.url, project=project, tier=tier, automatic=automatic, base_sha=base_sha,
                   night=tonight and tonight["id"], ci_started=ci and ci[0], ci_seconds=ci and ci[1] - ci[0],
@@ -1897,9 +1969,9 @@ def start_night_session(tonight: dict, why: str) -> Optional[str]:
 def stop_background_session(short_id: str, cwd: str) -> None:
     """A session that does not stop does no harm: once it is not the night's newest, it can neither dispatch nor
     merge."""
-    code, output = lib.run(["claude", "stop", short_id], cwd=cwd, timeout=30)
-    if code != 0:
-        note("could not stop session %s: %s" % (short_id, lib.tail(output)))
+    trouble = agents.stop(short_id, cwd)
+    if trouble:
+        note(trouble)
 
 
 def stop_night_session(tonight: dict) -> None:
@@ -1965,7 +2037,7 @@ def session_trouble(tonight: dict, quiet_since: int, now: int) -> Optional[str]:
     if not tonight["sessions"]:
         return "none had started"
     newest = tonight["sessions"][-1]
-    listed, _ = listed_sessions(home_checkout(), "--all")
+    listed, _ = agents.listed(home_checkout(), "--all")
     if listed is not None:
         state = next((entry.get("state") for entry in listed if entry.get("sessionId") == newest), None)
         if state in night.ENDED_STATES:
@@ -2155,14 +2227,23 @@ def install_github_files(root: str, templates: str, overwrite: bool) -> None:
 def install_tangled_files(root: str, templates: str, overwrite: bool) -> None:
     target, base = os.path.join(root, ".tangled", "workflows", "suede-ci.yml"), \
         lib.protected_branches(lib.load_contract(root))[0]
-    is_new = overwrite or not os.path.exists(target)
+    names_base = base != "main" and (overwrite or not os.path.exists(target))
     install_file(os.path.join(templates, "tangled-ci.yml"), target, overwrite=overwrite)
-    if is_new:
+    if names_base:
         text = read_text(target)
         with open(target, "w") as handle:
             handle.write(text.replace("    branch: main\n", "    branch: %s\n" % json.dumps(base), 1))
-    print("On Tangled all of a CI run has 5 minutes unless the spindle allows more, where it has 15 on GitHub. Name "
-          "the packages that the project's commands need under `dependencies` in %s" % target)
+    print("On Tangled all of a CI run has 5 minutes unless the spindle allows more, where it has 15 on GitHub. An "
+          "executable %s runs before the checks: let it install what the project's commands need"
+          % os.path.join(root, ".suede", "setup.sh"))
+
+
+def ignore_worktrees(root: str) -> None:
+    ignore = os.path.join(root, ".gitignore")
+    lines = read_text(ignore).splitlines() if os.path.isfile(ignore) else []
+    if ".claude/worktrees/" not in lines:
+        with open(ignore, "a") as handle:
+            handle.write(("\n" if lines and lines[-1] else "") + ".claude/worktrees/\n")
 
 
 def cmd_init(args) -> None:
@@ -2187,11 +2268,7 @@ def cmd_init(args) -> None:
     install_file(os.path.join(scripts, "suede", "checks.py"), os.path.join(root, ".suede", "checks.py"),
                  overwrite=overwrite)
     install_hooks(root, overwrite)
-    ignore = os.path.join(root, ".gitignore")
-    lines = read_text(ignore).splitlines() if os.path.isfile(ignore) else []
-    if ".claude/worktrees/" not in lines:
-        with open(ignore, "a") as handle:
-            handle.write(("\n" if lines and lines[-1] else "") + ".claude/worktrees/\n")
+    ignore_worktrees(root)
     if args.cloud:
         target = os.path.join(root, ".suede", "scripts")
         shutil.rmtree(target, ignore_errors=True)
@@ -2292,7 +2369,8 @@ def build_parser() -> argparse.ArgumentParser:
     dispatch.add_argument("--fixes", type=host_id, metavar="PR",
                           help="the merged PR on this project that this task repairs; the ledger counts it as a follow-up")
     dispatch.add_argument("--fix-round", action="store_true",
-                          help="resume the task's builder session with the PR's failed review or hands-on test")
+                          help="resume the task's builder session with the PR's failed review or hands-on test, or with the "
+                               "log of each check that failed on its head commit")
     dispatch.add_argument("--issue", type=host_id, metavar="N",
                           help="the issue the task is for, which its merge closes; needed in the night session")
     dispatch.add_argument("--scorecard", metavar="FILE",
@@ -2317,7 +2395,7 @@ def build_parser() -> argparse.ArgumentParser:
     estimate.add_argument("--tier", required=True, type=tier_argument, choices=gate.TIERS)
     estimate.add_argument("--size", required=True, choices=["S", "M", "L"])
 
-    wait = add("wait", cmd_wait, "block until a worker opens its PR or ends")
+    wait = add("wait", cmd_wait, "block until CI has answered on the PR a worker opened, or the worker ends")
     wait.add_argument("task_id")
     wait.add_argument("--timeout", type=int, default=120, help="minutes")
 
@@ -2431,6 +2509,11 @@ def build_parser() -> argparse.ArgumentParser:
                       help="leave each git hook, workflow and pull request template that the project has")
     init.add_argument("--hooks-only", action="store_true",
                       help="only the git hooks, for a project that has the files, such as one from the template")
+    move_files = add("move-files", moving.cmd_move_files, "a step of `suede move`: write Suede's files for Tangled")
+    move_files.add_argument("folder")
+    move_files.add_argument("--project", required=True, metavar="NAME")
+    add("moved", moving.cmd_moved, "a step of `suede move`: set up a project that is on Tangled now") \
+        .add_argument("folder")
     return parser
 
 

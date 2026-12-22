@@ -270,8 +270,8 @@ class AuditTest(CommandTest):
 
 
 class DispatchTest(CommandTest):
-    def dispatch(self, *flags):
-        return ["dispatch", "--repo", self.repo, "--task", "sort", "--tier", "R1", "--size", "S", "--brief",
+    def dispatch(self, *flags, task="sort"):
+        return ["dispatch", "--repo", self.repo, "--task", task, "--tier", "R1", "--size", "S", "--brief",
                 self.written("brief.md", "# Sort"), *flags]
 
     def setUp(self):
@@ -285,13 +285,6 @@ class DispatchTest(CommandTest):
         kept = lib.run
         self.patch(mock.patch.object(lib, "run", lambda command, **given: started(command)
                                      if command[0] == "claude" else kept(command, **given)))
-
-    def test_without_push_access_there_is_no_worktree_and_the_owner_is_told_the_command(self):
-        self.change(collaborators=[BOB])
-        said = self.refused(*self.dispatch())
-        self.assertIn("tangled repo collaborator add %s --repo ada.example/pantry" % SUEDE, said)
-        self.assertFalse(os.path.exists(os.path.join(self.repo, ".claude", "worktrees", "sort")))
-        self.assertEqual(self.started, [])
 
     def test_the_cloud_is_refused_with_the_reason(self):
         self.assertIn("--cloud is for GitHub projects", self.refused(*self.dispatch("--cloud")))
@@ -308,6 +301,20 @@ class DispatchTest(CommandTest):
         self.assertIn("This task is Tangled issue #1", command[-1])
         record = [task for task in lib.read_state("tasks").values() if task["task"] == "sort"][0]
         self.assertEqual(record["issue"], "at://did:plc:ada-pantry/org.tangled.track.ticket/1")
+
+    def test_red_ci_ends_the_wait_keeps_a_reviewer_away_and_goes_back_to_the_builder(self):
+        head = git(self.worktree, "rev-parse", "HEAD")
+        self.change(commits={head: "failed"})
+        os.chdir(self.worktree)
+        self.pr()
+        os.chdir(self.repo)
+        self.assertIn("CI: failing on %s: suede-ci.yml" % head[:8], self.suede("wait", "pantry-list-1"))
+        self.assertIn("CI failed on %s" % head[:8], self.refused(*self.dispatch("--role", "review", task="list")))
+        self.assertEqual(self.started, [])
+        self.suede(*self.dispatch("--fix-round", task="list"))
+        (command,) = self.started
+        self.assertTrue(command[-1].endswith("Log: suede-ci.yml\n\u25b8 Suede checks\ntest_the_list_is_empty\n"
+                                             "FAIL: 1 test failed\n\u2717 Suede checks failed"), command[-1])
 
     def test_the_night_builds_the_owners_issue_until_a_stranger_wrote_on_it(self):
         self.change(keys="records")

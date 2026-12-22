@@ -1,4 +1,5 @@
-"""The person's list of projects: `suede add` and `suede remove`, and what `suede config` keeps for each project."""
+"""The person's list of projects: `suede add` and `suede remove`, what `suede config` keeps for each project, and what
+`suede move` asks before one goes to Tangled."""
 import json
 import os
 
@@ -62,6 +63,15 @@ def cmd_versioning(args) -> None:
     project_settings.set_versioning(args.project, listed(args.project), args.scheme)
 
 
+def cmd_reach(args) -> None:
+    cli.person_only("reach")
+    code, object_format = lib.git(["rev-parse", "--show-object-format"], args.checkout)
+    if code != 0:
+        cli.fail("%s is not in a git repository; nothing was asked" % args.checkout)
+    trouble, checked = tangled_login.asked_at(args.address, object_format)
+    print(json.dumps({"trouble": trouble, "checked": checked}))
+
+
 def register(add) -> None:
     adding = add("add", cmd_add, "put a project on the person's list; `suede add` of the npm package asks for it")
     adding.add_argument("folder")
@@ -72,3 +82,8 @@ def register(add) -> None:
     versioning = add("versioning", cmd_versioning, "keep how a project's versions work; `suede config` asks for it")
     versioning.add_argument("project")
     versioning.add_argument("scheme", choices=versions.SCHEMES)
+
+    reach = add("reach", cmd_reach, "whether Suede could work at an address on Tangled; `suede move` asks it")
+    reach.add_argument("address")
+    reach.add_argument("--from", dest="checkout", required=True, metavar="CHECKOUT")
+    reach.add_argument("--json", action="store_true", required=True)

@@ -61,13 +61,13 @@ class BudgetsTest(unittest.TestCase):
         with open(os.path.join(cls.root, path), "w") as handle:
             handle.write(text)
 
-    def ci(self, budgets=LIMITS, commands=COMMANDS, body=None):
+    def ci(self, budgets=LIMITS, commands=COMMANDS, body=None, **more):
         """Runs `checks.py ci` on the branch, for a PR with `body` when there is one."""
         contract = {"project": "shop", "commands": commands}
         if budgets is not None:
             contract["budgets"] = budgets
         self.write("suede.json", json.dumps(contract))
-        env = {name: value for name, value in os.environ.items() if name != "GITHUB_EVENT_PATH"}
+        env = dict({name: value for name, value in os.environ.items() if name != "GITHUB_EVENT_PATH"}, **more)
         if body is not None:
             self.write("out/event.json", json.dumps({"pull_request": {"body": body}}))
             env["GITHUB_EVENT_PATH"] = os.path.join(self.root, "out", "event.json")
@@ -178,6 +178,33 @@ class LimitsTest(BudgetsTest):
 
     def test_a_tighter_limit_needs_no_permission(self):
         self.assert_passes(self.ci(dict(LIMITS, test_all_seconds=20, min_tests=3, test_seconds=1), body=GOOD_BODY))
+
+
+class TangledTest(BudgetsTest):
+    """A pull request on Tangled. A private repository has no base there, because no step can fetch it."""
+
+    def ci(self, *args, **more):
+        return super().ci(*args, TANGLED_PIPELINE_KIND="pull_request", TANGLED_PR_TARGET_BRANCH="main",
+                          TANGLED_PR_AT_URI="at://did:plc:nobody/org.tangled.track.ticket/1", **more)
+
+    def test_the_description_is_not_read_so_a_raised_limit_is_left_to_the_merge(self):
+        proc = self.ci(dict(LIMITS, test_all_seconds=45))
+        self.assert_passes(proc)
+        self.assertEqual(proc.stdout, "")
+
+    def test_an_added_marker_fails_where_the_base_is_there(self):
+        self.write("cart.py", "total = 0  # TODO: add up\n")
+        self.addCleanup(os.remove, os.path.join(self.root, "cart.py"))
+        self.assert_fails(self.ci(), "stub or hack markers added", "cart.py: total = 0  # TODO: add up")
+
+    def test_without_the_base_it_says_what_was_not_compared_and_does_the_rest(self):
+        self.git("update-ref", "-d", "refs/remotes/origin/main")
+        self.addCleanup(self.git, "update-ref", "refs/remotes/origin/main", "HEAD")
+        proc = self.ci(commands=LISTED)
+        self.assert_passes(proc)
+        self.assertEqual(proc.stdout, "origin/main is not here, so nothing was compared with it: no look for added "
+                                      "stub and hack markers, raised limits or removed tests\n")
+        self.assert_fails(self.ci(dict(LIMITS, min_tests=4)), "the minimum is 4 (min_tests)")
 
 
 class FirstLimitsTest(BudgetsTest):

@@ -116,7 +116,7 @@ class IdleWorkerBase(unittest.TestCase):
     def dispatched(self, task_id, task="add-list", role="build", session="session-1", source="startup", **fields):
         """Records the dispatch, then the start of the session it launched, as the SessionStart hook logs it."""
         tasks = lib.read_state("tasks")
-        tasks[task_id] = dict({"project": "demo", "task": task, "role": role, "tier": "R1", "status": "running",
+        tasks[task_id] = dict({"project": "demo", "repo": self.repo, "task": task, "role": role, "tier": "R1", "status": "running",
                                "started": int(time.time()), "estimate_min": 8}, **fields)
         lib.write_state("tasks", tasks)
         lib.log_event("session_start", source=source, session=session, task_id=task_id)
@@ -154,8 +154,10 @@ class IdleWorkerBase(unittest.TestCase):
         self.dispatched("demo-add-list-2", session="increment-2", increment=2)
 
     def wait(self, task_id, timeout=0.05):
+        """The project has no CI, so nothing is waited for once a pull request is open."""
         buffer = io.StringIO()
-        with contextlib.redirect_stdout(buffer), mock.patch.object(cli.time, "sleep"):
+        with contextlib.redirect_stdout(buffer), mock.patch.object(cli.time, "sleep"), \
+                fake_github.says(lambda args: {} if args[1] == "view" else None):
             cli.cmd_wait(Namespace(task_id=task_id, timeout=timeout))
         return buffer.getvalue()
 
@@ -225,7 +227,7 @@ class IdleWorkerTest(IdleWorkerBase):
         tasks = lib.read_state("tasks")
         tasks["demo-add-list-1"].update(status="pr_open", pr_url="https://github.com/o/demo/pull/9")
         lib.write_state("tasks", tasks)
-        self.assertEqual(self.wait("demo-add-list-1").strip(),
+        self.assertEqual(self.wait("demo-add-list-1").splitlines()[0],
                          "demo · add-list is pr_open https://github.com/o/demo/pull/9")
 
     def test_a_background_subagent_keeps_the_task_running_until_its_notification_and_a_later_turn_end(self):
@@ -553,7 +555,9 @@ class GoalWarningTest(IdleWorkerBase):
         tasks = lib.read_state("tasks")
         tasks["demo-add-list-1"].update(status="pr_open", pr_url="https://github.com/o/demo/pull/9")
         lib.write_state("tasks", tasks)
-        self.assertEqual(self.wait("demo-add-list-1"), "demo · add-list is pr_open https://github.com/o/demo/pull/9\n")
+        shown = self.wait("demo-add-list-1")
+        self.assertEqual(shown.splitlines()[0], "demo · add-list is pr_open https://github.com/o/demo/pull/9")
+        self.assertNotIn("the goal is at", shown)
 
     def test_a_goal_handed_to_another_session_is_not_warned_about(self):
         self.goal(40)

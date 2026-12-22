@@ -7,7 +7,7 @@ import re
 import time
 from typing import Iterator, List, NamedTuple, Optional
 
-from . import attestation, clock, gate, ledger, lib, night
+from . import agents, attestation, clock, gate, ledger, lib, night
 
 SUMMARY_CHARS = 300
 MESSAGE_CHARS = 2000
@@ -226,6 +226,16 @@ def turn_ended(event: dict) -> None:
         message = event.get("last_assistant_message") or last_assistant_message(path)
         record["idle"] = {"at": time.time(), "transcript": path, "last_message": shortened(message)}
     lib.write_state("tasks", tasks)
+
+
+def end_with_verdict(event: dict) -> None:
+    """Ends a reviewer's or tester's own session with the turn in which it recorded its verdict."""
+    details, pending = context(event), pending_background(event.get("transcript_path"))
+    if pending.commands or pending.subagents \
+            or (lib.read_state("tasks").get(details["task_id"]) or {}).get("status") not in ("reviewed", "tested") \
+            or (details["session"], details["task_id"]) not in clock.worker_sessions(ledger.read_events()):
+        return
+    agents.end_after_this_turn(details["session"], event.get("cwd") or os.getcwd())
 
 
 def end(event: dict) -> None:

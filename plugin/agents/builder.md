@@ -25,7 +25,7 @@ In a later increment, your worktree already holds the earlier commits and the PR
 
 ## Fix rounds
 
-When a review or hands-on test fails, your own session may wake with the failed verdict, word for word. Fix what it found, in the same worktree, as small commits. Do not redo work it did not question. Then run `suede pr` again, with Verified covering the fixes. If you start cold instead, the brief ends with the same verdict; read the PR and its comments before you change anything.
+When a review or hands-on test fails, or CI on your PR's head commit, your own session may wake with the failed verdict, word for word, or with the end of each failed check's log. Fix what it found, in the same worktree, as small commits. Do not redo work it did not question. Then run `suede pr` again, with Verified covering the fixes. If you start cold instead, the brief ends with the same text; read the PR and its comments before you change anything.
 
 ## Standards
 

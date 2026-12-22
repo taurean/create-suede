@@ -99,17 +99,13 @@ class RefusalTest(AccessTest):
             git_access.check(self.repo)
         return str(raised.exception)
 
-    def test_suedes_names_the_address_it_tried_and_the_command_that_lets_it_in(self):
+    def test_suedes_names_the_address_it_tried_and_the_command_that_signs_it_in(self):
         self.origin(FROM_THE_PAGE)
         self.change_keys(SUEDE)
         why = self.why()
         self.assertIn("(git@tangled.org:%s, over ssh): login refused" % DID, why)
         self.assertIn("Tangled refused Suede's own key.", why)
         self.assertIn("`suede setup --tangled suede.example`", why)
-        self.change(collaborators=[])
-        why = self.why()
-        self.assertIn("Tangled refused Suede's own key.", why)
-        self.assertIn("  tangled repo collaborator add %s --repo ada.example/pantry" % SUEDE, why)
 
     def test_a_person_with_someone_elses_name_in_origin_gets_the_command_that_replaces_it(self):
         self.origin(FROM_THE_PAGE)
@@ -151,31 +147,44 @@ class NewProjectTest(AccessTest):
         self.assertEqual(list(cli.read_projects().values()), [self.repo])
         return added["trouble"]
 
-    def test_with_suede_let_in_neither_says_a_word_of_it(self):
-        self.assertIsNone(self.add())
+    def test_with_suede_let_in_init_does_not_say_a_word_of_it(self):
         self.assertNotIn("Suede can", self.init())
         self.assertEqual(self.signed_in(), [("git", "tangled.org", self.key("suede"))])
 
-    def test_before_suede_is_a_collaborator_both_say_how_it_becomes_one(self):
-        self.change(collaborators=[])
-        for said in (self.init(), self.add()):
-            self.assertIn("Suede cannot work on ada-pantry yet.", said)
-            self.assertIn("\n  tangled repo collaborator add %s --repo ada.example/pantry\n" % SUEDE, said)
+    def test_with_suede_let_in_add_reports_no_trouble(self):
+        self.assertIsNone(self.add())
+        # `add` offers Suede's files where the person may push, so it asks that as them.
+        self.assertEqual(self.signed_in(), [("git", "tangled.org", self.key(name)) for name in ("ada", "suede")])
 
-    def test_a_repository_that_suede_does_not_see_gets_the_same_command(self):
+    def assert_says_how_suede_becomes_a_collaborator(self, said):
+        self.assertIn("Suede cannot work on ada-pantry yet.", said)
+        self.assertIn("\n  tangled repo collaborator add %s --repo ada.example/pantry\n" % SUEDE, said)
+
+    def test_before_suede_is_a_collaborator_init_says_how_it_becomes_one(self):
+        self.change(collaborators=[])
+        self.assert_says_how_suede_becomes_a_collaborator(self.init())
+
+    def test_before_suede_is_a_collaborator_add_says_how_it_becomes_one(self):
+        self.change(collaborators=[])
+        self.assert_says_how_suede_becomes_a_collaborator(self.add())
+
+    def test_a_repository_that_suede_does_not_see_gets_its_page_because_the_command_cannot_find_it(self):
         os.remove(self.file)
-        self.assertIn("\n  tangled repo collaborator add %s --repo %s\n" % (SUEDE, DID), self.add())
+        said = self.add()
+        self.assertIn("Its owner lets it in at its page on https://tangled.org, under Settings", said)
+        self.assertNotIn("collaborator add", said)
 
     def test_a_key_that_tangled_does_not_know_is_told_apart(self):
         self.change_keys(SUEDE)
         self.assertIn("`suede setup --tangled suede.example`", self.add())
 
-    def test_offline_or_without_an_account_both_finish_and_say_what_to_do(self):
+    def test_offline_both_finish_and_say_what_to_do(self):
         self.goes_offline()
         for said in (self.init(), self.add()):
             self.assertIn("It was not checked whether Suede can work on ada-pantry: Tangled could not be reached\n"
                           "Once that is cleared, `suede add %s` checks it again." % self.repo, said)
-        os.remove(os.path.join(self.folder, "offline"))
+
+    def test_without_an_account_init_finishes_and_says_what_to_do(self):
         os.remove(os.path.join(self.base, "state", identity.RECORD))
         self.assertIn("`suede setup --tangled <handle> --key <path>`", self.init())
 

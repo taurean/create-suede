@@ -24,8 +24,6 @@ COMMENT_VISIBLE_LINES = 12
 TIME_LIMITS = ("test_all_seconds", "test_seconds", "slow_tests_seconds")
 LIMITS_READ_FROM_REPORT = ("min_tests", "test_seconds", "slow_tests_seconds")
 SLOWEST_SHOWN = 10
-# Tangled answers this without a login, for a public repository.
-TANGLED_PULL_REQUEST = "https://api.tangled.org/xrpc/org.tangled.track.getTicketView?uri="
 
 
 def glob_regex(pattern: str) -> "re.Pattern":
@@ -66,14 +64,21 @@ def merge_base(root: str, base: str) -> str:
     return sh(["git", "merge-base", base, "HEAD"], root).strip() or base
 
 
-def marker_violations(root: str, base: str, ignore: Optional[List[str]] = None) -> List[str]:
+def added_markers(root: str, commits: List[str], ignore: Optional[List[str]]) -> List[str]:
+    """The markers in the lines that `git diff <commits>` adds."""
     ignore = MARKER_IGNORE_DEFAULT + (ignore or [])
     violations, current = [], None
-    for line in sh(["git", "diff", "--unified=0", merge_base(root, base)], root).splitlines():
+    for line in sh(["git", "diff", "--unified=0", "--dst-prefix=b/"] + commits, root).splitlines():
         if line.startswith("+++ "):
             current = line[6:] if line.startswith("+++ b/") else None
         elif line.startswith("+") and current and not glob_match(current, ignore) and MARKER.search(line):
             violations.append("%s: %s" % (current, line[1:].strip()[:120]))
+    return violations
+
+
+def marker_violations(root: str, base: str, ignore: Optional[List[str]] = None) -> List[str]:
+    violations = added_markers(root, [merge_base(root, base)], ignore)
+    ignore = MARKER_IGNORE_DEFAULT + (ignore or [])
     for path in sh(["git", "ls-files", "--others", "--exclude-standard"], root).splitlines():
         if glob_match(path, ignore):
             continue
@@ -190,12 +195,17 @@ def raised_limits(old: dict, new: dict) -> List[str]:
     return raised
 
 
-def unasked_raises(root: str, base: str, contract: dict, body: str) -> List[str]:
-    on_base = sh(["git", "show", merge_base(root, base) + ":suede.json"], root)
-    old = json.loads(on_base).get("budgets", {}) if on_base else {}
+def contract_at(root: str, commit: str) -> dict:
+    """suede.json as `commit` has it, empty when it has none."""
+    text = sh(["git", "show", commit + ":suede.json"], root)
+    return json.loads(text) if text else {}
+
+
+def unasked_raises(old: dict, new: dict, base: str, body: str) -> List[str]:
+    """`old` and `new` are suede.json where the pull request left `base`, and in the pull request."""
     ask = pr_sections(body).get("Ask", "")
     return ["a limit in suede.json is looser than on %s; `## Ask` must have `%s`" % (base, line)
-            for line in raised_limits(old, contract.get("budgets", {}))
+            for line in raised_limits(old.get("budgets", {}), new.get("budgets", {}))
             if not re.search(re.escape(line) + r"(?!\.?\w)", ask)]
 
 
@@ -231,38 +241,15 @@ def print_removed_tests(command: str, root: str, base: str) -> List[str]:
     return []
 
 
-class Unread(Exception):
-    """CI runs for a pull request whose description cannot be read."""
-
-
 def pr_body() -> Optional[str]:
-    """The description of the pull request that CI runs for, or None when it runs for none."""
+    """The description of the pull request that CI runs for, or None when it runs for none. On Tangled only the merge
+    reads it."""
     event_path = os.environ.get("GITHUB_EVENT_PATH")
-    if event_path and os.path.isfile(event_path):
-        with open(event_path) as handle:
-            pull_request = json.load(handle).get("pull_request")
-        return (pull_request.get("body") or "") if pull_request else None
-    if os.environ.get("TANGLED_PIPELINE_KIND") != "pull_request":
+    if not event_path or not os.path.isfile(event_path):
         return None
-    uri = os.environ.get("TANGLED_PR_AT_URI")
-    if not uri:
-        raise Unread("the run names no pull request in TANGLED_PR_AT_URI")
-    return tangled_body(uri)
-
-
-def tangled_body(uri: str) -> str:
-    # Every hook of a session loads this module, and these would make each of them start a quarter slower.
-    import urllib.parse
-    import urllib.request
-    try:
-        with urllib.request.urlopen(TANGLED_PULL_REQUEST + urllib.parse.quote(uri, safe=""), timeout=30) as answer:
-            ticket = json.load(answer)
-    except (OSError, ValueError) as error:
-        raise Unread("%s could not be read from Tangled: %s" % (uri, error))
-    if "targetBranch" not in ticket:
-        raise Unread("Tangled's answer about %s is not a pull request" % uri)
-    # Tangled leaves out an empty one.
-    return ticket.get("body", {}).get("text", "")
+    with open(event_path) as handle:
+        pull_request = json.load(handle).get("pull_request")
+    return (pull_request.get("body") or "") if pull_request else None
 
 
 def ci(root: str) -> int:
@@ -271,14 +258,17 @@ def ci(root: str) -> int:
     budgets = contract.get("budgets", {})
     failures = []
     base = "origin/" + (contract.get("protected_branches") or ["main"])[0]
-    violations = marker_violations(root, base, contract.get("marker_ignore"))
+    has_base = bool(sh(["git", "rev-parse", "--verify", "--quiet", base], root))
+    if not has_base:
+        print("%s is not here, so nothing was compared with it: no look for added stub and hack markers, raised limits "
+              "or removed tests" % base)
+    violations = marker_violations(root, base, contract.get("marker_ignore")) if has_base else []
     if violations:
         failures.append("stub or hack markers added:\n  " + "\n  ".join(violations))
-    try:
-        body = pr_body()
-        problems = [] if body is None else lint_pr_body(body) + unasked_raises(root, base, contract, body)
-    except Unread as unread:
-        problems = [str(unread)]
+    body = pr_body()
+    problems = [] if body is None else lint_pr_body(body)
+    if body is not None and has_base:
+        problems += unasked_raises(contract_at(root, merge_base(root, base)), contract, base, body)
     if problems:
         failures.append("PR description:\n  " + "\n  ".join(problems))
     commands = contract.get("commands") or {}
@@ -295,7 +285,7 @@ def ci(root: str) -> int:
             failures.append("`%s` failed (%s)" % (command, name))
         elif name == "test_all":
             failures += budget_failures(root, budgets, command, seconds)
-            if commands.get("list_tests"):
+            if commands.get("list_tests") and has_base:
                 failures += print_removed_tests(commands["list_tests"], root, base)
     for failure in failures:
         print("FAIL: " + failure, file=sys.stderr)

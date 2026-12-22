@@ -247,7 +247,8 @@ def origins(path: str) -> Tuple[str, ...]:
 
 @functools.lru_cache(maxsize=None)
 def _origins(path: str) -> Tuple[str, ...]:
-    """Kept, because every question about a project starts here, and no command of Suede changes an `origin`."""
+    """Kept, because every question about a project starts here, and only `suede move` changes an `origin`, from outside
+    this process."""
     _, settings = git(["config", "--get-regexp", r"^(remote\.origin\.url|url\..*\.insteadof)$"], path)
     written = [line.split(" ", 1)[1] for line in settings.splitlines() if line.startswith("remote.origin.url ")]
     if not written or "\nurl." not in "\n" + settings:

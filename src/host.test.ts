@@ -27,7 +27,7 @@ describe('which host is meant', () => {
 });
 
 describe('Tangled when it cannot do what was asked', () => {
-	const ADA = { handle: 'ada.example', did: 'did:plc:ada' };
+	const ADA = { handle: 'ada.example', did: 'did:plc:ada', current: true };
 	let mac: ScratchMachine;
 	const failureOf = (running: Promise<unknown>) =>
 		running.then(
@@ -54,7 +54,7 @@ describe('Tangled when it cannot do what was asked', () => {
 
 	it('names the account whose login has ended', async () => {
 		const ended = join(mac.root, 'ended');
-		const login = { ...ADA, current: true, status: 'expired' };
+		const login = { ...ADA, status: 'expired' };
 		write(join(ended, 'accounts.json'), JSON.stringify([login]));
 		vi.stubEnv('TANGLED_STATE_DIR', ended);
 		expect(await failureOf(signedIn())).toBe(
@@ -78,7 +78,7 @@ describe('Tangled when it cannot do what was asked', () => {
 	});
 
 	it('does not take a name that is in use', async () => {
-		await createRepository(ADA, 'tide', 'public');
+		await createRepository(ADA, 'tide');
 		expect(await failureOf(requireFree(ADA, 'tide'))).toBe(
 			'You already have ada.example/tide on Tangled'
 		);

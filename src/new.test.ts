@@ -22,6 +22,7 @@ describe('suede new', { tags: ['slow'] }, () => {
 
 	beforeAll(() => {
 		mac = new ScratchMachine();
+		mac.askTangled('auth', 'login', 'ada.example', '--password', 'open-sesame');
 	});
 	afterAll(() => mac.remove());
 

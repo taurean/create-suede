@@ -11,7 +11,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from suede import cli, identity, lib, tangled
+from suede import agents, cli, identity, lib, tangled
 from tests.copies import built, copy_into
 from tests.test_checks_and_gate import GOOD_BODY
 
@@ -26,7 +26,7 @@ def load_stand_in():
 
 
 stand_in = load_stand_in()
-ADA, SUEDE, BOB = stand_in.ADA, stand_in.SUEDE, stand_in.BOB
+ADA, SUEDE, BOB, STUDIO = stand_in.ADA, stand_in.SUEDE, stand_in.BOB, stand_in.STUDIO
 ORIGIN = "git@tangled.org:ada.example/pantry"
 PASSWORD = "open-sesame"
 AS_SUEDE = {identity.SWITCH: identity.SUEDE, "CLAUDE_CODE_SESSION_ID": "a-session"}
@@ -73,7 +73,8 @@ def layout(base, object_format="sha1"):
     for args, whose in ((["auth", "login", "ada.example", "--password", PASSWORD], ada),
                         (["auth", "login", "suede.example", "--password", PASSWORD],
                          dict(env, TANGLED_STATE_DIR=os.path.join(state, identity.LOGIN))),
-                        (["repo", "create", "pantry"], dict(ada, STAND_IN_OBJECT_FORMAT=object_format)),
+                        (["repo", "create", "pantry", "--spindle", "did:web:spindle.example"],
+                         dict(ada, STAND_IN_OBJECT_FORMAT=object_format)),
                         (["repo", "collaborator", "add", "suede.example", "--repo", "ada.example/pantry"], ada)):
         stand_in.answer(args, whose)
     stand_in.save(os.path.join(state, identity.RECORD),
@@ -130,7 +131,7 @@ class WithTangled(unittest.TestCase):
         self.patch(mock.patch.dict(os.environ, SUEDE_PROJECTS=os.path.join(self.base, "projects.json")))
         self.patch(mock.patch.object(tangled, "start", start))
         self.patch(mock.patch.object(tangled, "SECONDS_TO_SHOW", 0))
-        self.patch(mock.patch.object(cli, "listed_sessions", return_value=([], "")))
+        self.patch(mock.patch.object(agents, "listed", return_value=([], "")))
         tangled.forget()
         self.addCleanup(tangled.forget)
         self.addCleanup(os.chdir, os.getcwd())

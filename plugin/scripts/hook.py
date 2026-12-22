@@ -14,6 +14,7 @@ def stop(event: dict) -> None:
         verify.stop(event)
     session.turn_ended(event)
     session.emit_title(event.get("cwd") or os.getcwd(), marker="✓ ")
+    session.end_with_verdict(event)
 
 
 def session_start(event: dict) -> None:

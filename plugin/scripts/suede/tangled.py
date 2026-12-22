@@ -1,6 +1,6 @@
 """Tangled as the host of a project's pull requests and issues. Only this module knows its commands, links and names,
-apart from the guard's rules, the login of `suede setup` and `checks.py`, which runs alone in CI. `host.py` says what
-each function means, and is what the rest of Suede calls.
+apart from the guard's rules and the login of `suede setup`. `host.py` says what each function means, and is what the
+rest of Suede calls.
 
 An issue and a pull request are both tickets, whose id here is their AT-URI: at://<repository>/<collection>/<key>. The
 key is what a person sees, and is not always a number. A pull request is a series of rounds, each of one fixed commit;
@@ -31,6 +31,8 @@ TICKETS = "org.tangled.track.ticket"
 ROUNDS = "org.tangled.temp.review.listPatches"
 PULL_REQUEST_EVENT, PUSH_EVENT = "org.tangled.event.pullRequest", "org.tangled.event.push"
 STATES = {"open": OPEN, "closed": CLOSED, "completed": MERGED}
+# A DID writes the colon before a port as %3A.
+SERVICE_HOST = re.compile(r"(?:did:web:|\w+://)?([\w.-]+)")
 AT_URI = re.compile(r"at://([^/]+)/[^/]+/([^/]+)")
 LINK = re.compile(r"https?://[^/]+/([^/]+/[^/]+)/(?:issues|pulls)/([\w.~:-]+)(?:[/?#].*)?")
 KEY = re.compile(r"#?([0-9]+|[2-7][2-7a-z]{12})")
@@ -51,6 +53,8 @@ MERGES = "tangled-merges"
 SECONDS_TO_SHOW = 15
 ALLOW_BASE_PUSH = "SUEDE_ALLOW_PROTECTED_PUSH"
 
+NO_PRIVATE = "Tangled's command line cannot work with private repositories yet"
+UNSEEN_REPOSITORY = re.compile(r"repository `[^`]+`( of `[^`]+`)? was not found$", re.IGNORECASE)
 # The first pattern that `tangled`'s words match decides.
 KINDS = tuple((kind, re.compile(pattern, re.IGNORECASE)) for kind, pattern in (
     (SignedOut, r"not logged in|log in again|run `tangled auth login|401 Unauthorized"),
@@ -65,6 +69,8 @@ class Repository(NamedTuple):
     owner: str  # its DID
     path: str  # <owner's handle>/<name>, as in its links
     object_format: Optional[str]  # None before the first push
+    knot: str  # the host of its git server
+    spindle: Optional[str]  # what runs its CI: `did:web:<host>`, or an address
 
     @property
     def url(self) -> str:
@@ -134,6 +140,8 @@ def failure_of(said: str, code: int) -> Failure:
     errors = [line for line in lines if line.startswith("Error: ")]
     reason = errors[0][len("Error: "):] if errors else lines[0] if lines \
         else "tangled exited with status %d and gave no reason" % code
+    if UNSEEN_REPOSITORY.search(reason):
+        return NoAccess("the project's repository is private or does not exist. " + NO_PRIVATE)
     kind = next((kind for kind, pattern in KINDS if pattern.search(reason)), Failure)
     if kind is SignedOut:
         return signed_out(reason)
@@ -209,7 +217,7 @@ def _named(root: str) -> str:
 def _repository_called(name: str, _as: bool) -> Repository:
     raw = _parsed(tangled(["repo", "view", "--repo", name, "--template", "json"]))
     return _read(lambda: Repository(raw["did"], raw["owner"], "%s/%s" % (raw["ownerHandle"], raw["name"]),
-                                    raw["objectFormat"]))
+                                    raw["objectFormat"], raw["knot"], raw["spindle"]))
 
 
 def _repository(root: str) -> Repository:
@@ -705,24 +713,62 @@ def checks(root: str, pr: PullRequest) -> List[Check]:
     return _checks_in(root, runs, pr.head, str(pr.id))
 
 
+def _left_by_ci(root: str, pr: PullRequest) -> List[str]:
+    """What is wrong with the commits that CI could not tell: it does not read the description, which a raised limit
+    must be stated in, and in a private repository it has no base to compare with."""
+    base = "origin/" + pr.base
+    parted = _git(root, ["merge-base", base, pr.head])
+    try:
+        old, new = (body_checks.contract_at(root, commit) for commit in (parted, pr.head))
+    except ValueError as error:
+        return ["suede.json is not valid JSON at %s, or where it left %s: %s" % (pr.head[:8], base, error)]
+    markers = body_checks.added_markers(root, [parted, pr.head], new.get("marker_ignore"))
+    return ["the PR description: " + problem for problem in body_checks.unasked_raises(old, new, base, pr.body)] + (
+        ["stub or hack markers added:\n    " + "\n    ".join(markers)] if markers else [])
+
+
 def ci_gaps(root: str, pr: PullRequest, found: List[Check]) -> List[str]:
-    """Each with its link. Nothing runs again on Tangled when someone edits a description, so its format, which CI
-    checked as it was, is checked here."""
+    """Those of CI each with its link. Once it ran, the commits must be here: `files` fetches them."""
     wording = ["the PR description does not meet the format: " + problem for problem in body_checks.lint_pr_body(pr.body)]
     if not found:
         return wording + ["no pull request pipeline ran for %s (%s/pipelines); one that a push started does not count"
                 % (pr.head[:8], _repository(root).url)]
     names = {os.path.splitext(check.name)[0] for check in found}
-    gaps = wording + ([] if WORKFLOW in names else ["the pipeline has no `%s` workflow, only %s: %s" % (
-        WORKFLOW, ", ".join(check.name for check in found), found[0].link)])
+    gaps = wording + _left_by_ci(root, pr) + ([] if WORKFLOW in names else [
+        "the pipeline has no `%s` workflow, only %s: %s" % (
+            WORKFLOW, ", ".join(check.name for check in found), found[0].link)])
     return gaps + ["`%s` is %s: %s" % (check.name, check.bucket, check.link) for check in found
                    if check.bucket != PASSED]
 
 
-def failed_log(root: str, check: Check) -> str:
+def failed_log(root: str, check: Check, most: int) -> str:
+    """The step that failed: its name, at most the last `most` lines that it printed, and how it ended. What the machine
+    and the other steps printed is left out. Steps can overlap: Tangled offers a debug shell before the failed one
+    ends."""
     pipeline = check.link.split("/pipelines/")[1].split("/")[0]
     acting_did()
-    return tangled(["pipeline", "logs", "--pipeline", pipeline, "--repo", _named(root), check.name])
+    said = tangled(["pipeline", "logs", "--json", "--pipeline", pipeline, "--repo", _named(root), check.name])
+    frames = [_parsed(line) for line in said.split("\n") if line]
+    log = _read(_failed_step, frames, most)
+    if log is None:
+        raise Failure("none of its steps failed: " + check.link)
+    return log
+
+
+def _failed_step(frames: List[dict], most: int) -> Optional[str]:
+    """None when none did. A run that is out of time stops in a step, which then has no end."""
+    ends = {frame["step"]: frame for frame in frames if frame.get("status") == "end"}
+    started = [frame for frame in frames if frame.get("status") == "start"]
+    failed = next((step for step in started if ends.get(step["step"], {}).get("outcome") not in (None, "success")),
+                  next((step for step in started if step["step"] not in ends), None))
+    if not failed:
+        return None
+    printed = "".join(frame["content"] for frame in frames if frame["step"] == failed["step"] and "stream" in frame)
+    lines = printed.splitlines()
+    left_out = ["(%d lines left out)" % (len(lines) - most)] if len(lines) > most else []
+    how = "failed" if failed["step"] in ends else "did not end"
+    return "\n".join(["\u25b8 " + failed["content"]] + left_out + lines[-most:]
+                     + ["\u2717 %s %s" % (failed["content"], how)])
 
 
 def red_runs(root: str, base: str) -> List[str]:
@@ -816,25 +862,93 @@ def closes(root: str, text: str, ident: Id) -> bool:
 # Access
 
 
-def can_push(root: str, seconds: float = SECONDS) -> bool:
-    return acting_did() in _writers(root, seconds)
+def can_push(root: str, _seconds: float = SECONDS) -> bool:
+    try:
+        git_access.check_push(root)
+    except git_access.Failure as failure:
+        if failure.cause in (git_access.REFUSED, git_access.MISSING):
+            return False
+        raise _unanswered(failure)
+    return True
 
 
-def _writers(root: str, seconds: float = SECONDS) -> List[str]:
-    found = ask(root, ["repo", "collaborator", "list", "--limit", "1000"], seconds)
-    return _read(lambda: [_repository(root).owner] + [each["subject"] for each in found])
+def _unanswered(failure: git_access.Failure) -> Failure:
+    return Offline("Tangled could not be reached") if failure.cause in git_access.AWAY else Failure(str(failure))
 
 
 def worker_trouble(root: str) -> Optional[str]:
-    """Why Suede cannot work on the project, or None. The repository's owner alone can let it in."""
-    did = identity.account().did
+    """Why Suede cannot work on the project, or None. Its git server says whether Suede may push there."""
+    with identity.acting_as_suede():
+        trouble, is_shut_out = _suedes_trouble(root)
+    return "%s %s" % (trouble, _invitation(root)) if is_shut_out else trouble
+
+
+def _suedes_trouble(root: str) -> Tuple[Optional[str], bool]:
+    """What Suede meets, and whether being let in clears it."""
+    from . import tangled_login  # which imports this module
+    account = identity.account()
     try:
-        if did in _writers(root):
-            return None
-        path = _repository(root).path
-        trouble = "cannot push to " + path
-    except (NoAccess, NotFound):
+        git_access.check_push(root)
+    except git_access.Failure as failure:
+        if failure.cause == git_access.MISSING:
+            return "Suede's account does not see %s: it is private, or there is no such repository. %s." % (
+                _named(root), NO_PRIVATE), True
+        if failure.cause != git_access.REFUSED:
+            raise _unanswered(failure)
+        # Tangled refuses the key of an account that may push nowhere too.
+        if not failure.may_not_push and tangled_login.asked_about_key(account.handle, account.key)[0] is False:
+            return "Tangled refused Suede's own key. It is not on the account @%s. %s" % (
+                account.handle, identity.sign_in_command()), False
+        return "Suede's account cannot push to %s." % _path_and_owner(root)[0], True
+    acting_did()
+    try:
+        _repository(root)
+    except NoAccess:
+        return "Suede may push to %s, but it is private, and %s" % (_named(root), NO_PRIVATE), False
+    return None, False
+
+
+def _path_and_owner(root: str) -> Tuple[str, str, bool]:
+    """<owner>/<name>, the owner's DID or handle, and whether `tangled` finds the repository. When it does not, the first
+    two are what the address in `origin` says."""
+    try:
+        repository = _repository(root)
+        return repository.path, repository.owner, True
+    except NoAccess:
         path = _named(root)
-        trouble = "does not see %s: it is private, or there is no such repository" % path
-    return ("Suede's account %s. Its owner lets it in with this command:\n"
-            "  tangled repo collaborator add %s --repo %s" % (trouble, did, path))
+        return path, path.split("/")[0], False
+
+
+def _invitation(root: str) -> str:
+    """How the repository's owner lets Suede in. Only the person's own logins tell whether that is the person. For a
+    repository that `tangled` does not find, its page is the only way."""
+    account, (path, owner, is_found) = identity.account(), _path_and_owner(root)
+    command = "tangled repo collaborator add %s --repo %s" % (account.did, path)
+    page = "at %s, under Settings \u2192 Access: add %s" % (
+        "%s/%s/settings" % (WEB, path) if "/" in path else "its page on " + WEB, account.handle)
+    if not is_found:
+        return "Its owner lets it in " + page
+    logins = _persons_logins()
+    own = next((login for login in logins if owner in (login["did"], login["handle"])), None)
+    if own:
+        return "You let it in with this command:\n  %s%s" % (
+            command, "" if own["current"] else " --user " + own["handle"])
+    if logins and "/" in path:
+        return "%s lets it in %s" % (path.split("/")[0], page)
+    return "Its owner lets it in with this command:\n  %s\nFor an organisation's repository, its owner does it %s" % (
+        command, page)
+
+
+def _persons_logins() -> List[dict]:
+    """Empty where Suede acts, which may not use them."""
+    if identity.is_suede():
+        return []
+    said = run_tangled(["auth", "status", "--template", "json"], SECONDS).stdout
+    return _parsed(said) if said.strip() else []
+
+
+def worker_hosts(root: str) -> List[str]:
+    """What a worker reaches on Tangled: the site, and the hosts of the repository and of its CI."""
+    repository = _repository(root)
+    services = [service for service in (repository.knot, repository.spindle) if service]
+    return ["tangled.org", "api.tangled.org"] + [SERVICE_HOST.match(service).group(1) for service in services]

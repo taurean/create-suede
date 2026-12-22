@@ -1,8 +1,11 @@
 #!/bin/sh
-# Prepares a clean ubuntu-latest runner for suede-ci: Node 22, the oldest major
-# version this package supports, the pnpm that package.json#packageManager names,
-# and the locked dependencies.
+# Prepares a clean runner for suede-ci, ubuntu-latest on GitHub or almalinux10 on
+# Tangled: Node 22, the oldest major version this package supports, the pnpm that
+# package.json#packageManager names, and the locked dependencies.
 set -eu
+
+# The Python tests make keys, and almalinux10 comes without ssh-keygen.
+command -v ssh-keygen || sudo -n dnf install -y -q openssh-clients
 
 # tsdown needs 22.18 or later.
 NODE_VERSION=22.24.0

@@ -1,0 +1,69 @@
+when:
+  - event: [push, pull_request]
+    branch: main
+
+engine: microvm
+# A Node from nodejs.org does not start on the image nixos.
+image: almalinux10
+
+# The whole history. Only this clone may read a private repository, so no step can fetch the rest.
+clone:
+  depth: 2147483647
+
+steps:
+  - name: Base branch
+    command: |
+      base="$TANGLED_PR_TARGET_BRANCH"
+      if [ "$TANGLED_PIPELINE_KIND" != pull_request ]; then
+        git update-ref "refs/remotes/origin/$TANGLED_REF_NAME" HEAD
+      elif ! said=$(GIT_TERMINAL_PROMPT=0 git fetch --quiet origin "+refs/heads/$base:refs/remotes/origin/$base" 2>&1)
+      then
+        echo "$base cannot be fetched, as in every private repository, so the secret scan reads the whole history" \
+          "and suede merge looks for added stub and hack markers: $(echo "$said" | tail -n 1)"
+      fi
+
+  - name: Secret scan
+    command: |
+      set -e
+      curl -fsSL -o "$HOME/gitleaks.tar.gz" https://github.com/gitleaks/gitleaks/releases/download/v8.30.1/gitleaks_8.30.1_linux_x64.tar.gz
+      echo "551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb  $HOME/gitleaks.tar.gz" | sha256sum --check
+      tar -xzf "$HOME/gitleaks.tar.gz" -C "$HOME" gitleaks
+      if [ "$TANGLED_PIPELINE_KIND" != pull_request ]; then
+        commits="-m --first-parent -1"
+      elif git rev-parse --verify --quiet "origin/$TANGLED_PR_TARGET_BRANCH" > /dev/null; then
+        commits="origin/$TANGLED_PR_TARGET_BRANCH..HEAD"
+      else
+        commits=HEAD
+      fi
+      # gitleaks finds nothing, and passes, when git cannot read the commits.
+      git log $commits > /dev/null
+      "$HOME/gitleaks" git --redact --no-banner --log-opts="$commits"
+
+  - name: Project setup
+    command: |
+      set -e
+      mkdir -p "$HOME/runner/temp"
+      touch "$HOME/runner/path" "$HOME/runner/env"
+      # What a step on a GitHub runner starts with. The next step reads it again, because no step keeps its environment.
+      cat > "$HOME/runner/start" <<'END'
+      export GITHUB_WORKSPACE="$PWD" RUNNER_TEMP="$HOME/runner/temp"
+      export GITHUB_PATH="$HOME/runner/path" GITHUB_ENV="$HOME/runner/env"
+      while read -r folder; do PATH="$folder:$PATH"; done < "$GITHUB_PATH"
+      while IFS= read -r variable; do export "$variable"; done < "$GITHUB_ENV"
+      END
+      # GitHub's runner has a Node, whose corepack and npm a setup.sh may count on.
+      if [ -f package.json ]; then
+        node=node-v24.22.0-linux-x64
+        curl -fsSL -o "$HOME/node.tar.xz" "https://nodejs.org/dist/v24.22.0/$node.tar.xz"
+        echo "cc2f601cee82d9a5a233302fe307abc600727035fd7d2c3a3571755989e95008  $HOME/node.tar.xz" | sha256sum --check
+        tar -xJf "$HOME/node.tar.xz" -C "$HOME/runner"
+        echo "$HOME/runner/$node/bin" >> "$HOME/runner/path"
+      fi
+      . "$HOME/runner/start"
+      if [ -x .suede/setup.sh ]; then .suede/setup.sh; fi
+
+  - name: Suede checks
+    command: |
+      set -e
+      . "$HOME/runner/start"
+      python3 .suede/checks.py ci

@@ -7,7 +7,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SUEDE = ("bin/", "machine/", "plugin/", "policy/", "templates/", "tests/", ".claude-plugin/", "IMPOSSIBLE.md",
-         ".suede/", ".github/", "suede.json")
+         ".suede/", ".github/", ".tangled/", "suede.json")
 PYTHON_TESTS = ["python3", "tests/run.py", "--changed"]
 VITEST = ["node_modules/.bin/vitest", "related", "--run", "--passWithNoTests"]
 
