@@ -1,6 +1,7 @@
 """Claude Code's sessions, as its own `claude` command lists and stops them. Only one in the background has an `id`. One
 that a person has open in a terminal has none, and is never stopped here."""
 import json
+import subprocess
 import time
 from typing import List, Optional, Set, Tuple
 
@@ -54,3 +55,10 @@ def end(sessions: Set[str], cwd: str) -> Optional[str]:
         return "\n".join(["still open: " + ", ".join("`claude stop %s` ends it" % short_id for short_id in left)]
                          + [refusal for refusal in refusals if refusal])
     return trouble or None
+
+
+def end_after_this_turn(session_id: str, cwd: str) -> None:
+    """For a session's own Stop hook, which `claude stop` would otherwise end before the command itself is done."""
+    for short_id in in_background({session_id}, cwd)[0] or []:
+        subprocess.Popen(["claude", "stop", short_id], cwd=cwd, start_new_session=True, stdin=subprocess.DEVNULL,
+                         stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -1,15 +1,16 @@
 """When Suede ends a worker's session, and which ones it never touches."""
-import contextlib
-import io
 import json
 import os
-import types
+import subprocess
+import time
 import unittest
 from unittest import mock
 
-from suede import agents, cli, gate, lib
-from tests.mac import Mac
-from tests.test_increments import SESSION, ScratchRepo, output_of, verdict
+from suede import agents, lib
+from tests.mac import Mac, git
+from tests.test_checks_and_gate import GOOD_BODY
+from tests.test_idle_worker import IdleWorkerBase, assistant, background, text
+from tests.test_increments import SESSION, ScratchRepo, verdict
 
 COPY = "22222222-2222-4333-8444-555555555555"
 OTHER = "33333333-2222-4333-8444-555555555555"
@@ -120,6 +121,96 @@ class OneBuilderTest(ScratchRepo):
     def test_nothing_starts_when_claude_does_not_say_which_sessions_are_open(self):
         self.claude.lists = False
         self.assertIn("the background service is not running", self.refusal())
+
+
+class VerdictTest(IdleWorkerBase):
+    """A reviewer's session and a tester's, whose own Stop hook ends them."""
+
+    def setUp(self):
+        super().setUp()
+        folder = os.path.join(self.repo, ".claude", "stand-in")
+        self.stopped = os.path.join(folder, "stopped")
+        os.makedirs(folder)
+        with open(os.path.join(folder, "claude"), "w") as handle:
+            handle.write("#!/bin/sh\ncase $1 in\n  agents) echo '%s' ;;\n  stop) echo $2 > '%s' ;;\nesac\n" % (
+                json.dumps([{"sessionId": SESSION, "id": SESSION[:8], "kind": "background"}]), self.stopped))
+        os.chmod(os.path.join(folder, "claude"), 0o755)
+        environment = mock.patch.dict(os.environ, {"PATH": folder + os.pathsep + os.environ["PATH"]})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.write_transcript([assistant(10, text("Recorded a fail."))])
+
+    def judged(self, role="review", status="reviewed", session=SESSION, **fields):
+        self.on_branch("add-list", {"review": "review", "test": "tester"}[role])
+        self.dispatched("demo-add-list-" + role, role=role, status=status, session=session, **fields)
+
+    def ends(self, within=5.0):
+        """Whether `claude stop` was run, which the hook leaves behind it."""
+        self.assertEqual(self.stop(session_id=SESSION), 0)
+        deadline = time.time() + within
+        while not os.path.exists(self.stopped) and time.time() < deadline:
+            time.sleep(0.01)
+        return os.path.exists(self.stopped)
+
+    def test_a_reviewer_ends_with_the_turn_that_recorded_its_verdict(self):
+        self.judged()
+        self.assertTrue(self.ends())
+        with open(self.stopped) as handle:
+            self.assertEqual(handle.read().strip(), SESSION[:8])
+
+    def test_so_does_a_tester(self):
+        self.judged("test", "tested")
+        self.assertTrue(self.ends())
+
+    def test_one_without_a_verdict_goes_on(self):
+        self.judged(status="running")
+        self.assertFalse(self.ends(within=0.1))
+
+    def test_one_goes_on_while_a_command_of_its_own_still_runs(self):
+        self.judged()
+        self.append([assistant(5, background("tool-1"))])
+        self.assertFalse(self.ends(within=0.1))
+
+    def test_a_session_that_a_person_opened_in_the_reviewers_worktree_goes_on(self):
+        self.judged(session="the-reviewers-own")
+        self.assertFalse(self.ends(within=0.1))
+
+
+class MergedTest(Mac):
+    """A builder's session ends when its pull request has merged, so that its worktree can go."""
+
+    def setUp(self):
+        super().setUp()
+        head = git(self.task, "rev-parse", "HEAD")
+        self.number = self.open_pr(body=GOOD_BODY, comments=[verdict("pass", head)])
+        url = "https://github.com/someone/pantry/pull/%d" % self.number
+        lib.log_event("review_verdict", result="pass", sha=head, url=url, attestation="attested")
+        self.record(status="pr_open", pr_id=self.number, pr_url=url)
+        (self.key,) = lib.read_state("tasks")
+        lib.log_event("session_start", session=SESSION, task_id=self.key, source="startup")
+        self.sessions = [{"sessionId": SESSION, "id": SESSION[:8], "cwd": self.task}]
+
+    def program(self, run):
+        def run_or_claude(command, *args, **kwargs):
+            if isinstance(command, list) and command[:2] == ["claude", "stop"]:
+                self.sessions = [each for each in self.sessions if each["id"] != command[2]]
+                return subprocess.CompletedProcess(command, 0, "", "")
+            return on_the_mac(command, *args, **kwargs)
+        on_the_mac = super().program(run)
+        return run_or_claude
+
+    def test_by_suede_merge_which_then_removes_the_worktree(self):
+        said, code = self.suede("merge", "--pr", str(self.number))
+        self.assertEqual(code, 0, said)
+        self.assertEqual(self.sessions, [])
+        self.assertIn("Removed the worktree", said)
+
+    def test_on_the_hosts_page_once_status_finds_it_out(self):
+        self.suede("status")
+        self.assertEqual(len(self.sessions), 1)
+        self.merge_on_github(self.number)
+        self.suede("status")
+        self.assertEqual(self.sessions, [])
 
 
 if __name__ == "__main__":

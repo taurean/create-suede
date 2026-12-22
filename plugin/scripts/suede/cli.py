@@ -587,6 +587,13 @@ def builder_sessions(project: str, task: str) -> Set[str]:
     return {session for session, task_id in clock.worker_sessions(ledger.read_events()) if task_id in builds}
 
 
+def end_builders(project: str, task: str, repo: str) -> None:
+    """After a merge, which stands whether or not they end."""
+    trouble = agents.end(builder_sessions(project, task), repo)
+    if trouble:
+        note("the session that built %s goes on: %s" % (task, trouble))
+
+
 def builder_session(project: str, task: str, worktree: str) -> Tuple[Optional[str], Optional[Tuple[str, str]]]:
     """The session id of the task's latest build, or None and (what, why) it cannot be resumed."""
     builds = {key for key, _value in build_records(project, task)}
@@ -863,6 +870,8 @@ def reconcile_with_host() -> None:
                 continue
             if state in states:
                 update_task(key, status=states[state])
+            if state == host.MERGED:
+                end_builders(value["project"], value["task"], value["repo"])
 
 
 def is_idle(task: dict) -> bool:
@@ -1660,6 +1669,7 @@ def merge(args, automatic: bool) -> Tuple[str, host.PullRequest]:
     for key, value in load_tasks().items():
         if value.get("pr_url") == pr.url:
             update_task(key, status="merged", merged=int(time.time()))
+    end_builders(project, task, lib.main_checkout(root))
     ci = ci_interval(checks_run)
     lib.log_event("merged", url=pr.url, project=project, tier=tier, automatic=automatic, base_sha=base_sha,
                   night=tonight and tonight["id"], ci_started=ci and ci[0], ci_seconds=ci and ci[1] - ci[0],
