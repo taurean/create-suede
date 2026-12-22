@@ -33,4 +33,4 @@ os.environ["PATH"] = os.pathsep.join(folder for folder in os.environ["PATH"].spl
 
 from tests import places  # noqa: E402
 
-subprocess.run = places.remembering(places.git_run)
+subprocess.run = places.reading(places.git_run)
