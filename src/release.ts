@@ -6,7 +6,9 @@ import { nextChronver, todayChronver } from './chronver.ts';
 import type { Flags } from './args.ts';
 import type { Context } from './context.ts';
 import { run } from './exec.ts';
+import { runGit } from './git-access.ts';
 import { hasOrigin, isDirty } from './git.ts';
+import { hostOf } from './host.ts';
 import { replaceVersionText } from './manifest.ts';
 import { findProjectRoot, NOT_A_PROJECT } from './project.ts';
 import { paint } from './style.ts';
@@ -44,7 +46,7 @@ async function writeVersion(path: string, file: string, from: string, to: string
 /** Fetches origin (with tags) when there is one; returns the ref that stands for main. */
 async function syncMain(cwd: string): Promise<string> {
 	if (!(await hasOrigin(cwd))) return 'main';
-	await run('git', ['fetch', '--quiet', '--tags', 'origin', 'main'], cwd);
+	await runGit('fetch', ['--tags', 'origin', 'main'], { cwd });
 	return 'origin/main';
 }
 
@@ -137,7 +139,7 @@ async function tagRelease(cwd: string): Promise<void> {
 	const commit = (await run('git', ['rev-parse', base], root)).trim();
 	const subject = (await run('git', ['log', '-1', '--format=%s', commit], root)).trim();
 	await run('git', ['tag', '-a', version, '-m', version, commit], root);
-	if (remote) await run('git', ['push', '--quiet', 'origin', `refs/tags/${version}`], root);
+	if (remote) await runGit('push', ['origin', `refs/tags/${version}`], { cwd: root });
 
 	prompts.log.success(
 		`Tagged ${paint('bold', version)} on ${paint('cyan', commit.slice(0, 7))} ${paint('dim', subject)}`
@@ -145,6 +147,20 @@ async function tagRelease(cwd: string): Promise<void> {
 	if (!remote) prompts.log.message(paint('dim', 'No origin remote, so the tag stays local.'));
 }
 
-export async function runRelease({ cwd }: Context, [level]: string[], flags: Flags): Promise<void> {
+/** Suede has an account of its own on Tangled, and this would go there with the person's key. */
+async function refuseClaudeOnTangled(cwd: string): Promise<void> {
+	const root = findProjectRoot(cwd);
+	if (!root || !(await hasOrigin(root)) || (await hostOf(root)) !== 'Tangled') return;
+	throw new Error(
+		'Nothing was done: suede release would reach Tangled as the person, and Claude acts there as Suede, with /usr/local/suede/bin/suede. Ask the person to run this in their own terminal.'
+	);
+}
+
+export async function runRelease(
+	{ cwd, inClaudeSession }: Context,
+	[level]: string[],
+	flags: Flags
+): Promise<void> {
+	if (inClaudeSession) await refuseClaudeOnTangled(cwd);
 	await (flags.tag ? tagRelease(cwd) : cutRelease(cwd, level));
 }

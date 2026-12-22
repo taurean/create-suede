@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest import mock
 
-from suede import gate, lib, overview, versions
+from suede import gate, github, host, lib, versions
 from tests.mac import Mac, add_task, commit, git
 
 
@@ -24,7 +24,7 @@ class ListTest(Mac):
         said, code = self.suede("list")
         self.assertEqual((said.splitlines(), code), ([
             "gone     its folder is gone: ~/Developer/gone. If it moved, run `suede add` in its new place",
-            "lantern  never released  no GitHub remote, 0 in progress",
+            "lantern  never released  no GitHub or Tangled remote, 0 in progress",
             "pantry   1.0.0 (semver)  1 open issue, 1 in progress"], 0))
 
     def test_without_github_it_prints_what_this_mac_knows(self):
@@ -34,9 +34,7 @@ class ListTest(Mac):
             "GitHub could not be reached, so this is what this Mac knows.\n", 0))
 
     def test_one_project_that_github_will_not_show_leaves_the_others_as_they_are(self):
-        def refuses_pantry(args, checkout, seconds):
-            raise overview.NoAccess("GitHub says: no access to pantry")
-        with mock.patch.object(overview, "ask_github", refuses_pantry):
+        with mock.patch.object(github, "run_gh", side_effect=host.NoAccess("no access to pantry")):
             self.assertIn("no access to pantry, 1 in progress", self.suede("list")[0])
 
     def test_a_task_is_merged_only_when_its_last_commit_was(self):

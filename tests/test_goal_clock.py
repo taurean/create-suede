@@ -3,6 +3,7 @@ import types
 from unittest import mock
 
 from suede import cli, lib
+from tests import fake_github
 from tests import test_ledger
 from tests.test_increments import output_of
 from tests.test_ledger import START, at, merged, opened, reviewed, tested
@@ -288,8 +289,8 @@ class TablesTest(GoalClockTest):
 
 class DispatchRecordTest(test_ledger.ScratchRepo):
     def test_a_dispatch_records_the_orchestrators_session(self):
-        with mock.patch.dict("os.environ", CLAUDE_CODE_SESSION_ID=ORCHESTRATOR), \
-                mock.patch.object(cli, "gh_json", return_value=None), mock.patch.object(lib, "log_event") as log:
+        with mock.patch.dict("os.environ", CLAUDE_CODE_SESSION_ID=ORCHESTRATOR, SUEDE_ACTS_AS="suede"), \
+                fake_github.says(), mock.patch.object(lib, "log_event") as log:
             output_of(cli.cmd_dispatch, types.SimpleNamespace(
                 repo=self.repo, task="repair", tier="R1", size="S", brief=self.brief, role="build", cloud=False,
                 force=False, final=False, fixes=None, issue=None, fix_round=False))

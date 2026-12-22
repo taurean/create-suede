@@ -24,9 +24,9 @@ const PRIVATE = [
 	/[\w.+-]+@[\w-]+(?:\.[\w-]+)*\.[a-z]{2,}\b/gi,
 	/.{0,30}taurean.{0,30}/gi
 ];
-/** Links to the public repositories, by address or by `owner/name`, and the marketplace's owner. */
+/** Links to the public repositories, by address or by `owner/name`, the marketplace's owner, and whom git signs in as on Tangled. */
 const PUBLIC =
-	/(?:github\.com[/:])?taurean\/(?:create-)?suede(?![\w-])|"owner":\s*\{\s*"name": "taurean"\s*\}/g;
+	/(?:github\.com[/:])?taurean\/(?:create-)?suede(?![\w-])|"owner":\s*\{\s*"name": "taurean"\s*\}|git@tangled\.org/g;
 
 /** Does to Claude Code's own files what `claude plugin` does for a marketplace that is a folder. */
 const CLAUDE = `#!/bin/sh

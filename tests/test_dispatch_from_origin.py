@@ -20,10 +20,10 @@ class OriginMovesOn(ScratchRepo):
         self.merged = self.commit(other, "merged pr twenty")
         git(other, "push", "-q", "origin", "main")
 
-    def fake_gh(self, args, cwd=None):
+    def fake_gh(self, args):
         if args[:3] == ["pr", "view", "worktree-fresh"]:
             return None
-        return super().fake_gh(args, cwd)
+        return super().fake_gh(args)
 
     def dispatch_fresh(self, force=False):
         args = types.SimpleNamespace(repo=self.repo, task="fresh", tier="R1", size="S", brief=self.brief,
@@ -68,7 +68,7 @@ class NewBuildTest(OriginMovesOn):
         with self.assertRaises(SystemExit) as stopped:
             self.dispatch_fresh()
         message = str(stopped.exception)
-        self.assertIn("could not fetch main from origin", message)
+        self.assertIn("no session started: `git ls-remote` failed with origin", message)
         self.assertIn("gone.git", message)
         self.assertFalse(os.path.exists(self.claude_log), "a session was started")
         self.assertFalse(os.path.exists(self.fresh))

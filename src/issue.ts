@@ -1,12 +1,19 @@
 import { askText, askYesOrNo } from './ask.ts';
 import type { Context } from './context.ts';
+import { NO_REMOTE } from './host.ts';
 import { askLocked, NeedsYes } from './locked-copy.ts';
-import { projectHere, readOverview, taskHere, titleOf, type Project } from './projects.ts';
+import {
+	projectHere,
+	readOverview,
+	taskHere,
+	titleOf,
+	type Project,
+	type Reference
+} from './projects.ts';
 import { sayDone } from './style.ts';
 import { readTarget } from './target.ts';
 
-interface FiledIssue {
-	number: number;
+interface FiledIssue extends Reference {
 	url: string;
 	/** False when an open issue already had the title. */
 	filed: boolean;
@@ -24,7 +31,7 @@ export async function fileIssue(
 	title: string
 ): Promise<FiledIssue | undefined> {
 	if (!project.on_github) {
-		throw new Error(`${project.name} has no GitHub remote, so an issue cannot be filed for it.`);
+		throw new Error(`${project.name} ${NO_REMOTE}, so an issue cannot be filed for it.`);
 	}
 	const issue = await file(context, project, title).catch(async (error: Error) => {
 		if (!(error instanceof NeedsYes)) throw error;
@@ -34,8 +41,8 @@ export async function fileIssue(
 		});
 		return yes ? file(context, project, title, '--visible-to-others') : undefined;
 	});
-	if (issue?.filed) sayDone(`Filed ${project.name} issue #${issue.number}: ${title}`);
-	else if (issue) console.log(`${project.name} issue #${issue.number} already has that title.`);
+	if (issue?.filed) sayDone(`Filed ${project.name} issue ${issue.shown}: ${title}`);
+	else if (issue) console.log(`${project.name} issue ${issue.shown} already has that title.`);
 	return issue;
 }
 
@@ -47,10 +54,10 @@ export async function runIssue(context: Context, words: string[]): Promise<void>
 		return;
 	}
 	const { project, subject } = target;
-	if (subject && 'issue' in subject) {
-		throw new Error(`#${subject.issue} is a number. suede issue takes a title for a new issue.`);
-	}
 	const given = words.at(-1);
+	if (subject && 'issue' in subject) {
+		throw new Error(`${given} names an issue. suede issue takes a title for a new one.`);
+	}
 	const title =
 		subject && given !== undefined
 			? given

@@ -3,7 +3,7 @@ import os
 import types
 from unittest import mock
 
-from suede import cli, lib
+from suede import cli, host, lib
 from tests.test_increments import SESSION, ScratchRepo, git, output_of, verdict
 
 FAKE_REX = '#!/bin/sh\necho "$*" >> "$REX_LOG"\necho "{}"\n'
@@ -65,7 +65,7 @@ class DispatchStaysOutOfRexTest(ScratchRepo):
 
     def test_a_hands_on_test_makes_no_rex_call(self):
         self.pr["comments"] = [verdict("pass", git(self.worktree, "rev-parse", "HEAD"))]
-        with mock.patch.object(cli, "pr_ready_for_test", return_value={"number": 7}):
+        with mock.patch.object(cli, "pr_ready_for_test", return_value=host.PullRequest(7, "#7")):
             self.assert_out_of_rex(self.run_dispatch(role="test", tier="R0"))
 
     def test_a_cloud_dispatch_makes_no_rex_call(self):

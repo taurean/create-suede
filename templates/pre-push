@@ -2,11 +2,11 @@
 # Stands down for git that a rogue-mode session runs.
 if /usr/local/suede/plugin/scripts/policy-helper here 2>/dev/null; then exit 0; fi
 protected=$(python3 -c 'import json; print(" ".join(json.load(open("suede.json")).get("protected_branches") or ["main"]))' 2>/dev/null || echo "main master")
-zero=0000000000000000000000000000000000000000
 
 while read -r _local_ref _local_sha remote_ref remote_sha; do
   for branch in $protected; do
-    if [ "$remote_ref" = "refs/heads/$branch" ] && [ "$remote_sha" != "$zero" ] && [ -z "$SUEDE_ALLOW_PROTECTED_PUSH" ]; then
+    # A branch that origin does not have yet has only zeros, as many as the repository's hashes are long.
+    if [ "$remote_ref" = "refs/heads/$branch" ] && [ -n "$(printf %s "$remote_sha" | tr -d 0)" ] && [ -z "$SUEDE_ALLOW_PROTECTED_PUSH" ]; then
       echo "suede: direct pushes to $branch are blocked. Push a task branch and open a PR (suede pr)." >&2
       echo "suede: to override by hand: SUEDE_ALLOW_PROTECTED_PUSH=1 git push ..." >&2
       exit 1

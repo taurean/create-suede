@@ -5,11 +5,12 @@ import { NEW_USAGE, runNew } from '../new.ts';
 import { runVersion } from '../version.ts';
 import { readContext } from './read-context.ts';
 
-const USAGE = `Usage: pnpm create suede [name]
+const USAGE = `Usage: pnpm create suede [name] [--host tangled|github]
 
 ${NEW_USAGE}
 
 Options:
+  --host          Where its repository goes: tangled or github
   -h, --help      Show this message
   -v, --version   Show this CLI's version and the latest create-suede and suede`;
 
@@ -18,12 +19,13 @@ try {
 		allowPositionals: true,
 		options: {
 			help: { type: 'boolean', short: 'h' },
-			version: { type: 'boolean', short: 'v' }
+			version: { type: 'boolean', short: 'v' },
+			host: { type: 'string' }
 		}
 	});
 	if (values.help) console.log(USAGE);
 	else if (values.version) await runVersion();
-	else await runNew(readContext(), positionals);
+	else await runNew(readContext(), positionals, values);
 } catch (error) {
 	const { message } = error as Error;
 	if (error instanceof Cancelled) console.log(message);

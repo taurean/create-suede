@@ -5,11 +5,10 @@ prints, asks, and runs the command again with `--agreed` and the digest of what 
 """
 import json
 import os
-import re
 import subprocess
 from typing import List, Optional, Tuple
 
-from . import checks, cli, lib, overview, removal, verify, versions, worktrees
+from . import checks, cli, host, lib, overview, removal, verify, versions, worktrees
 
 COMPLETED, NOT_PLANNED = "completed", "not planned"
 REASONS = (COMPLETED, NOT_PLANNED)
@@ -92,7 +91,8 @@ def cmd_prune(args) -> None:
 def why_it_stays(candidate: removal.Candidate) -> Optional[str]:
     """Nothing for work that is not merged, of which there may be a lot."""
     if candidate.merged is None:
-        return "Kept %s: it may be merged, but GitHub could not be asked." % candidate.label
+        return "Kept %s: it may be merged, but %s could not be asked." % (
+            candidate.label, host.name(candidate.worktree.path))
     if not candidate.merged:
         return None
     return "Kept %s: %s." % (candidate.label, removal.reason_to_keep(candidate)
@@ -122,34 +122,37 @@ def report(done: List[removal.Removed], staying: List[str]) -> None:
 class Closing:
     """An open issue, with its pull requests and its worktrees."""
 
-    def __init__(self, project: str, checkout: str, number: int):
-        subject = "issue #%d not closed" % number
-        issue = cli.gh_read(["issue", "view", str(number), "--json", "number,title,state,url"], checkout, subject)
-        if issue["state"] != "OPEN" or "/pull/" in issue["url"]:
-            cli.fail("%s has no open issue #%d." % (project, number))
-        started = [branch for branch, each in worktrees.issues(checkout).items() if each == number]
+    def __init__(self, project: str, checkout: str, ident: host.Id):
+        self.shown, self.checkout = host.shown(ident), checkout
+        with cli.explained("issue %s not closed" % self.shown):
+            ident = host.resolved(checkout, ident)
+            try:
+                issue = host.issue(checkout, ident)
+            except host.IsPullRequest:
+                issue = None
+            if not issue or issue.state != host.OPEN:
+                cli.fail("%s has no open issue %s." % (project, self.shown))
+            opened = host.own_open_pull_requests(checkout)
+        started = [branch for branch, each in worktrees.issues(checkout).items() if each == ident]
         records = [record["task"] for record in cli.load_tasks().values()
-                   if record.get("project") == lib.project_name(checkout) and record.get("issue") == number]
+                   if record.get("project") == lib.project_name(checkout) and record.get("issue") == ident]
         names = [each.name for each in worktrees.listed(checkout) if each.branch in started or each.name in records]
         branches = started + ["worktree-" + task for task in records]
-        opened = cli.gh_read(["pr", "list", "--state", "open", "--author", "@me", "--limit", "100", "--json",
-                              "number,headRefName,body"], checkout, subject)
-        self.number, self.title, self.checkout = number, issue["title"], checkout
-        self.prs = [pr["number"] for pr in opened if pr["headRefName"] in branches
-                    or re.search(cli.CLOSING_KEYWORD % number, pr["body"], re.IGNORECASE)]
+        self.id, self.title = ident, issue.title
+        self.prs = [pr for pr in opened if pr.branch in branches or host.closes(checkout, pr.body, ident)]
         self.worktrees = removal.candidates(checkout, names) if names else []
 
     @property
     def digest(self) -> str:
-        return "-".join([str(self.number)] + [str(pr) for pr in self.prs] + [each.digest for each in self.worktrees])
+        return "-".join([str(self.id)] + [str(pr.id) for pr in self.prs] + [each.digest for each in self.worktrees])
 
     def close(self, reason: str) -> None:
-        subject = "issue #%d not closed" % self.number
         for pr in self.prs:
-            cli.gh_output(["pr", "close", str(pr)], self.checkout, subject)
-            print("\u2713 Closed pull request #%d" % pr)
-        close_issue(self.checkout, self.number, reason)
-        print("\u2713 Closed #%d as %s" % (self.number, reason))
+            with cli.explained("issue %s not closed" % self.shown):
+                host.close_pull_request(self.checkout, pr.id)
+            print("\u2713 Closed pull request %s" % pr.shown)
+        close_issue(self.checkout, self.id, reason)
+        print("\u2713 Closed %s as %s" % (self.shown, reason))
         if not self.worktrees:
             print("It had no worktree, so there was nothing else to remove.")
         for candidate in self.worktrees:
@@ -158,8 +161,9 @@ class Closing:
             print("\n".join(removed + done.lines))
 
 
-def close_issue(checkout: str, number: int, reason: str) -> None:
-    cli.gh_output(["issue", "close", str(number), "--reason", reason], checkout, "issue #%d not closed" % number)
+def close_issue(checkout: str, ident: host.Id, reason: str) -> None:
+    with cli.explained("issue %s not closed" % host.shown(ident)):
+        host.close_issue(checkout, ident, reason)
 
 
 def cmd_close(args) -> None:
@@ -171,15 +175,16 @@ def cmd_close(args) -> None:
         cli.fail("No project, issue or worker's task is called %s. Try suede list." % args.project)
     if args.reason not in REASONS:
         cli.fail('invalid --reason: use completed or "not planned"')
-    if not args.issue.lstrip("#").isdigit():
-        cli.fail("%s is not the number of an issue" % args.issue)
-    closing = Closing(*(project_checkout(args.project) + (int(args.issue.lstrip("#")),)))
+    ident = host.id_in(args.issue)
+    if ident is None:
+        cli.fail("%s is not the number, key or link of an issue" % args.issue)
+    closing = Closing(*(project_checkout(args.project) + (ident,)))
     for candidate in closing.worktrees:
         if candidate.in_use:
             cli.fail("Nothing closed. %s stays, because %s." % (candidate.label, candidate.in_use))
     if args.json:
-        print(json.dumps({"number": closing.number, "title": closing.title, "prs": closing.prs,
-                          "digest": closing.digest,
+        print(json.dumps({"id": closing.id, "shown": closing.shown, "title": closing.title,
+                          "prs": [{"id": pr.id, "shown": pr.shown} for pr in closing.prs], "digest": closing.digest,
                           "worktrees": [removal.as_data(each) for each in closing.worktrees]}))
         return
     refuse_to_close(closing, args)
@@ -202,14 +207,14 @@ def refuse_to_close(closing: Closing, args) -> None:
 # A pull request without flags
 
 
-def branch_issue(root: str, branch: str) -> Optional[int]:
+def branch_issue(root: str, branch: str) -> Optional[host.Id]:
     return worktrees.issues(root).get(branch)
 
 
-def default_title(root: str, base: str, issue: Optional[int]) -> str:
+def default_title(root: str, base: str, issue: Optional[host.Id]) -> str:
     """The issue's title, or the first commit's for work that has no issue."""
     if issue:
-        return cli.read_issue(issue, root, "title,url")["title"]
+        return cli.read_issue(issue, root).title
     return subjects(root, base)[0]
 
 
@@ -237,17 +242,17 @@ def default_body(root: str, base: str, draft: bool) -> str:
 # After a merge
 
 
-def after_merge(root: str, pr: dict) -> None:
+def after_merge(root: str, pr: host.PullRequest) -> None:
     """Closes the issue if the merge did not, and removes the worktree if it holds nothing else."""
-    checkout, branch = lib.main_checkout(root), pr["headRefName"]
-    task = cli.pr_task(pr)
+    checkout, branch = lib.main_checkout(root), pr.branch
+    task = cli.pr_task(branch)
     print("\u2713 Merged %s" % worktrees.label(task))
     records = cli.build_records(lib.project_name(checkout), task)
-    number = branch_issue(checkout, branch) or next((each["issue"] for _, each in records if each.get("issue")), None)
-    if number:
-        if cli.read_issue(number, checkout, "state,url")["state"] == "OPEN":
-            close_issue(checkout, number, COMPLETED)
-        print("\u2713 Closed issue #%d" % number)
+    issue = branch_issue(checkout, branch) or next((each["issue"] for _, each in records if each.get("issue")), None)
+    if issue:
+        if cli.read_issue(issue, checkout).state == host.OPEN:
+            close_issue(checkout, issue, COMPLETED)
+        print("\u2713 Closed issue %s" % host.shown(issue))
     name = next((each.name for each in worktrees.listed(checkout) if each.branch == branch), None)
     for candidate in removal.candidates(checkout, [name], pr) if name else []:
         why = why_it_stays(candidate._replace(merged=True)) if removal.losses(candidate) else None

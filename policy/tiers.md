@@ -35,7 +35,7 @@ When unsure between two tiers, take the more severe one, the one closer to R0. A
 
 `gate.tier_floor` in `plugin/scripts/suede/gate.py`:
 
-- Any changed file under the always-high-risk paths (`.github/`, `.claude/`, `.suede/`, `suede.json`, migrations, Terraform, Docker files) or the repo's `high_risk_paths` makes it R0.
+- Any changed file under the always-high-risk paths (`.github/`, `.tangled/`, `.claude/`, `.suede/`, `suede.json`, migrations, Terraform, Docker files) or the repo's `high_risk_paths` makes it R0.
 - All changed files under `auto_merge_paths` makes it R2-eligible.
 - Otherwise R1.
 
@@ -55,7 +55,7 @@ Only in a repo whose owner set `standard_automerge_since` in its `suede.json` to
 - `deploys_on_merge` is `false`. The owner sets it where merging to main deploys nothing, so that a revert undoes a merge fully. Missing means the project takes no part;
 - for R1, `standard_automerge_since` is a date that has come.
 
-It builds nothing while R1 merging is suspended there or CI on main is red. Each build is for one open issue that only the repo owner wrote on, made before the night began and not picked on an earlier night, with a scorecard of five answers that are all `yes`; the owner wrote such an issue, or Suede filed it for them. After the deadline, work already started has two hours to finish.
+It builds nothing while R1 merging is suspended there or CI on main is red. Each build is for one open issue that only the repo owner or Suede's own account wrote on, made before the night began and not picked on an earlier night, with a scorecard of five answers that are all `yes`; the owner wrote such an issue, or Suede filed it for them. After the deadline, work already started has two hours to finish.
 
 ## Raising and lowering
 

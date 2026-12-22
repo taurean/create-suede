@@ -11,7 +11,7 @@ import time
 import uuid
 from typing import List, Optional
 
-from . import lib
+from . import host, lib
 
 FOLDER = "attestations"
 FRESH_SECONDS = 60
@@ -27,7 +27,7 @@ def body_digest(path: str) -> str:
         return digest(handle.read())
 
 
-def issue(session: str, task_id: str, pr: int, result: str, raised: bool, body_sha256: str) -> str:
+def issue(session: str, task_id: str, pr: host.Id, result: str, raised: bool, body_sha256: str) -> str:
     """Writes an attestation and returns its id; raises OSError when the state directory cannot take it."""
     ident = uuid.uuid4().hex
     record = {"id": ident, "ts": time.time(), "session": session, "task_id": task_id, "pr": pr, "result": result,
@@ -58,13 +58,13 @@ def issued(task_id: str) -> List[dict]:
     return sorted(found, key=lambda record: record["ts"], reverse=True)
 
 
-def mismatches(record: dict, session: Optional[str], pr: int, result: str, raised: bool, body_sha256: str,
+def mismatches(record: dict, session: Optional[str], pr: host.Id, result: str, raised: bool, body_sha256: str,
                now: float) -> List[str]:
     wrong = []
     if record["session"] != session:
         wrong.append("it was issued to session %s, and the task is now bound to %s" % (record["session"], session))
     if record["pr"] != pr:
-        wrong.append("it is for PR #%s" % record["pr"])
+        wrong.append("it is for PR %s" % host.shown(record["pr"]))
     if record["result"] != result:
         wrong.append("it is for `%s`" % record["result"])
     if record["raised"] != raised:
@@ -76,7 +76,7 @@ def mismatches(record: dict, session: Optional[str], pr: int, result: str, raise
     return wrong
 
 
-def use(task_id: str, session: Optional[str], pr: int, result: str, raised: bool, body_sha256: str) -> dict:
+def use(task_id: str, session: Optional[str], pr: host.Id, result: str, raised: bool, body_sha256: str) -> dict:
     """Uses up the fresh attestation the task's bound `session` got for exactly this verdict and returns it; raises
     LookupError saying why there is none."""
     now = time.time()

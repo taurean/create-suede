@@ -1,10 +1,19 @@
 import { choose } from './ask.ts';
 import type { Context } from './context.ts';
+import { issueIn, type Host } from './host.ts';
 import { askLocked } from './locked-copy.ts';
 import type { Versioning } from './versioning.ts';
 
-interface Issue {
-	number: number;
+/** What the git host calls an issue or a pull request. Only the locked copy may read anything in it. */
+type Id = number | string;
+
+export interface Reference {
+	id: Id;
+	/** How a person reads it, such as `#12`, or `3lzqk22222223` where it is no number. */
+	shown: string;
+}
+
+interface Issue extends Reference {
 	title: string;
 }
 
@@ -23,14 +32,16 @@ export interface Task {
 	label: string;
 	branch: string | null;
 	folder: string | null;
-	issue: number | null;
+	/** The id of its issue, and how a person reads that. */
+	issue: Id | null;
+	issue_shown: string | null;
 	state: TaskState;
-	/** Null when a squash merge is possible and GitHub could not be asked. */
+	/** Null when a squash merge is possible and the host could not be asked. */
 	merged: boolean | null;
 	/** Whether a Claude worker is at work in this very worktree. */
 	worker_running: boolean;
 	made_by_claude: boolean;
-	pr: { number: number; title: string; url: string } | null;
+	pr: (Reference & { title: string; url: string }) | null;
 }
 
 export interface Project {
@@ -41,11 +52,12 @@ export interface Project {
 	problem: string | null;
 	base: string;
 	has_origin: boolean;
-	/** False once GitHub was asked and `origin` is on another host. */
+	/** Whether it is on a host, GitHub or Tangled. False once GitHub was asked and `origin` is on neither. */
 	on_github: boolean;
+	host: Host;
 	version: string | null;
 	versioning: Versioning | null;
-	/** Null when GitHub was not asked or did not answer. */
+	/** Null when the host was not asked or did not answer. */
 	issues: Issue[] | null;
 	tasks: Task[];
 }
@@ -65,7 +77,9 @@ export interface Overview {
 	/** The project and the worktree that the person stands in. */
 	here: { project: string; task: string | null } | null;
 	home: string;
-	/** Why GitHub could not be asked, or null. */
+	/** Suede's own account on Tangled, once it has one. */
+	suede_on_tangled: { handle: string; did: string } | null;
+	/** Why a host could not be asked, or null. */
 	github: string | null;
 	/** Whether `suede` may move the terminal; null while nobody was asked. */
 	terminal: 'on' | 'off' | null;
@@ -77,14 +91,14 @@ export interface Overview {
 
 export async function readOverview(
 	context: Context,
-	{ project, askGitHub = false }: { project?: string; askGitHub?: boolean } = {}
+	{ project, askHost = false }: { project?: string; askHost?: boolean } = {}
 ): Promise<Overview> {
 	const flags = [...(project === undefined ? [] : ['--project', project])];
-	if (!askGitHub) flags.push('--local');
+	if (!askHost) flags.push('--local');
 	return JSON.parse(await askLocked(context, ['list', '--json', ...flags])) as Overview;
 }
 
-/** The overview with GitHub's answer. `onKnown` gets what this Mac knows before that. */
+/** The overview with the hosts' answers. `onKnown` gets what this Mac knows before that. */
 export async function readOverviewInSteps(
 	context: Context,
 	onKnown: (known: Overview) => void
@@ -118,6 +132,11 @@ export function requireProject(overview: Overview, name: string): Project {
 
 export function projectHere(overview: Overview): Project | undefined {
 	return overview.here ? findProject(overview, overview.here.project) : undefined;
+}
+
+/** Why the host did not say what is open in the project, or undefined when it did or was not needed. */
+export function unanswered({ name, on_github, issues, problem }: Project): string | undefined {
+	return on_github && !issues ? `${name}: ${problem}` : undefined;
 }
 
 export function inProgress(project: Project): Task[] {
@@ -167,20 +186,34 @@ export async function pickProject(
 	return projectHere(overview) ?? chooseProject(context, overview, question);
 }
 
-/** The task that a person means by an issue number, the name of its worktree, or its branch. */
+/** The task that a person means by its issue, the name of its worktree, or its branch. */
 export function findTask({ tasks }: Pick<Project, 'tasks'>, wanted: string): Task | undefined {
-	const number = issueNumber(wanted);
+	const issue = issueIn(wanted);
 	const matches = (task: Task) =>
-		number === undefined
+		issue === undefined
 			? [task.name, task.label, task.branch].includes(wanted)
-			: task.issue === number;
+			: isForIssue(task, issue);
 	const found = tasks.filter(matches);
 	return found.find(({ folder }) => folder !== null) ?? found[0];
 }
 
-export function issueNumber(text: string): number | undefined {
-	const found = /^#?(\d+)$/.exec(text.trim());
-	return found ? Number(found[1]) : undefined;
+/** What a person types for an issue that they see as `#12`. */
+export function keyOf(shown: string): string {
+	return shown.replace(/^#/, '');
+}
+
+/** Whether it is the issue of which `issueIn` gave `wanted`. */
+export function isIssue({ id, shown }: Reference, wanted: string): boolean {
+	return keyOf(shown) === wanted || String(id) === wanted;
+}
+
+export function isForIssue(task: Task, wanted: string): boolean {
+	const issue = issueOf(task);
+	return issue !== undefined && isIssue(issue, wanted);
+}
+
+export function issueOf({ issue, issue_shown }: Task): Reference | undefined {
+	return issue === null || issue_shown === null ? undefined : { id: issue, shown: issue_shown };
 }
 
 export function taskHere(overview: Overview): Task | undefined {

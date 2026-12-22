@@ -4,6 +4,7 @@ import unittest
 from unittest import mock
 
 from suede import cli, lib
+from tests import fake_github
 from tests.slow import slow
 from tests.test_increments import git, output_of, scratch_layout
 from tests.test_standard_follow_ups import LiveMainTest, build
@@ -12,7 +13,6 @@ CI = ".github/workflows/ci.yml"
 FAILING = "https://github.com/o/demo/actions/runs/2"
 BEHIND = "behind main"
 NEEDS_CURRENT_AS_R0 = "branch is 1 commit(s) behind main, and an R0 PR must contain current main"
-REAL_GH_READ = cli.gh_read
 
 
 def write(path, files, message):
@@ -179,7 +179,7 @@ class UnreadableTest(BehindTest):
             handle.write("#!/bin/sh\ncase \"$2\" in\n  *%s*) echo '%s'; %s exit %d;;\n"
                          "  */compare/*) echo '{\"behind_by\": 0}';;\n  *) echo '{\"workflow_runs\": []}';;\nesac\n"
                          % (path, printed, 'echo "gh: Not Found (HTTP 404)" >&2;' if code else "", code))
-        with mock.patch.object(cli, "gh_read", REAL_GH_READ):
+        with mock.patch.object(self, "fake_api", return_value=fake_github.FROM_THE_PROGRAM):
             return self.refusal(number)
 
     def test_a_failed_read_refuses_the_merge_with_github_s_reason(self):

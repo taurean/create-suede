@@ -1,6 +1,6 @@
 """Removes task worktrees and their branches: works out what would be lost with one, what is using it, and deletes it.
 
-Everything of the person's that Suede deletes on their Mac is deleted here. Branches on GitHub are never touched.
+Everything of the person's that Suede deletes on their Mac is deleted here. Branches on origin are never touched.
 """
 import concurrent.futures
 import hashlib
@@ -9,17 +9,16 @@ import os
 import shutil
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from . import cli, lib, overview, worktrees
+from . import cli, host, lib, overview, worktrees
 
 MADE_BY_FINDER = ".DS_Store"
 AT_ONCE = 16
-PR_FIELDS = "number,state,headRefName,headRefOid,baseRefName"
 
 
 class Candidate(NamedTuple):
     """A task's worktree, and what removing it would mean."""
     worktree: worktrees.Worktree
-    merged: Optional[bool]  # None when a squash merge is possible and GitHub has not said
+    merged: Optional[bool]  # None when a squash merge is possible and the host has not said
     files: List[str]  # uncommitted, untracked and ignored ones, which exist nowhere else
     commits: List[str]  # `<hash> <subject>` of each one that is not on origin; none for merged work
     companions: List["Candidate"]  # the reviewer's and the tester's worktrees, which go with it
@@ -92,12 +91,11 @@ def is_inside(folder: str, path: str) -> bool:
     return folder == path or folder.startswith(path + os.sep)
 
 
-def pull_requests(checkout: str, branch: str) -> Optional[List[dict]]:
-    """Every pull request that was opened from the branch, or None when GitHub does not say."""
+def pull_requests(checkout: str, branch: str) -> Optional[List[host.PullRequest]]:
+    """Every pull request that was opened from the branch, or None when the host does not say."""
     try:
-        return overview.ask_github(["pr", "list", "--state", "all", "--head", branch, "--limit", "100", "--json",
-                                    PR_FIELDS], checkout, overview.GITHUB_SECONDS)
-    except (overview.Unreachable, overview.NoAccess):
+        return host.every_pull_request_from(checkout, branch, overview.HOST_SECONDS)
+    except host.Failure:
         return None
 
 
@@ -108,14 +106,15 @@ def is_merged(checkout: str, worktree: worktrees.Worktree, known: worktrees.Base
     prs = pull_requests(checkout, worktree.branch)
     if prs is None:
         return None
-    if any(pr["state"] == "OPEN" for pr in prs):
+    if any(pr.state == host.OPEN for pr in prs):
         return False
-    merged = [pr for pr in prs if pr["state"] == "MERGED"]
+    merged = [pr for pr in prs if pr.state == host.MERGED]
     return worktrees.is_merged(checkout, worktree, known._replace(merged_prs=merged))
 
 
-def candidates(checkout: str, only: Optional[List[str]] = None, merged_pr: Optional[dict] = None) -> List[Candidate]:
-    """The project's task worktrees, or those whose name is in `only`. GitHub is not asked about one whose
+def candidates(checkout: str, only: Optional[List[str]] = None,
+               merged_pr: Optional[host.PullRequest] = None) -> List[Candidate]:
+    """The project's task worktrees, or those whose name is in `only`. The host is not asked about one whose
     `merged_pr` is known."""
     contract = lib.load_contract(checkout)
     base = lib.protected_branches(contract)[0]
@@ -226,6 +225,7 @@ def delete(checkout: str, candidate: Candidate) -> Tuple[Optional[str], List[str
     code, output = lib.run(["git", "branch", "-D", branch], cwd=checkout)
     if code != 0:
         return None, ["Its branch %s is still there: %s" % (branch, lib.tail(output))]
+    worktrees.forget_issue(checkout, branch)
     return None, ["To get its branch back: git branch %s %s" % (branch, candidate.worktree.head)]
 
 

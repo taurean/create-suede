@@ -24,6 +24,8 @@ COMMENT_VISIBLE_LINES = 12
 TIME_LIMITS = ("test_all_seconds", "test_seconds", "slow_tests_seconds")
 LIMITS_READ_FROM_REPORT = ("min_tests", "test_seconds", "slow_tests_seconds")
 SLOWEST_SHOWN = 10
+# Tangled answers this without a login, for a public repository.
+TANGLED_PULL_REQUEST = "https://api.tangled.org/xrpc/org.tangled.track.getTicketView?uri="
 
 
 def glob_regex(pattern: str) -> "re.Pattern":
@@ -229,6 +231,40 @@ def print_removed_tests(command: str, root: str, base: str) -> List[str]:
     return []
 
 
+class Unread(Exception):
+    """CI runs for a pull request whose description cannot be read."""
+
+
+def pr_body() -> Optional[str]:
+    """The description of the pull request that CI runs for, or None when it runs for none."""
+    event_path = os.environ.get("GITHUB_EVENT_PATH")
+    if event_path and os.path.isfile(event_path):
+        with open(event_path) as handle:
+            pull_request = json.load(handle).get("pull_request")
+        return (pull_request.get("body") or "") if pull_request else None
+    if os.environ.get("TANGLED_PIPELINE_KIND") != "pull_request":
+        return None
+    uri = os.environ.get("TANGLED_PR_AT_URI")
+    if not uri:
+        raise Unread("the run names no pull request in TANGLED_PR_AT_URI")
+    return tangled_body(uri)
+
+
+def tangled_body(uri: str) -> str:
+    # Every hook of a session loads this module, and these would make each of them start a quarter slower.
+    import urllib.parse
+    import urllib.request
+    try:
+        with urllib.request.urlopen(TANGLED_PULL_REQUEST + urllib.parse.quote(uri, safe=""), timeout=30) as answer:
+            ticket = json.load(answer)
+    except (OSError, ValueError) as error:
+        raise Unread("%s could not be read from Tangled: %s" % (uri, error))
+    if "targetBranch" not in ticket:
+        raise Unread("Tangled's answer about %s is not a pull request" % uri)
+    # Tangled leaves out an empty one.
+    return ticket.get("body", {}).get("text", "")
+
+
 def ci(root: str) -> int:
     with open(os.path.join(root, "suede.json")) as handle:
         contract = json.load(handle)
@@ -238,15 +274,13 @@ def ci(root: str) -> int:
     violations = marker_violations(root, base, contract.get("marker_ignore"))
     if violations:
         failures.append("stub or hack markers added:\n  " + "\n  ".join(violations))
-    event_path = os.environ.get("GITHUB_EVENT_PATH")
-    if event_path and os.path.isfile(event_path):
-        with open(event_path) as handle:
-            pull_request = json.load(handle).get("pull_request")
-        if pull_request:
-            body = pull_request.get("body") or ""
-            problems = lint_pr_body(body) + unasked_raises(root, base, contract, body)
-            if problems:
-                failures.append("PR description:\n  " + "\n  ".join(problems))
+    try:
+        body = pr_body()
+        problems = [] if body is None else lint_pr_body(body) + unasked_raises(root, base, contract, body)
+    except Unread as unread:
+        problems = [str(unread)]
+    if problems:
+        failures.append("PR description:\n  " + "\n  ".join(problems))
     commands = contract.get("commands") or {}
     if "report" in budgets and os.path.exists(os.path.join(root, budgets["report"])):
         os.remove(os.path.join(root, budgets["report"]))

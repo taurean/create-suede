@@ -1,4 +1,4 @@
-import { readFile, stat, writeFile } from 'node:fs/promises';
+import { readFile, rm, stat, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import type { Context } from './context.ts';
 import { commitTemplate, initRepository, stageFiles } from './git.ts';
@@ -14,6 +14,17 @@ import {
 	type ProjectFields
 } from './manifest.ts';
 import { downloadTemplate, listFiles } from './template.ts';
+
+/** What a project lives on: its `host` in suede.json, and how its repository there hashes. */
+export interface Home {
+	host: 'tangled' | 'github';
+	objectFormat?: string;
+}
+
+/** Suede's own, for a template without one. */
+const CONTRACT = new URL('../templates/suede.json', import.meta.url);
+/** Of the template's, those that do nothing on Tangled, where `suede init` adds its own. */
+const GITHUB_WORKFLOWS = ['suede-ci.yml', 'suede-gate.yml'];
 
 interface BootstrapStep {
 	title: string;
@@ -36,20 +47,26 @@ async function rewriteJson(
 	await writeFile(path, JSON.stringify(updated, null, detectIndent(source)) + '\n');
 }
 
-async function nameContract(path: string, name: string): Promise<void> {
-	await writeFile(path, applyToSuedeJson(await readFile(path, 'utf8'), name));
-}
-
-/** Git hooks, a place on the person's list, and the files for Suede that an older template lacks. */
-async function addSuede(context: Context, projectDir: string, name: string): Promise<void> {
+/** Git hooks, a place on the person's list, and the files for Suede that the template lacks for this host. */
+async function addSuede(
+	context: Context,
+	projectDir: string,
+	name: string,
+	host: Home['host']
+): Promise<void> {
 	const contract = join(projectDir, 'suede.json');
 	const hasContract = await pathExists(contract);
-	// The list takes the project's name from it.
-	if (hasContract) await nameContract(contract, name);
+	if (host === 'tangled') {
+		const workflows = join(projectDir, '.github', 'workflows');
+		await Promise.all(GITHUB_WORKFLOWS.map((file) => rm(join(workflows, file), { force: true })));
+	}
+	if (!hasContract && !isUsable(context)) return;
+	// `init` reads the project's name and host from it.
+	const source = await readFile(hasContract ? contract : CONTRACT, 'utf8');
+	await writeFile(contract, applyToSuedeJson(source, name, host));
 	if (!isUsable(context)) return;
-	const what = hasContract ? '--hooks-only' : '--keep-existing';
+	const what = hasContract && host === 'github' ? '--hooks-only' : '--keep-existing';
 	await askLocked(context, ['init', what, '--', projectDir]);
-	if (!hasContract) await nameContract(contract, name);
 }
 
 /** The ordered steps that turn an empty directory into a new project. */
@@ -57,7 +74,8 @@ export function bootstrapSteps(
 	context: Context,
 	projectDir: string,
 	fields: ProjectFields,
-	suedeCommit: string
+	suedeCommit: string,
+	{ host, objectFormat }: Home
 ): BootstrapStep[] {
 	let files: string[] = [];
 
@@ -68,7 +86,7 @@ export function bootstrapSteps(
 		},
 		{
 			title: 'Initializing git',
-			run: () => initRepository(projectDir)
+			run: () => initRepository(projectDir, objectFormat)
 		},
 		{
 			title: 'Naming the project',
@@ -95,7 +113,7 @@ export function bootstrapSteps(
 		{
 			title: 'Adding Suede',
 			run: async () => {
-				await addSuede(context, projectDir, fields.name);
+				await addSuede(context, projectDir, fields.name, host);
 				files = await listFiles(projectDir);
 			}
 		},

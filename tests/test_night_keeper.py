@@ -8,7 +8,7 @@ import time
 import unittest
 from unittest import mock
 
-from suede import cli, lib, night
+from suede import cli, github, host, lib, night
 from tests.slow import slow
 from tests.test_increments import git, output_of
 from tests.test_merge_when_behind import write
@@ -191,7 +191,7 @@ class EndTest(KeeperTest):
 
     def test_the_night_ends_when_its_session_says_the_work_is_done(self):
         def done():
-            os.environ["CLAUDE_CODE_SESSION_ID"] = self.first()
+            os.environ.update(CLAUDE_CODE_SESSION_ID=self.first(), SUEDE_ACTS_AS="suede")
             self.stop()
 
         self.answers_until(BEGAN + HOUR)
@@ -400,9 +400,10 @@ class DoneTest(NightSessionTest):
     def test_without_github_the_report_still_says_what_the_night_merged(self):
         self.built("dates", 5, 12)
         self.assertTrue(self.run_merge(12)[0])
-        with mock.patch.object(cli, "gh_read", side_effect=SystemExit("suede: no network")):
+        with mock.patch.object(github, "run_gh", side_effect=host.Offline("GitHub could not be reached")):
             shown = self.suede("night", "report")
-        self.assertIn("demo #5 · dates: merged, but no revert command: suede: no network", shown)
+        self.assertIn("demo #5 · dates: merged, but no revert command: suede: cannot read %s: GitHub could not be reached"
+                      % self.prs[12]["url"], shown)
 
 
 if __name__ == "__main__":

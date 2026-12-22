@@ -13,6 +13,7 @@ import unittest
 from unittest import mock
 
 from suede import cli
+from tests import fake_github
 
 PBXPROJ = "App.xcodeproj/project.pbxproj"
 
@@ -111,7 +112,7 @@ class PullProjectTest(ProjectCheckout):
         before = self.head(self.checkout)
         git(self.checkout, "remote", "set-url", "origin", os.path.join(self.tmp, "gone.git"))
         shown = self.pull()
-        self.assertTrue(shown.startswith("not pulled: `git fetch origin main` failed:\n"), shown)
+        self.assertTrue(shown.startswith("not pulled: `git fetch` failed with origin ("), shown)
         self.assertIn("gone.git", shown)
         self.assertEqual(self.head(self.checkout), before)
 
@@ -124,9 +125,8 @@ class MergeInProjectTest(ProjectCheckout):
               "headRefName": "worktree-x", "headRefOid": "abc", "files": [], "comments": [],
               "url": "https://github.com/o/r/pull/7"}
         args = argparse.Namespace(pr=7, repo=self.checkout, without_test=False)
-        real_run = cli.lib.run
         buffer = io.StringIO()
-        with mock.patch.object(cli, "gh_json", return_value=pr), \
+        with fake_github.says(pr, lambda cmd: None), \
                 mock.patch.object(cli, "ci_checks", return_value=[]), \
                 mock.patch.object(cli, "base_blockers", return_value=[]), \
                 mock.patch.object(cli.gate, "merge_blockers", return_value=[]), \
@@ -134,8 +134,6 @@ class MergeInProjectTest(ProjectCheckout):
                 mock.patch.object(cli, "must", return_value=""), \
                 mock.patch.object(cli.lib, "log_event"), \
                 mock.patch.object(cli.os, "getcwd", return_value=self.checkout), \
-                mock.patch.object(cli.lib, "run",
-                                  side_effect=lambda cmd, **kw: (0, "") if cmd[0] == "gh" else real_run(cmd, **kw)), \
                 contextlib.redirect_stdout(buffer):
             cli.cmd_merge(args)
         return buffer.getvalue()
@@ -151,7 +149,7 @@ class MergeInProjectTest(ProjectCheckout):
         git(self.checkout, "remote", "set-url", "origin", os.path.join(self.tmp, "gone.git"))
         shown = self.merge()
         self.assertTrue(shown.startswith("merged https://github.com/o/r/pull/7 (on your say-so)\n"
-                                         "not pulled: `git fetch origin main` failed:"), shown)
+                                         "not pulled: `git fetch` failed with origin ("), shown)
 
 
 if __name__ == "__main__":

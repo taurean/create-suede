@@ -3,11 +3,13 @@ import json
 import os
 import tempfile
 import threading
+import time
 import types
 import unittest
 from unittest import mock
 
-from suede import guard, lib, night, session
+from suede import guard, host, lib, night, session
+from tests import fake_github
 from tests.test_increments import output_of
 
 BEGAN = int(datetime.datetime(2026, 12, 17, 23, 0).timestamp())
@@ -169,7 +171,11 @@ def issue(number=5, author="owner", comments=(), state="OPEN"):
 
 class IssueTest(unittest.TestCase):
     def blockers(self, given, created=BEGAN - HOUR, events=()):
-        return "\n".join(night.issue_blockers(given, created, TONIGHT, "demo", list(events)))
+        raw = dict(given, createdAt=time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime(created)), body="", labels=[],
+                   milestone=None)
+        with fake_github.says(raw):
+            found = host.issue(".", 5, whole=True)
+        return "\n".join(night.issue_blockers(found, TONIGHT, "demo", list(events)))
 
     def test_the_owners_open_issue_is_allowed(self):
         self.assertEqual(self.blockers(issue(comments=["owner", "OWNER"])), "")
@@ -347,8 +353,9 @@ class GuardTest(NightStateTest):
     """A variable set before `suede` could give it another session id, and so hide the night session from its rules."""
 
     def screened(self, session_id, command):
-        return guard.check({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": lib.STATE_DIR,
-                            "session_id": session_id})
+        with mock.patch.dict(os.environ, {"SUEDE_ACTS_AS": "suede"}):
+            return guard.check({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": lib.STATE_DIR,
+                                "session_id": session_id})
 
     def test_the_night_session_runs_suede_with_nothing_in_front_of_it(self):
         begin(NIGHT_SESSION, BEGAN)
@@ -366,14 +373,15 @@ class GuardTest(NightStateTest):
 
 class WaitingTest(unittest.TestCase):
     """Why a PR or task of the night is left for the owner."""
-    OPEN = {"state": "OPEN", "isDraft": False, "body": "## What\nx\n\n## Ask\nNone\n\n## Verified\nx\n"}
+    OPEN = host.PullRequest(7, "#7", state="OPEN", draft=False,
+                            body="## What\nx\n\n## Ask\nNone\n\n## Verified\nx\n")
 
     def because(self, *events, pr=OPEN, role="review", shown="reviewed", message="", tonight=TONIGHT):
         pick = night.picks([dispatched(), opened(7)], TONIGHT["id"])[0]
         return night.waiting_because(tonight, pick, pr, list(events), {"role": role}, shown, message)
 
     def test_a_stopped_build_shows_what_it_asks(self):
-        draft = dict(self.OPEN, isDraft=True, body=self.OPEN["body"].replace("None", "Drop `notes`? Default: no."))
+        draft = self.OPEN._replace(draft=True, body=self.OPEN.body.replace("None", "Drop `notes`? Default: no."))
         self.assertIn("Drop `notes`? Default: no.", self.because(pr=draft, role="build", shown="draft"))
 
     def test_a_raised_pr_needs_the_owner(self):
@@ -397,7 +405,7 @@ class WaitingTest(unittest.TestCase):
 
     def test_an_unreviewed_or_closed_pr_says_so(self):
         self.assertIn("no review", self.because())
-        self.assertIn("closed", self.because(pr=dict(self.OPEN, state="CLOSED")))
+        self.assertIn("closed", self.because(pr=self.OPEN._replace(state="CLOSED")))
 
 
 if __name__ == "__main__":

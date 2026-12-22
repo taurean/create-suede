@@ -42,6 +42,11 @@ lint failures.
 `python3 tests/run.py` runs the tests of Suede's own files, described under
 "Suede's own files" below. `suede-ci` runs both suites.
 
+Aim for 45 s for both suites together in CI. The 120 s in `suede.json` is only
+the ceiling that fails the check, never the target: a raised ceiling with no
+goal fails the same way again later. A change that slows the suites says by how
+much in the PR's Verified.
+
 Claude's sandbox denies files named `.env` and `.dev.vars`, so the test in
 `env-files` fails when run directly there. `/usr/local/suede/bin/suede check`
 runs the scoped tests outside it.
@@ -87,9 +92,24 @@ and `IMPOSSIBLE.md` ship in the npm package.
   nor `suede setup` or `suede update` without `--root`. They act on the real
   `~/.claude`, `~/.suede` and projects. For any other command except `--help`,
   set `SUEDE_STATE_DIR` and `SUEDE_PROJECTS` to scratch paths.
+- `plugin/scripts/suede/host.py` is what the commands ask about issues, pull
+  requests and CI. `host_choice.py` says which host a project is on, by the same
+  rule as `src/host.ts`. Only `github.py` and `src/remote.ts` know GitHub: `gh`,
+  its answers, its links and the form of its ids. Only `tangled.py` and
+  `src/tangled-remote.ts` know Tangled in the same way, besides the guard's rules,
+  `tangled_login.py` and `checks.py`, which runs alone in CI. Only `git_access.py` beside the
+  first and `src/git-access.ts` run a git command that talks to a remote. A
+  change to one of a pair belongs in the other too. `backup.py` has its own of
+  both.
+- `identity.py` says who acts: Suede's account where `SUEDE_ACTS_AS=suede`, which
+  the machine's Claude settings set for every session, and the person everywhere
+  else. Neither may ever fall back to the other's login or key. No command writes
+  to a project's `.git/config`: `suede start` keeps a branch's issue in
+  `.git/suede-issues/`, which `worktrees.py` reads.
 - To see a command work, put `tests/stand-ins` first on `PATH` and use `--root`.
   `tests/stand-ins/terminal --help` runs one in a simulated terminal and prints
-  each screen; `tests/stand-ins/gh` stands in for GitHub.
+  each screen; `tests/stand-ins/gh` stands in for GitHub and
+  `tests/stand-ins/tangled` for Tangled, with `tests/stand-ins/ssh` for its keys.
 - To see a change to `setup`, `update`, `lock`, `install` or `doctor` work, run
   `npm pack`, install the tarball with `npm install -g --prefix <scratch>`, and
   run its `suede --root <scratch folder> setup --no-backup`. For the backup, put

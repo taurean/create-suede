@@ -3,9 +3,15 @@ import { promisify } from 'node:util';
 
 const execFileAsync = promisify(execFile);
 
-export async function run(command: string, args: string[], cwd?: string): Promise<string> {
+export async function run(
+	command: string,
+	args: string[],
+	cwd?: string,
+	env?: NodeJS.ProcessEnv
+): Promise<string> {
 	try {
-		const { stdout } = await execFileAsync(command, args, { cwd, maxBuffer: 64 * 1024 * 1024 });
+		const options = { cwd, env, maxBuffer: 64 * 1024 * 1024 };
+		const { stdout } = await execFileAsync(command, args, options);
 		return stdout;
 	} catch (error) {
 		const stderr = (error as { stderr?: string }).stderr?.trim();

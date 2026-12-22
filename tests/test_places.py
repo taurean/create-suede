@@ -7,45 +7,59 @@ from unittest import mock
 
 from tests import places
 
-TOP, SHARED = places.QUESTIONS
-
 
 class PlacesTest(unittest.TestCase):
-    """The answer is always the one git itself would give, whether it was remembered or not."""
+    """The answer is always the one git itself would give, whether it was read from the disk or not."""
 
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
-        self.repo = os.path.join(os.path.realpath(temp.name), "demo")
+        self.base = os.path.realpath(temp.name)
+        self.repo = os.path.join(self.base, "demo")
         self.inside = os.path.join(self.repo, "docs")
         os.makedirs(self.inside)
         self.asked = mock.Mock(side_effect=places.git_run)
-        self.run = places.remembering(self.asked)
         self.git("init", "-q", self.repo)
 
     def git(self, *args):
-        self.run(["git"] + list(args), cwd=os.path.dirname(self.repo), check=True, stdout=subprocess.DEVNULL)
+        places.git_run(["git"] + list(args), cwd=self.repo, check=True, stdout=subprocess.DEVNULL)
 
-    def answer(self, question, folder):
-        return self.run(question, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, universal_newlines=True)
+    def assert_as_git_says(self, *folders):
+        def said(run, question, folder):
+            answer = run(question, cwd=folder, stdout=subprocess.PIPE, stderr=subprocess.PIPE, universal_newlines=True)
+            return answer.returncode, answer.stdout, answer.stderr
 
-    def test_git_is_asked_once_for_each_folder(self):
-        self.asked.reset_mock()
-        self.assertEqual([self.answer(TOP, self.inside).stdout for _ in range(3)], [self.repo + "\n"] * 3)
-        self.assertEqual(self.answer(SHARED, self.inside).stdout, os.path.join(self.repo, ".git") + "\n")
-        self.assertEqual(self.asked.call_count, 2)
+        for folder in folders:
+            for question in (places.TOP, places.SHARED):
+                self.assertEqual(said(places.reading(self.asked), question, folder),
+                                 said(places.git_run, question, folder), (question, folder))
+
+    def test_a_repository_its_worktree_and_their_folders_need_no_process(self):
+        self.git("-c", "user.name=Ada", "-c", "user.email=ada@example.com", "commit", "-q", "--allow-empty", "-m", "Start")
+        worktree = os.path.join(self.repo, ".claude", "worktrees", "list")
+        self.git("worktree", "add", "-q", worktree)
+        os.mkdir(os.path.join(worktree, "docs"))
+        linked = os.path.join(self.base, "linked")
+        os.symlink(self.inside, linked)
+        self.assert_as_git_says(self.repo, self.inside, worktree, os.path.join(worktree, "docs"), linked)
+        self.asked.assert_not_called()
+
+    def test_a_bare_repository_and_a_folder_of_gits_own(self):
+        bare = os.path.join(self.base, "origin.git")
+        self.git("init", "-q", "--bare", bare)
+        self.assert_as_git_says(bare, os.path.join(bare, "refs"), os.path.join(self.repo, ".git"),
+                                os.path.join(self.repo, ".git", "refs"))
 
     def test_a_repository_made_inside_another_is_found(self):
-        self.answer(TOP, self.inside)
+        self.assert_as_git_says(self.inside)
         self.git("init", "-q", self.inside)
-        self.assertEqual(self.answer(TOP, self.inside).stdout, self.inside + "\n")
+        self.assert_as_git_says(self.inside)
 
     def test_a_folder_whose_repository_was_deleted_is_in_none(self):
-        self.answer(TOP, self.inside)
-        self.answer(SHARED, self.inside)
         shutil.rmtree(os.path.join(self.repo, ".git"))
-        self.assertNotEqual(self.answer(TOP, self.inside).returncode, 0)
-        self.assertNotEqual(self.answer(SHARED, self.inside).returncode, 0)
+        self.assert_as_git_says(self.repo, self.inside)
+        os.mkdir(os.path.join(self.repo, ".git"))
+        self.assert_as_git_says(self.repo, self.inside)
 
 
 if __name__ == "__main__":

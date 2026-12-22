@@ -24,7 +24,7 @@ def issue(number, title, state="OPEN", labels=(), milestone=None, body="", comme
     return {"number": number, "title": title, "state": state,
             "labels": [{"name": name, "color": "ededed"} for name in labels],
             "milestone": {"title": milestone, "number": 1} if milestone else None,
-            "url": URL % number, "body": body,
+            "url": URL % number, "body": body, "author": {"login": "owner"}, "createdAt": "2026-11-01T10:00:00Z",
             "comments": [{"author": {"login": who}, "createdAt": when, "body": text} for who, when, text in comments]}
 
 
@@ -185,15 +185,15 @@ class IssueFailureTest(IssuesTest):
         self.refuse("issue-list", "the 'o/demo' repository has disabled issues\n")
         self.assertEqual(self.failure(), "suede: issues: the 'o/demo' repository has disabled issues")
 
-    def test_not_authenticated_fails_with_the_first_line_of_gh_reason(self):
+    def test_not_signed_in_says_what_to_run(self):
         self.refuse("issue-list", "To get started with GitHub CLI, please run:  gh auth login\n"
                                   "Alternatively, populate the GH_TOKEN environment variable.\n")
         self.assertEqual(self.failure(bodies=True),
-                         "suede: issues: To get started with GitHub CLI, please run:  gh auth login")
+                         "suede: issues: GitHub was not asked: `gh` is not signed in. Run `gh auth login`")
 
     def test_no_github_remote_fails(self):
         self.refuse("issue-list", "\nno git remotes found\n")
-        self.assertEqual(self.failure(all=True), "suede: issues: no git remotes found")
+        self.assertEqual(self.failure(all=True), "suede: issues: no GitHub remote")
 
     def test_a_warning_before_the_error_does_not_hide_the_error(self):
         self.refuse("issue-view-4", "warning: failed to load config: open /Users/me/.config/gh/config.yml: "

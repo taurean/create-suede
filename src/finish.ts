@@ -1,6 +1,7 @@
 import type { Flags } from './args.ts';
 import { askYesOrNo, choose } from './ask.ts';
 import { Exit, type Context } from './context.ts';
+import { withoutLink } from './host.ts';
 import { askLocked, NeedsYes, runLocked } from './locked-copy.ts';
 import {
 	findProject,
@@ -10,18 +11,21 @@ import {
 	requireProject,
 	taskHere,
 	titleOf,
+	unanswered,
 	usable,
 	type Overview,
 	type Project,
+	type Reference,
 	type Task
 } from './projects.ts';
 import { whileWorking } from './style.ts';
 
 const NOT_SUBMITTED = 'Not submitted yet. Try suede pr first.';
+const NOTHING_MERGED = 'Nothing was merged.';
 
 interface PullRequest {
 	checkout: string;
-	number: number;
+	id: Reference['id'];
 }
 
 function runOrExit(context: Context, args: string[]): void {
@@ -45,20 +49,21 @@ export async function runPr(context: Context, _words: string[], flags: Flags): P
 }
 
 function pullRequestOf(project: Project, task: Task | undefined): PullRequest {
-	if (!task?.pr) throw new Error(NOT_SUBMITTED);
-	return { checkout: project.checkout, number: task.pr.number };
+	const problem = unanswered(project);
+	if (!task?.pr) throw new Error(problem ? `${problem}. ${NOTHING_MERGED}` : NOT_SUBMITTED);
+	return { checkout: project.checkout, id: task.pr.id };
 }
 
-function readPullRequest(
+async function readPullRequest(
 	overview: Overview,
 	first: string,
 	second?: string
-): PullRequest | Project {
+): Promise<PullRequest | Project> {
 	const named = findProject(overview, first);
 	if (named && second === undefined) return named;
 	const project = second === undefined ? projectHere(overview) : requireProject(overview, first);
 	const wanted = second ?? first;
-	const task = project && findTask(project, wanted);
+	const task = project && findTask(project, await withoutLink(project.checkout, wanted));
 	if (!project) throw new Error(`No project called ${first}. Try suede list.`);
 	if (!task) throw new Error(`${project.name} has no task called ${wanted}.`);
 	return pullRequestOf(project, task);
@@ -72,7 +77,13 @@ async function choosePullRequest(context: Context, projects: Project[]): Promise
 			(a, b) =>
 				Number(b.task.state === 'ready to merge') - Number(a.task.state === 'ready to merge')
 		);
-	if (open.length === 0) throw new Error('No pull requests are ready.');
+	const problems = projects.map(unanswered).filter((problem) => problem !== undefined);
+	if (open.length === 0) {
+		throw new Error(
+			problems.length ? `${problems.join('\n')}. ${NOTHING_MERGED}` : 'No pull requests are ready.'
+		);
+	}
+	for (const problem of problems) console.log(problem);
 	const { project, task } = await choose(context, {
 		message: 'Which pull request?',
 		missing: `suede merge needs a task: ${open.map(({ project, task }) => `${project.name} ${task.label}`).join(', ')}`,
@@ -86,12 +97,12 @@ async function choosePullRequest(context: Context, projects: Project[]): Promise
 }
 
 async function findPullRequest(context: Context, [first, second]: string[]): Promise<PullRequest> {
-	const overview = await readOverview(context, { askGitHub: true });
-	if (overview.github) throw new Error(`${overview.github}. Nothing was merged.`);
+	const overview = await readOverview(context, { askHost: true });
+	if (overview.github) throw new Error(`${overview.github}. ${NOTHING_MERGED}`);
 	const here = projectHere(overview);
 	if (first !== undefined) {
-		const found = readPullRequest(overview, first, second);
-		return 'number' in found ? found : choosePullRequest(context, [found]);
+		const found = await readPullRequest(overview, first, second);
+		return 'id' in found ? found : choosePullRequest(context, [found]);
 	}
 	if (here && overview.here?.task) return pullRequestOf(here, taskHere(overview));
 	return choosePullRequest(context, here ? [here] : usable(overview));
@@ -100,11 +111,11 @@ async function findPullRequest(context: Context, [first, second]: string[]): Pro
 export async function runMerge(context: Context, words: string[], flags: Flags): Promise<void> {
 	let args = ['merge', ...passedOn(flags)];
 	if (flags.pr === undefined) {
-		const { checkout, number } = await findPullRequest(context, words);
+		const { checkout, id } = await findPullRequest(context, words);
 		args = [
 			'merge',
 			...passedOn(flags, 'project', 'repo'),
-			...['--repo', checkout, '--pr', String(number)]
+			...['--repo', checkout, '--pr', String(id)]
 		];
 	}
 	try {

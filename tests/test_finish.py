@@ -130,7 +130,7 @@ class CloseTest(FinishTest):
         commit(self.task, "Not pushed")
         plan = self.planned("close", "pantry", "42")
         self.assertEqual((plan["title"], plan["prs"], plan["worktrees"][0]["commits"][0].split(" ", 1)[1]),
-                         ("Add recipe search", [number], "Not pushed"))
+                         ("Add recipe search", [{"id": number, "shown": "#%d" % number}], "Not pushed"))
         said, code = self.suede("close", "pantry", "42", "--reason", "not planned", "--yes")
         issue, pr = self.on_github_now(number)
         self.assertEqual((code, issue["state"], issue["stateReason"], pr), (0, "CLOSED", "not planned", "CLOSED"), said)

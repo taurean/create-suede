@@ -2,9 +2,8 @@ import json
 import os
 import tempfile
 import types
-from unittest import mock
 
-from suede import cli, gate, ledger, lib
+from suede import gate, ledger, lib
 from tests.test_carried import CarriedTest
 from tests.test_increments import git, output_of, verdict
 
@@ -43,11 +42,10 @@ class StandardTest(CarriedTest):
         """Runs `suede verdict` from the session in `cwd` (a review session by default) against PR #7, or against
         `pr` when given, and adds the comment it posts to PR #7's comments."""
         viewed = dict(self.fake_gh(["pr", "view"]), **(pr or {}))
-        with mock.patch.object(cli, "gh_json", return_value=viewed):
-            (comment,) = self.run_verdict(result, cwd or self.session("review-list"), pr=viewed["number"], raised=raised,
-                                          text=text or "**%s**: reviewed %s.\n" % (result.title(),
-                                                                                  viewed["headRefOid"][:8]), repo=repo,
-                                          command=command, caller=caller)
+        (comment,) = self.run_verdict(result, cwd or self.session("review-list"), pr=viewed["number"], raised=raised,
+                                      text=text or "**%s**: reviewed %s.\n" % (result.title(),
+                                                                              viewed["headRefOid"][:8]), repo=repo,
+                                      command=command, caller=caller, viewed=viewed)
         if not pr:
             self.pr["comments"].append({"body": comment})
         return comment

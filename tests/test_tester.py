@@ -5,6 +5,7 @@ import types
 from unittest import mock
 
 from suede import cli, gate, guard, ledger, lib, session
+from tests import fake_github
 from tests.test_checks_and_gate import GOOD_BODY
 from tests.test_guard import transcript
 from tests.test_increments import ScratchRepo, ci_check, git, output_of, verdict
@@ -44,18 +45,13 @@ class TesterTest(ScratchRepo):
         pr = dict(self.fake_gh(["pr", "view"]), body=GOOD_BODY + "\n<!-- suede: tier=%s task=list -->\n" % tier,
                   files=[{"path": name} for name in files])
 
-        def gh(args, cwd=None):
-            if args[:2] == ["pr", "view"]:
-                return pr
-            return checks or [ci_check(bucket=ci)]
+        def gh(args):
+            if args[0] == "api":
+                return self.fake_api(args)
+            return pr if args[1] == "view" else checks or [ci_check(bucket=ci)]
 
         commands = self.commands = []
-        real_must = cli.must
-
-        def must(cmd, cwd=None):
-            return real_must(cmd, cwd) if cmd[0] == "git" else commands.append(cmd) or ""
-
-        with mock.patch.object(cli, "gh_json", side_effect=gh), mock.patch.object(cli, "must", side_effect=must):
+        with fake_github.says(gh, commands.append):
             try:
                 if automatic:
                     shown = output_of(cli.cmd_automerge, types.SimpleNamespace(pr=7, repo=self.repo))
@@ -85,32 +81,34 @@ class TesterTest(ScratchRepo):
         """A pass on `sha`, posted and logged as `suede verdict` records it."""
         self.attested(verdict("pass", sha))
 
-    def run_verdict(self, result, cwd, pr=7, raised=False, text=None, repo=None, command=None, caller=None):
+    def run_verdict(self, result, cwd, pr=7, raised=False, text=None, repo=None, command=None, caller=None,
+                    viewed=None):
         """Runs `suede verdict` in `cwd` from the session started in `caller` (by default `cwd`), and returns what it
         posted.
 
         That session starts up first, claiming its worktree's task if no session has. The guard then screens
         `command` (by default the plain spelling) and issues the attestation; when the guard refuses, the command
-        runs anyway, as a spelling the guard cannot parse would. `self.screened` keeps what the guard said."""
+        runs anyway, as a spelling the guard cannot parse would. `self.screened` keeps what the guard said. `viewed`
+        is what GitHub says of the PR, when that is not PR #7."""
         posted = []
 
-        def must(cmd, cwd=None):
+        def change(cmd):
             posted.append(open(cmd[cmd.index("--body-file") + 1]).read())
-            return ""
 
         caller = caller or cwd
         output_of(session.start, {"cwd": caller, "session_id": self.session_id(caller), "source": "startup"})
         bound = lib.read_state("tasks").get(lib.find_task("demo", os.path.basename(caller))) or {}
         session_id = bound.get("session") or self.session_id(caller)
         with tempfile.NamedTemporaryFile("w", suffix=".md", dir=cwd) as body, \
-                mock.patch.object(cli, "must", side_effect=must), \
+                fake_github.says(viewed or self.answer, change), \
                 mock.patch.object(os, "getcwd", return_value=cwd):
             body.write(text or "**%s**: drove the scenarios.\n" % result.title())
             body.flush()
             line = command or "/usr/local/suede/bin/suede verdict %s --pr %d --body-file %s%s%s" % (
                 result, pr, body.name, " --raise" if raised else "", " --repo " + repo if repo else "")
-            self.screened = guard.screen({"tool_name": "Bash", "tool_input": {"command": line}, "cwd": caller,
-                                          "session_id": session_id, "transcript_path": transcript(caller)})
+            with mock.patch.dict(os.environ, {"SUEDE_ACTS_AS": "suede"}):
+                self.screened = guard.screen({"tool_name": "Bash", "tool_input": {"command": line}, "cwd": caller,
+                                              "session_id": session_id, "transcript_path": transcript(caller)})
             output_of(cli.cmd_verdict, types.SimpleNamespace(result=result, pr=pr, body_file=body.name, repo=repo,
                                                              raised=raised))
         return posted

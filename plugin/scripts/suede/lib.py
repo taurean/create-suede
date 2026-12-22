@@ -1,5 +1,6 @@
 import contextlib
 import fcntl
+import functools
 import hashlib
 import json
 import os
@@ -8,7 +9,9 @@ import stat
 import subprocess
 import sys
 import time
-from typing import List, Optional, Tuple
+from typing import Dict, List, Optional, Tuple
+
+from . import git_access, host_types
 
 LOCKED_COPY = "/usr/local/suede"
 SCRIPTS = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -24,7 +27,8 @@ TIMED_OUT = 124
 ROOT_MARKER = ".suede-root"
 # `src/scratch-root.ts` takes the same names out of the npm package's own environment.
 OTHER_HOMES = ("CLAUDE_CONFIG_DIR", "GH_CONFIG_DIR", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "ZDOTDIR")
-GITHUB_TOKENS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN")
+SIGN_INS = ("GH_TOKEN", "GITHUB_TOKEN", "GH_ENTERPRISE_TOKEN", "GITHUB_ENTERPRISE_TOKEN",
+            "TANGLED_STATE_DIR", "TANGLED_USER", "TANGLED_PASSWORD")
 REMOTE_REPOSITORY = re.compile(r"(?:https://|ssh://|[\w.-]+@[\w.-]+:).*?([^/:]+?)(?:\.git)?/?")
 
 
@@ -68,7 +72,7 @@ def enter_root(args: List[str]) -> List[str]:
         args = args[2:]
     if ROOT:
         os.environ["HOME"] = HOME
-        for name in OTHER_HOMES + GITHUB_TOKENS:
+        for name in OTHER_HOMES + SIGN_INS:
             os.environ.pop(name, None)
     return args
 
@@ -134,8 +138,8 @@ def block(message: str) -> None:
     sys.exit(2)
 
 
-def run(cmd, cwd: Optional[str] = None, timeout: int = 600, shell: bool = False,
-        errors: Optional[List[str]] = None) -> Tuple[int, str]:
+def run(cmd, cwd: Optional[str] = None, timeout: float = 600, shell: bool = False,
+        errors: Optional[List[str]] = None, env: Optional[Dict[str, str]] = None) -> Tuple[int, str]:
     """The exit code and all that the command printed, to show to a person. `read` is for output that is parsed."""
     try:
         proc = subprocess.run(
@@ -146,26 +150,32 @@ def run(cmd, cwd: Optional[str] = None, timeout: int = 600, shell: bool = False,
             stderr=subprocess.STDOUT if errors is None else subprocess.PIPE,
             timeout=timeout,
             universal_newlines=True,
+            env=env,
         )
         if errors is not None:
             errors.append(proc.stderr)
         return proc.returncode, proc.stdout
     except subprocess.TimeoutExpired as exc:
-        return TIMED_OUT, "%s%s\ntimed out after %ss" % (exc.stdout or "", exc.stderr or "", timeout)
+        # What was printed until then comes as bytes, even when text was asked for.
+        printed = "".join((part or b"").decode("utf-8", "replace") for part in (exc.stdout, exc.stderr))
+        return TIMED_OUT, "%s\ntimed out after %ss" % (printed, timeout)
     except OSError as exc:
         return 127, str(exc)
 
 
-def read(cmd: List[str], cwd: Optional[str] = None, timeout: int = 600) -> Tuple[int, str, str]:
+def read(cmd: List[str], cwd: Optional[str] = None, timeout: int = 600,
+         env: Optional[Dict[str, str]] = None) -> Tuple[int, str, str]:
     """The exit code, stdout and stderr. A tool may warn on stderr while it succeeds."""
     errors: List[str] = []
-    code, out = run(cmd, cwd=cwd, timeout=timeout, errors=errors)
+    code, out = run(cmd, cwd=cwd, timeout=timeout, errors=errors, env=env)
     return code, out, "".join(errors)
 
 
 def git(args: List[str], cwd: str, timeout: int = 30) -> Tuple[int, str]:
-    """The exit code and stdout. Where a failure is shown to a person, use `run` or `read`, which have git's reason."""
-    code, out, _ = read(["git"] + args, cwd=cwd, timeout=timeout)
+    """The exit code and stdout. Where a failure is shown to a person, use `run` or `read`, which have git's reason.
+    `git_access.run` is for what fetches or pushes."""
+    env = git_access.environment(cwd) if args[0] == "ls-remote" else None
+    code, out, _ = read(["git"] + args, cwd=cwd, timeout=timeout, env=env)
     return code, out.strip()
 
 
@@ -229,13 +239,28 @@ def base_ref(root: str, contract: Optional[dict]) -> str:
     return "HEAD"
 
 
+def origins(path: str) -> Tuple[str, ...]:
+    """The address of `origin` as the project writes it and, where the person's git settings make another of it, as git
+    reads it too; none without an `origin`."""
+    return _origins(os.path.realpath(path))
+
+
+@functools.lru_cache(maxsize=None)
+def _origins(path: str) -> Tuple[str, ...]:
+    """Kept, because every question about a project starts here, and no command of Suede changes an `origin`."""
+    _, settings = git(["config", "--get-regexp", r"^(remote\.origin\.url|url\..*\.insteadof)$"], path)
+    written = [line.split(" ", 1)[1] for line in settings.splitlines() if line.startswith("remote.origin.url ")]
+    if not written or "\nurl." not in "\n" + settings:
+        return tuple(written[:1])
+    return written[0], git(["remote", "get-url", "origin"], path)[1]
+
+
 def project_name(path: str) -> str:
     main = main_checkout(path)
     contract = load_contract(main)
     if contract and contract.get("project"):
         return contract["project"]
-    code, url = git(["remote", "get-url", "origin"], existing_dir(path))
-    remote = REMOTE_REPOSITORY.fullmatch(url) if code == 0 else None
+    remote = REMOTE_REPOSITORY.fullmatch(origins(main)[-1]) if main and origins(main) else None
     if remote:
         return remote.group(1)
     return os.path.basename(main or os.path.abspath(path)).lstrip("@")
@@ -288,6 +313,15 @@ def changed_files(root: str, base: str) -> List[str]:
             raise RuntimeError("cannot list the changed files in %s: %s" % (root, tail(listed + errors)))
         names += listed.splitlines()
     return sorted(set(names))
+
+
+def tracked_files(root: str, commit: str, folder: str) -> List[str]:
+    """The files that `commit` has in `folder`."""
+    code, listed, errors = read(["git", "-c", "core.quotePath=false", "ls-tree", "-r", "--full-tree", "--name-only",
+                                 commit, folder], cwd=root)
+    if code != 0:
+        raise host_types.Failure("`git ls-tree %s` failed:\n%s" % (commit, tail(listed + errors)))
+    return listed.splitlines()
 
 
 def fingerprint(root: str) -> str:

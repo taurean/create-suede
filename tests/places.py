@@ -1,35 +1,47 @@
-"""Remembers where git said a repository is. Suede asks that some 3,400 times in one run of the suite, always of a
-repository that stays where it is, and each time starts a process."""
+"""Reads from the disk where git would say that a repository is. Suede asks that some 5,000 times in one run of the
+suite, and each time would start a process."""
 import os
+import shutil
 import subprocess
 
-QUESTIONS = (["git", "rev-parse", "--show-toplevel"],
-             ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"])
-MAKES_A_REPOSITORY = {"init", "clone", "worktree"}
+TOP = ["git", "rev-parse", "--show-toplevel"]
+SHARED = ["git", "rev-parse", "--path-format=absolute", "--git-common-dir"]
+GIT = shutil.which("git")
 git_run = subprocess.run
 
 
-def still_there(question, answer):
-    place = answer.stdout.rstrip("\n")
-    return os.path.exists(os.path.join(place, ".git") if question == QUESTIONS[0] else place)
+def read(*path):
+    with open(os.path.join(*path)) as handle:
+        return handle.read().strip()
 
 
-def remembering(run):
-    """`subprocess.run` as `run` does it, except that a question git has answered for a folder is not asked again
-    until a repository is made, or the one in the answer is gone."""
-    answers = {}
+def on_disk(question, folder):
+    """The answer of git to one of the two questions, or None where only git itself can tell."""
+    place = os.path.realpath(folder)
+    while not os.path.exists(os.path.join(place, ".git")):
+        # A folder of git's own, such as a bare repository.
+        if os.path.exists(os.path.join(place, "HEAD")) or place == os.path.dirname(place):
+            return None
+        place = os.path.dirname(place)
+    found = os.path.join(place, ".git")
+    if os.path.isfile(found):
+        found = os.path.join(place, read(found)[len("gitdir: "):])
+    if not os.path.isfile(os.path.join(found, "HEAD")):
+        return None
+    if question == TOP:
+        return place
+    is_worktree = os.path.exists(os.path.join(found, "commondir"))
+    return os.path.realpath(os.path.join(found, read(found, "commondir"))) if is_worktree else found
 
-    def run_or_remember(command, *args, **kwargs):
-        if command not in QUESTIONS:
-            if isinstance(command, list) and MAKES_A_REPOSITORY.intersection(command):
-                answers.clear()
-            return run(command, *args, **kwargs)
-        asked = (kwargs.get("cwd") or os.getcwd(), command[-1], os.environ["PATH"])
-        if asked not in answers or not still_there(command, answers[asked]):
-            answer = run(command, *args, **kwargs)
-            if answer.returncode != 0:
-                return answer
-            answers[asked] = answer
-        return answers[asked]
 
-    return run_or_remember
+def reading(run):
+    """`subprocess.run` as `run` does it, except that no process answers where a repository is."""
+
+    def read_or_run(command, *args, **kwargs):
+        if command in (TOP, SHARED) and "GIT_DIR" not in os.environ and shutil.which("git") == GIT:
+            place = on_disk(command, kwargs.get("cwd") or os.getcwd())
+            if place:
+                return subprocess.CompletedProcess(command, 0, place + "\n", "")
+        return run(command, *args, **kwargs)
+
+    return read_or_run

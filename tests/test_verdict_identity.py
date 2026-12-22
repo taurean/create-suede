@@ -9,6 +9,7 @@ import types
 from unittest import mock
 
 from suede import attestation, cli, guard, lib, session
+from tests import fake_github
 from tests.test_guard import transcript
 from tests.test_increments import output_of, verdict
 from tests.test_standard_automerge import StandardTest
@@ -51,8 +52,9 @@ class IdentityTest(StandardTest):
         return lib.read_state("tasks")[task_id]
 
     def screen(self, command, cwd, session_id):
-        return guard.screen({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd,
-                             "session_id": session_id, "transcript_path": transcript(cwd)})
+        with mock.patch.dict(os.environ, {"SUEDE_ACTS_AS": "suede"}):
+            return guard.screen({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd,
+                                 "session_id": session_id, "transcript_path": transcript(cwd)})
 
     def body(self, worktree, text="**Pass**: reviewed.\n"):
         path = os.path.join(worktree, "verdict.md")
@@ -259,11 +261,10 @@ class DispatchedReviewerTest(IdentityTest):
         self.assertIsNone(self.screen(command, worktree, expected))
         posted = []
 
-        def must(cmd, cwd=None):
+        def change(cmd):
             posted.append({"body": open(cmd[cmd.index("--body-file") + 1]).read()})
-            return ""
 
-        with mock.patch.object(cli, "must", side_effect=must), mock.patch.object(os, "getcwd", return_value=worktree):
+        with fake_github.says(self.answer, change), mock.patch.object(os, "getcwd", return_value=worktree):
             output_of(cli.cmd_verdict, types.SimpleNamespace(result="pass", pr=7, body_file=body, repo=None,
                                                              raised=False))
         self.pr["comments"] += posted
@@ -356,7 +357,7 @@ class OneUseTest(IdentityTest):
     def run_unscreened(self, result, pr=7, raised=False):
         """`suede verdict` run by a spelling the guard did not see as a verdict, so it issued nothing for it."""
         posted = []
-        with mock.patch.object(cli, "must", side_effect=lambda cmd, cwd=None: posted.append(cmd) or ""), \
+        with fake_github.says(self.answer, posted.append), \
                 mock.patch.object(os, "getcwd", return_value=self.reviewer), self.assertRaises(SystemExit) as stopped:
             output_of(cli.cmd_verdict, types.SimpleNamespace(result=result, pr=pr, body_file=self.path, repo=None,
                                                              raised=raised))
@@ -466,7 +467,7 @@ class RedispatchTest(IdentityTest):
 
         reason = self.screen("suede verdict pass --pr 7 --body-file verdict.md", worktree, old)
         self.assertIn("only the session `suede dispatch` bound to review-list records its verdict", reason)
-        with mock.patch.object(cli, "must", return_value=""), mock.patch.object(os, "getcwd", return_value=worktree), \
+        with fake_github.says(self.answer, lambda cmd: None), mock.patch.object(os, "getcwd", return_value=worktree), \
                 self.assertRaises(SystemExit) as stopped:
             output_of(cli.cmd_verdict, types.SimpleNamespace(result="pass", pr=7, repo=None, raised=False,
                                                              body_file=os.path.join(worktree, "verdict.md")))
@@ -474,7 +475,7 @@ class RedispatchTest(IdentityTest):
         self.assertEqual(self.logged("review_verdict"), [])
 
         self.assertIsNone(self.screen("suede verdict pass --pr 7 --body-file verdict.md", worktree, new))
-        with mock.patch.object(cli, "must", return_value=""), mock.patch.object(os, "getcwd", return_value=worktree):
+        with fake_github.says(self.answer, lambda cmd: None), mock.patch.object(os, "getcwd", return_value=worktree):
             output_of(cli.cmd_verdict, types.SimpleNamespace(result="pass", pr=7, repo=None, raised=False,
                                                              body_file=os.path.join(worktree, "verdict.md")))
         (event,) = self.logged("review_verdict")
@@ -643,7 +644,7 @@ class BodyFileLocationTest(IdentityTest):
         the guard issues for that plain spelling."""
         self.screen("suede verdict pass --pr 7 --body-file %s" % body_file, self.reviewer, self.session_id(self.reviewer))
         posted = []
-        with mock.patch.object(cli, "must", side_effect=lambda cmd, cwd=None: posted.append(cmd) or ""), \
+        with fake_github.says(self.answer, posted.append), \
                 mock.patch.object(os, "getcwd", return_value=self.reviewer), self.assertRaises(SystemExit) as stopped:
             output_of(cli.cmd_verdict, types.SimpleNamespace(result="pass", pr=7, body_file=body_file, repo=None,
                                                              raised=False))
@@ -676,7 +677,7 @@ class BodyFileLocationTest(IdentityTest):
         body = self.body(folder)
         self.screen("suede verdict pass --pr 7 --body-file notes/verdict.md", self.reviewer,
                     self.session_id(self.reviewer))
-        with mock.patch.object(cli, "must", return_value=""), mock.patch.object(os, "getcwd", return_value=self.reviewer):
+        with fake_github.says(self.answer, lambda cmd: None), mock.patch.object(os, "getcwd", return_value=self.reviewer):
             output_of(cli.cmd_verdict, types.SimpleNamespace(result="pass", pr=7, body_file=body, repo=None,
                                                              raised=False))
         self.assertEqual(len(self.logged("review_verdict")), 1)

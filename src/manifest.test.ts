@@ -150,17 +150,18 @@ describe('replaceVersionText', () => {
 });
 
 describe('applyToSuedeJson', () => {
-	it("names the project and drops the template owner's opt-ins, wherever they are", () => {
+	it("names the project and its host, and drops what the template's owner chose, wherever that is", () => {
 		const source = `{
 	"project": "suede",
 	"standard_automerge_since": "2026-10-01T00:00:00Z",
 	"protected_branches": ["main"],
 	"ci_trusted": true,
-	"deploys_on_merge": true
+	"deploys_on_merge": true,
+	"host": "github"
 }
 `;
-		expect(applyToSuedeJson(source, 'demo')).toBe(
-			'{\n\t"project": "demo",\n\t"protected_branches": ["main"]\n}\n'
+		expect(applyToSuedeJson(source, 'demo', 'tangled')).toBe(
+			'{\n\t"project": "demo",\n\t"host": "tangled",\n\t"protected_branches": ["main"]\n}\n'
 		);
 	});
 });

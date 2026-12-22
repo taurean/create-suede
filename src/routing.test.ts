@@ -184,8 +184,10 @@ describe('which program runs a command', () => {
 		expect(refused.sort()).toEqual(
 			'add clone config delegate go remove rogue-mode start'.split(' ')
 		);
-		const { stdout, stderr, status } = suedeWith({ CLAUDECODE: '1' }, 'start', 'pantry', '12');
-		expect({ stdout, status }).toEqual({ stdout: '', status: 1 });
-		expect(stderr).toContain('suede start is for the person only.');
+		for (const mark of ['CLAUDECODE', 'SUEDE_ACTS_AS']) {
+			const { stdout, stderr, status } = suedeWith({ [mark]: 'suede' }, 'start', 'pantry', '12');
+			expect({ stdout, status }).toEqual({ stdout: '', status: 1 });
+			expect(stderr).toContain('suede start is for the person only.');
+		}
 	});
 });

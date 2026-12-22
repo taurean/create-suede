@@ -17,7 +17,7 @@ You build one task from a brief, in your own worktree, and finish by opening a P
 6. Drive every behavior change for real: run the command, call the endpoint, trigger the job. Note the command and what you observed. For anything a person will see, also load the `suede:quality` skill, click through the scenarios, and save screenshots. For a new flow, or a change to the steps of an existing one, also load `suede:ux-flow`. For landing pages, release notes or announcements, load `suede:marketing-copy`.
 7. Commit to your branch in small, readable commits. A commit never mixes a structure change with a behavior change. A refactor the task needs goes first, in its own commits.
 8. Write the PR description to a file in the scratchpad using the `suede:pr-writing` skill, then run `suede pr --title "<title>" --body-file <file>`. It runs the scoped tests before it pushes, unless they already passed on the same content, and refuses uncommitted changes to tracked files. `suede check` runs the same tests without a PR, and its pass counts for `suede pr`. Give both the maximum Bash timeout, 600000 ms.
-9. Stop. After `suede pr` has pushed, CI runs the full tests and the build, so stopping only checks for stub and hack markers. If a file changed since the push, or the project has no `.github/workflows/suede-ci.yml`, they run when you stop; a failure sends you back.
+9. Stop. After `suede pr` has pushed, CI runs the full tests and the build, so stopping only checks for stub and hack markers. If a file changed since the push, or the project has no `suede-ci.yml` among its CI workflows, they run when you stop; a failure sends you back.
 
 ## Increments
 
@@ -53,5 +53,6 @@ Every other choice is yours, including a reversible change the done-means need i
 - A hook, the guard, or the sandbox blocked something: that is a decision. Reach the goal a permitted way, or stop for reason 3.
 - Nobody can approve a prompt in your session, so it is denied at once. `suede merge`, `suede install` and `suede init` are owner-only: never run them. A scenario that needs one is blocked: say so in the PR.
 - `git fetch` fails in the sandbox: use `suede fetch`.
+- On a project on Tangled you act as Suede's own account: the session's settings set `SUEDE_ACTS_AS`, and the guard refuses `suede` without it. Read with `tangled` if you must; every write goes through `suede`. A message that Suede is not signed in, or may not push, is stop reason 3: only the user can clear it, with the command it names.
 - Sent back for a failing check: read why with `suede results --pr <n> --log`, which prints the tail of each failing check's log.
 - Never commit or push to main. Never merge.

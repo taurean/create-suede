@@ -6,7 +6,7 @@ import types
 import unittest
 from unittest import mock
 
-from suede import cli, installation, lsp
+from suede import cli, host, installation, lsp
 from tests.test_increments import ScratchRepo, git, output_of
 
 PYRIGHT = {"pyright": {"command": "pyright-langserver", "args": ["--stdio"],
@@ -248,7 +248,7 @@ class DispatchWarningTest(PluginHome, ScratchRepo):
         args = types.SimpleNamespace(repo=self.repo, task="list", tier="R0" if role == "test" else "R1", size="M",
                                      brief=self.brief, role=role, cloud=cloud, force=True, final=False, fixes=None,
                                      issue=None, fix_round=False)
-        with mock.patch.object(cli, "pr_ready_for_test", lambda *_args: {"number": 7}):
+        with mock.patch.object(cli, "pr_ready_for_test", lambda *_args: host.PullRequest(7, "#7")):
             return output_of(cli.cmd_dispatch, args)
 
     def warning_lines(self, shown):

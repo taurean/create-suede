@@ -31,6 +31,9 @@
       "Read(~/.npmrc)",
       "Read(~/.pypirc)",
       "Read(~/.git-credentials)",
+      "Read(~/.suede/tangled/**)",
+      "Read(~/.suede/tangled.new/**)",
+      "Read(~/.local/state/tangled/**)",
       "Edit(~/.claude/settings.json)",
       "Edit(~/.claude/settings.local.json)",
       "Edit(~/.claude/plugins/**)",
@@ -66,11 +69,15 @@
         { "path": "~/.netrc", "mode": "deny" },
         { "path": "~/.npmrc", "mode": "deny" },
         { "path": "~/.pypirc", "mode": "deny" },
-        { "path": "~/.git-credentials", "mode": "deny" }
+        { "path": "~/.git-credentials", "mode": "deny" },
+        { "path": "~/.suede/tangled", "mode": "deny" },
+        { "path": "~/.suede/tangled.new", "mode": "deny" },
+        { "path": "~/.local/state/tangled", "mode": "deny" }
       ],
       "envVars": [
         { "name": "GITHUB_TOKEN", "mode": "deny" },
         { "name": "GH_TOKEN", "mode": "deny" },
+        { "name": "TANGLED_PASSWORD", "mode": "deny" },
         { "name": "NPM_TOKEN", "mode": "deny" },
         { "name": "NODE_AUTH_TOKEN", "mode": "deny" },
         { "name": "ANTHROPIC_API_KEY", "mode": "deny" },

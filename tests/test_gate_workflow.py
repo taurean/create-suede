@@ -8,7 +8,7 @@ import types
 import unittest
 from unittest import mock
 
-from suede import cli
+from suede import cli, github
 from tests.test_increments import git, output_of
 
 HOME = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
@@ -88,7 +88,7 @@ class GateWorkflowTest(unittest.TestCase):
 class InstalledWorkflowTest(unittest.TestCase):
     def test_the_workflow_has_the_name_suede_leaves_out_of_ci(self):
         with open(TEMPLATE) as template:
-            self.assertIn("name: %s" % cli.GATE_WORKFLOW, template.read().splitlines())
+            self.assertIn("name: %s" % github.GATE_WORKFLOW, template.read().splitlines())
 
     def test_suede_home_runs_the_same_workflow_suede_init_installs(self):
         with open(TEMPLATE) as template, open(os.path.join(HOME, ".github", "workflows", "suede-gate.yml")) as own:
@@ -99,6 +99,7 @@ class InstalledWorkflowTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         project = os.path.join(temp.name, "project")
         git(temp.name, "init", "-q", project)
+        git(project, "remote", "add", "origin", "https://github.com/o/project.git")
         with mock.patch.object(cli, "register_project"):
             output_of(cli.cmd_init, types.SimpleNamespace(path=project, cloud=False, keep_existing=False, hooks_only=False))
         with open(TEMPLATE) as template, open(os.path.join(project, ".github", "workflows", "suede-gate.yml")) as got:
@@ -109,6 +110,7 @@ class InstalledWorkflowTest(unittest.TestCase):
         self.addCleanup(temp.cleanup)
         project = os.path.join(temp.name, "project")
         git(temp.name, "init", "-q", project)
+        git(project, "remote", "add", "origin", "https://github.com/o/project.git")
         with mock.patch.object(cli, "register_project"):
             output_of(cli.cmd_init, types.SimpleNamespace(path=project, cloud=True, keep_existing=False, hooks_only=False))
         for path in (".github/workflows/suede-ci.yml", ".claude/settings.json"):

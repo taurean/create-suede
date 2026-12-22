@@ -7,8 +7,8 @@ def cmd_notes(args) -> None:
     if not lib.repo_root(checkout):
         cli.fail("%s has no repository at %s" % (args.project, lib.shown(checkout)))
     contract = lib.load_contract(checkout)
-    if lib.git(["remote", "get-url", "origin"], checkout)[0] == 0:
-        cli.must(["git", "fetch", "--quiet", "--tags", "origin", lib.protected_branches(contract)[0]], cwd=checkout)
+    if lib.origins(checkout):
+        cli.with_origin(["fetch", "--tags", "origin", lib.protected_branches(contract)[0]], checkout)
     last = versions.newest(cli.must(["git", "tag", "--list"], cwd=checkout).splitlines())
     changes = cli.must(["git", "log", "--first-parent", "--format=- %s", lib.base_ref(checkout, contract)]
                        + (["^" + last] if last else []), cwd=checkout)

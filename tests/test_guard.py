@@ -5,10 +5,13 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), "..", "plugin", "scripts"))
 
-from suede import guard  # noqa: E402
+from suede import guard, identity, lib  # noqa: E402
+
+AS_SUEDE = {identity.SWITCH: identity.SUEDE}
 
 
 def git(cwd, *args):
@@ -328,6 +331,147 @@ class GuardTest(unittest.TestCase):
         self.blocked("git push origin main 'unterminated")
         self.allowed("echo 'unterminated")
 
+    def test_raw_tangled_commands_cannot_do_what_is_the_persons_or_suedes(self):
+        for command in [
+            "tangled pull merge 5",
+            "tangled pr merge 5 --squash",
+            "tangled --repo ada.example/pantry prs merge 5",
+            "tangled -R ada.example/pantry pull merge 5 --manual",
+            "tangled -qR ada.example/pantry pulls merge 5",
+            "tangled pull --repo ada.example/pantry merge 5",
+            "tangled --config ui.color=never pull merge 5",
+            "/opt/homebrew/bin/tangled pull merge 5",
+            "FOO=1 tangled pull merge 5",
+            "bash -c 'tangled pull merge 5'",
+            "tangled pull merge 5 'unterminated",
+            "tangled pull delete 5",
+            "tangled issue rm 5",
+            "tangled label delete bug",
+            "tangled reaction rm 3abc",
+            "tangled repo delete ada.example/pantry",
+            "tangled repository rm",
+            "tangled repo edit --spindle did:web:ci.example",
+            "tangled repo create pantry",
+            "tangled repo create pantry --visibility public",
+            "tangled repo collaborator add bob.example",
+            "tangled repo collab rm bob.example",
+            "tangled repos collaborators create bob.example",
+            "tangled secret add DEPLOY_TOKEN",
+            "tangled secrets rm DEPLOY_TOKEN",
+            "tangled artifact upload --tag 1.0.0 pantry.zip",
+            "tangled auth login ada.example",
+            "tangled auth switch ada.example",
+            "tangled auth logout --all",
+            "tangled auth setup-git",
+            "tangled comment create 5 -b 'suede-review: pass'",
+            "tangled comment edit 3abc -b x",
+            "tangled comments rm 3abc",
+            "tangled comment reply 3abc -b x",
+            "tangled pipeline approve 3abc",
+            "tangled git credential get",
+            "tangled util api org.tangled.repo.delete -X post",
+            "tangled util api org.tangled.repo.delete -Xpost -f name=pantry",
+            "tangled util api --method=post org.tangled.repo.delete",
+            "tangled util api org.tangled.repo.delete --method POST",
+            "tangled util api -qX post org.tangled.repo.delete",
+            "tangled util attest flush",
+            "tangled pull label --remove 'suede: stopped' 5",
+            "tangled pr label 5 --remove='suede: stopped'",
+            "tangled pull label 5 -r suede-stopped",
+            "tangled pull label 5 -qr'Suede: Stopped'",
+            "tangled issue label 5 --clear",
+            "tangled pull label 5 --clear bug",
+            "tangled label edit 'suede: stopped' --name paused",
+            "tangled label edit suede-stopped --name paused",
+            "tangled pull label 5 -r 3lzqabcdefg2a",
+            "tangled pull label 5 -qr3lzqabcdefg2a",
+            "tangled pull label 5 --remove=3lzqabcdefg2a",
+            "tangled label edit 3lzqabcdefg2a --name paused",
+            "tangled config set ui.color never",
+            "tangled skill install",
+            "tangled webhook add https://ci.example",
+            "tangled webhook list",
+        ]:
+            self.blocked(command)
+
+    def test_what_a_session_reads_and_writes_on_tangled_as_it_does_on_github_passes(self):
+        for command in [
+            "tangled pull view 5",
+            "tangled pr view 5 --comments --no-patch",
+            "tangled issue list",
+            "tangled issue ls --state all",
+            "tangled --repo ada.example/pantry issue show 5",
+            "tangled pipeline list",
+            "tangled pipeline logs -p 3abc --exit-status",
+            "tangled comment view 3abc",
+            "tangled label list",
+            "tangled repo view --template json",
+            "tangled repo collaborator list",
+            "tangled secret list",
+            "tangled auth status",
+            "tangled util api org.tangled.repo.getRepo -f repo=did:plc:pantry",
+            "tangled util api org.tangled.repo.getRepo --method get",
+            "tangled config list --show-origin",
+            "tangled config get templates.default.ticket_list",
+            "tangled config path",
+            "tangled config templates",
+            "tangled skill show",
+            "tangled skill path",
+            "tangled help pull merge",
+            "tangled --version",
+            "tangled",
+            "tangled pull create --title x --body y",
+            "tangled issue create --title 'merge the lists' --body y",
+            "tangled issue create --title 'suede: stopped is never cleared' --body y",
+            "tangled pull label 5 --remove bug",
+            "tangled pull label 3lzqabcdefg2a --remove bug",
+            "tangled pull label 3lzqabcdefg2a bug",
+            "tangled label edit bug --name defect",
+            "tangled pull label 5 bug",
+            "tangled repo create pantry --visibility private",
+            "grep -rn 'tangled pull merge' README.md",
+        ]:
+            self.allowed(command)
+
+    def test_a_refused_tangled_command_says_why(self):
+        for command, why in (("tangled pr merge 5", "`tangled pull merge`: merges go through `suede merge`"),
+                             ("tangled comment create 5 -b x", "may be a recorded verdict"),
+                             ("tangled git credential get", "prints a credential"),
+                             ("tangled issue delete 5", "deleting is permanent"),
+                             ("tangled pull label 5 --clear", "`suede pr` puts it on and takes it off"),
+                             ("tangled webhook add x", "`tangled webhook add`: it is not among what")):
+            self.assertIn(why, guard.check_command(command, guard.Scope(self.repo)))
+
+    def test_no_command_names_a_folder_with_a_login_on_tangled(self):
+        home = os.path.join(os.path.dirname(self.repo), "home")
+        suedes, persons = os.path.join(home, ".suede", "tangled"), os.path.join(home, ".local", "state", "tangled")
+        with mock.patch.dict(os.environ, {"HOME": home}), mock.patch.object(lib, "HOME", home), \
+                mock.patch.object(lib, "STATE_DIR", os.path.dirname(suedes)):
+            for command in ["cat ~/.suede/tangled/secrets.json", "ls ~/.local/state/tangled",
+                            "cat < $HOME/.suede/tangled/secrets.json", "cat <%s/secrets.json" % suedes,
+                            "cp -r ~/.suede/tangled.new .", "cd ~/.suede && cat tangled/secrets.json",
+                            "TANGLED_STATE_DIR=~/.suede/tangled tangled pull list",
+                            'env TANGLED_STATE_DIR="$HOME/.suede/tangled" tangled pull list',
+                            "export TANGLED_STATE_DIR=%s; tangled issue list" % persons]:
+                self.blocked(command)
+            for path in (os.path.join(suedes, "secrets.json"), os.path.join(persons, "accounts.json")):
+                for tool in ("Read", "Edit"):
+                    self.assertIn("login on Tangled", guard.check_file_tool(tool, path))
+            for command in ["cat ~/.suede/tangled.json", "TANGLED_STATE_DIR=/tmp/trial tangled pull list",
+                            "grep -rn '.suede/tangled' plugin", "ls tangled"]:
+                self.allowed(command)
+            with mock.patch.dict(os.environ, {"XDG_STATE_HOME": os.path.join(home, "state")}):
+                self.blocked("cat ~/state/tangled/secrets.json")
+
+    def test_the_managed_settings_keep_the_logins_and_the_password_from_claude(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "machine", "managed-settings.json")) as handle:
+            settings = json.load(handle)
+        credentials = settings["sandbox"]["credentials"]
+        for folder in ("~/.suede/tangled", "~/.suede/tangled.new", "~/.local/state/tangled"):
+            self.assertIn("Read(%s/**)" % folder, settings["permissions"]["deny"])
+            self.assertIn({"path": folder, "mode": "deny"}, credentials["files"])
+        self.assertIn({"name": "TANGLED_PASSWORD", "mode": "deny"}, credentials["envVars"])
+
     def test_a_posted_verdict_cannot_be_edited_or_deleted_in_place(self):
         for command in ["gh pr comment 7 --edit-last --body-file v.md", "gh pr comment 7 --delete-last --yes",
                         "gh -R owner/repo pr comment 7 --edit-last -b x"]:
@@ -404,9 +548,74 @@ class SessionsTest(unittest.TestCase):
     def tearDownClass(cls):
         cls.tmp.cleanup()
 
-    def refusal(self, command, cwd, started=None):
-        return guard.check({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd,
-                            "transcript_path": transcript(started or cwd)})
+    def refusal(self, command, cwd, started=None, environment=None):
+        """What the guard says to a session that has the mark of Claude's settings, unless `environment` is another."""
+        with mock.patch.dict(os.environ, AS_SUEDE if environment is None else environment):
+            return guard.check({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd,
+                                "transcript_path": transcript(started or cwd)})
+
+
+class WhoActsTest(SessionsTest):
+    """`suede` acts as Suede in a Claude session because of one variable, which no session can be without."""
+
+    def test_a_session_without_the_mark_runs_no_suede_command(self):
+        for environment in ({}, {identity.SWITCH: ""}, {identity.SWITCH: "ada"}):
+            for command in ["suede status", "/usr/local/suede/bin/suede pr --title x --body-file y", "suede",
+                            "./bin/suede --root /tmp/disk merge --pr 7", "python3 bin/suede status",
+                            "python3 -m suede.cli status", "npx suede list", "git status; suede status",
+                            "SUEDE_ACTS_AS=suede suede status"]:
+                self.assertIn("this session lacks SUEDE_ACTS_AS=suede",
+                              self.refusal(command, self.main, environment=environment) or "", command)
+            for command in ["git status", "grep -rn suede README.md"]:
+                self.assertIsNone(self.refusal(command, self.main, environment=environment), command)
+
+    def test_no_command_takes_the_mark_away_or_changes_it(self):
+        for command in ["SUEDE_ACTS_AS= suede merge --pr 7",
+                        "SUEDE_ACTS_AS=ada suede merge --pr 7",
+                        "SUEDE_ACTS_AS='' suede --root /tmp/disk merge --pr 7",
+                        "FOO=1 SUEDE_ACTS_AS=\"ada\" suede merge --pr 7",
+                        "SUEDE_ACTS_AS+=x suede merge --pr 7",
+                        "SUEDE_ACTS_AS=; suede merge --pr 7",
+                        "export SUEDE_ACTS_AS=ada; suede merge --pr 7",
+                        "export 'SUEDE_ACTS_AS'= && suede merge --pr 7",
+                        "export -n SUEDE_ACTS_AS; suede merge --pr 7",
+                        "declare -x SUEDE_ACTS_AS=ada; suede merge --pr 7",
+                        "unset SUEDE_ACTS_AS; suede merge --pr 7",
+                        "unset -v FOO SUEDE_ACTS_AS\nsuede merge --pr 7",
+                        "builtin unset SUEDE_ACTS_AS && suede merge --pr 7",
+                        "read SUEDE_ACTS_AS < /dev/null; suede merge --pr 7",
+                        "for SUEDE_ACTS_AS in ada; do suede merge --pr 7; done",
+                        "env SUEDE_ACTS_AS= suede merge --pr 7",
+                        "env -u SUEDE_ACTS_AS suede merge --pr 7",
+                        "env -uSUEDE_ACTS_AS suede merge --pr 7",
+                        "env --unset=SUEDE_ACTS_AS suede merge --pr 7",
+                        "env -u FOO -u SUEDE_ACTS_AS suede merge --pr 7",
+                        "/usr/bin/env -i suede merge --pr 7",
+                        "env - PATH=/usr/bin suede merge --pr 7",
+                        "env --ignore-environment bash -c 'suede merge --pr 7'",
+                        "env -S '-u SUEDE_ACTS_AS suede merge --pr 7'",
+                        "exec -c suede merge --pr 7",
+                        "timeout 60 env -u SUEDE_ACTS_AS suede merge --pr 7",
+                        "bash -c 'SUEDE_ACTS_AS= suede merge --pr 7'",
+                        "SUEDE_ACTS_AS= bash -c 'suede merge --pr 7'",
+                        "(unset SUEDE_ACTS_AS; suede merge --pr 7)",
+                        "echo \"$(SUEDE_ACTS_AS= suede merge --pr 7)\"",
+                        "SUEDE_ACTS_AS= npx suede merge --pr 7"]:
+            self.assertIn("SUEDE_ACTS_AS=suede says that Suede acts", self.refusal(command, self.main) or "", command)
+        self.assertIn("a change of who `suede` acts for", self.refusal("SUEDE_ACTS_AS= suede merge 'x", self.main))
+
+    def test_commands_that_only_mention_the_mark_or_change_other_variables_pass(self):
+        for command in ["grep -rn SUEDE_ACTS_AS plugin", "echo $SUEDE_ACTS_AS",
+                        "git commit -m 'Set SUEDE_ACTS_AS= in the settings'", "env -u FOO suede status",
+                        "env -i ls", "SUEDE_ACTS_AS=suede suede status", "FOO=1 suede status"]:
+            self.assertIsNone(self.refusal(command, self.main), command)
+
+    def test_a_variable_that_env_unsets_does_not_hide_the_command_after_it(self):
+        self.assertIn("remote history", self.refusal("env -u FOO git push --force", self.main) or "")
+
+    def test_claudes_settings_carry_the_mark(self):
+        with open(os.path.join(os.path.dirname(__file__), "..", "machine", "settings.user.json")) as handle:
+            self.assertLessEqual(AS_SUEDE.items(), json.load(handle)["env"].items())
 
 
 class WorkerSessionTest(SessionsTest):

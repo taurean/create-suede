@@ -2,8 +2,10 @@ import { run } from './exec.ts';
 
 const ADD_BATCH_SIZE = 200;
 
-export async function initRepository(cwd: string): Promise<void> {
-	await run('git', ['init', '--quiet', '--initial-branch=main'], cwd);
+/** `objectFormat` is how the repository has to hash; without it, git's own settings decide. */
+export async function initRepository(cwd: string, objectFormat?: string): Promise<void> {
+	const format = objectFormat === undefined ? [] : [`--object-format=${objectFormat}`];
+	await run('git', ['init', '--quiet', '--initial-branch=main', ...format], cwd);
 }
 
 /** Stages an explicit file list. Never `git add .`: the list is the contract. */

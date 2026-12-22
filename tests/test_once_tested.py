@@ -15,6 +15,7 @@ from unittest import mock
 
 import hook
 from suede import cli, ledger, lib, turn, verify
+from tests import fake_github
 from tests.copies import built, copy_into
 from tests.slow import slow
 from tests.test_checks_and_gate import GOOD_BODY
@@ -32,10 +33,10 @@ LEAVES_A_PROCESS = '(echo started; cat "$ORDERS/gate") > "$ORDERS/alive"; true'
 FAKE_GH = """#!/bin/sh
 echo "$1 $2" >> "$ORDERS/gh"
 case "$1 $2" in
-  "pr create") echo '{"number": 7, "url": "https://github.com/o/demo/pull/7", "isDraft": false}' > "$ORDERS/pr.json";;
-  "pr view") cat "$ORDERS/pr.json" 2>/dev/null || exit 1;;
+  "pr create") echo '%s' > "$ORDERS/pr.json";;
+  "pr view") cat "$ORDERS/pr.json" 2>/dev/null || { echo 'no pull requests found for branch "x"' >&2; exit 1; };;
 esac
-"""
+""" % json.dumps(fake_github.PULL_REQUEST)
 DEADLINE_SECONDS = 10
 CI_WORKFLOW = ".github/workflows/suede-ci.yml"
 
@@ -275,7 +276,7 @@ class SuedePrTest(ScratchTask):
         self.assertIn("test-scoped FAIL_SCOPED app.js", output)
         self.assertIn("expected 2, got 3", output)
         self.assertIsNone(self.pushed())
-        self.assertEqual(self.logged("gh"), [])
+        self.assertEqual(self.logged("gh"), ["pr view"])
         os.unlink(os.path.join(self.worktree, "FAIL_SCOPED"))
         commit(self.worktree, "Fix it")
         self.assert_opened(self.pr())
@@ -830,8 +831,10 @@ class StopAfterPushTest(ScratchTask):
         self.assertIn("markers", output)
 
     def test_a_push_counts_even_when_github_then_refuses_the_pr(self):
-        write(os.path.join(self.base, "bin"), "gh", "#!/bin/sh\nexit 1\n", 0o755)
-        self.assertNotEqual(self.pr()[0], 0)
+        write(os.path.join(self.base, "bin"), "gh", FAKE_GH.replace('"pr create")', '"pr create") echo "no more today" >&2; exit 1;;\n  x)'), 0o755)
+        code, output = self.pr()
+        self.assertNotEqual(code, 0)
+        self.assertIn("pushed worktree-list, but its PR is not up to date: no more today", output)
         self.assertEqual(self.pushed(), self.head())
         self.assert_stop_runs([])
 

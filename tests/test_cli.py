@@ -9,7 +9,8 @@ import types
 import unittest
 from unittest import mock
 
-from suede import attestation, cli, guard, lib, session
+from suede import attestation, cli, github, guard, host, lib, session
+from tests import fake_github
 
 WORKER_SETTINGS = {"env": {"SUEDE_WORKER": "1"}}
 
@@ -37,7 +38,7 @@ class TaskStateTest(unittest.TestCase):
         self.addCleanup(lib.write_state, "tasks", {})
 
     def test_a_merge_made_in_the_github_ui_clears_the_task_from_status(self):
-        with mock.patch.object(cli, "gh_json", return_value={"state": "MERGED"}):
+        with fake_github.says({"state": "MERGED"}):
             shown = output_of(cli.cmd_status, None)
         self.assertEqual(lib.read_state("tasks")["demo-list-1"]["status"], "merged")
         self.assertNotIn("demo-list-1", shown)
@@ -45,23 +46,22 @@ class TaskStateTest(unittest.TestCase):
     def test_status_survives_a_task_whose_repository_is_gone(self):
         fake = os.path.join(tempfile.mkdtemp(), "gh")
         with open(fake, "w") as handle:
-            handle.write("#!/bin/sh\necho '{\"state\": \"OPEN\"}'\n")
+            handle.write("#!/bin/sh\necho '{\"number\": 7, \"state\": \"OPEN\"}'\n")
         os.chmod(fake, 0o755)
         with mock.patch.dict(os.environ, {"PATH": os.path.dirname(fake) + os.pathsep + os.environ["PATH"]}):
             self.assertIn("demo-list-1", output_of(cli.cmd_status, None))
 
     def test_an_open_pr_stays_listed(self):
-        with mock.patch.object(cli, "gh_json", return_value={"state": "OPEN"}):
+        with fake_github.says({"state": "OPEN"}):
             self.assertIn("demo-list-1", output_of(cli.cmd_status, None))
 
     def test_a_task_dispatched_before_the_rename_shows_its_r_tier(self):
-        with mock.patch.object(cli, "gh_json", return_value={"state": "OPEN"}):
+        with fake_github.says({"state": "OPEN"}):
             shown = output_of(cli.cmd_status, None)
         self.assertIn("demo · list  R1 build", shown)
         self.assertIn("demo · list  R1 review", shown)
 
     def test_recording_a_verdict_finishes_the_review_task(self):
-        pr = {"headRefOid": "abc123", "headRefName": "worktree-list", "url": "https://github.com/o/demo/pull/7"}
         worktree = tempfile.TemporaryDirectory()
         self.addCleanup(worktree.cleanup)
         subprocess.run(["git", "init", "-q", worktree.name], check=True)
@@ -70,7 +70,7 @@ class TaskStateTest(unittest.TestCase):
             body.flush()
             attestation.issue("s", "demo-list-2", 7, "pass", False, attestation.body_digest(body.name))
             args = types.SimpleNamespace(result="pass", pr=7, body_file=body.name, repo=None, raised=False)
-            with mock.patch.object(cli, "gh_json", return_value=pr), mock.patch.object(cli, "must", return_value=""), \
+            with fake_github.says({}, changes=lambda cmd: None), \
                     mock.patch.object(os, "getcwd", return_value=worktree.name), \
                     mock.patch.object(cli.lib, "project_name", return_value="demo"), \
                     mock.patch.object(cli.lib, "task_name", return_value="review-list"), \
@@ -78,7 +78,7 @@ class TaskStateTest(unittest.TestCase):
                 output_of(cli.cmd_verdict, args)
         tasks = lib.read_state("tasks")
         self.assertEqual((tasks["demo-list-2"]["status"], tasks["demo-list-2"]["verdict"]), ("reviewed", "pass"))
-        with mock.patch.object(cli, "gh_json", return_value={"state": "MERGED"}):
+        with fake_github.says({"state": "MERGED"}):
             self.assertEqual(output_of(cli.cmd_status, None).strip(), "no open tasks")
 
 
@@ -264,8 +264,8 @@ class DispatchTest(unittest.TestCase):
             return real_run(cmd, **kwargs)
 
         for patch in (mock.patch.object(lib, "run", side_effect=run),
-                      mock.patch.object(cli, "gh_json", return_value=None),
-                      mock.patch.object(cli, "pr_ready_for_test", return_value={"number": 7})):
+                      fake_github.says(),
+                      mock.patch.object(cli, "pr_ready_for_test", return_value=host.PullRequest(7, "#7"))):
             patch.start()
             self.addCleanup(patch.stop)
         lib.write_state("tasks", {})
@@ -322,7 +322,7 @@ class DispatchTest(unittest.TestCase):
                 handler(args)
             self.assertIn("`suede %s` is the orchestrator's" % name, str(refused.exception))
             started.assert_not_called()
-            cli.gh_json.assert_not_called()
+            github.run_gh.assert_not_called()
 
     def model_and_effort(self, command):
         effort = command[command.index("--effort") + 1] if "--effort" in command else None

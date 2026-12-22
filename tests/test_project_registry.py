@@ -6,7 +6,7 @@ import types
 import unittest
 from unittest import mock
 
-from suede import cli, installation, lib
+from suede import cli, git_access, installation, lib
 from tests.test_increments import ScratchRepo, git, output_of
 
 
@@ -230,6 +230,7 @@ class ResolveTest(RegistryTest):
 
         with mock.patch.object(lib, "run", side_effect=run_without_claude), \
                 mock.patch.object(os, "getcwd", return_value=self.base), \
+                mock.patch.object(git_access, "check"), \
                 mock.patch.object(cli, "read_text", return_value="# t\n"):
             self.assertIn(self.registry, refused(cli.cmd_dispatch, args))
         self.assertEqual(started, [])

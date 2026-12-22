@@ -173,7 +173,7 @@ def time_again(whole):
     beside a test slow it down, and a CI machine sometimes stalls for a few tenths of a second, so only a test that is
     over the limit twice is slow. Returns both times of each test that was run again."""
     timings = whole["timings"]
-    over = over_the_limits(timings, whole["slow"])
+    over = [name for name in over_the_limits(timings, whole["slow"]) if name not in whole["skipped"]]
     if len(over) > TIMED_AGAIN_AT_MOST:
         return {}
     files = {}

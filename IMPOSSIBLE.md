@@ -2,9 +2,9 @@
 
 ## The full suite in 10 s, or 15 s at most
 
-Missed, not proven impossible. CI allows 62 s for now. Last tried on 2026-12-16 with Claude Opus 5.5.
+Missed, not proven impossible. CI allows 120 s for now, and the goal to work toward is 45 s. Last tried on 2026-12-16 with Claude Opus 5.5.
 
-The limit allows for a slow machine: four CI runs of nearly the same code took 31.9, 29.2, 48.9 and 51.2 s, depending on the machine. 62 s is 20% over the slowest.
+The limit allows for a slow machine. Four CI runs of nearly the same code took 31.9, 29.2, 48.9 and 51.2 s, and on 2026-12-21, with more tests, CI took 53, 64, 75, 80 and 85 s. The old limit, 62 s, failed a correct change by chance.
 
 CI's machine has 2 cores, and its speed varies: the same tests one after the other took 32 s on one machine and 45 s on another. Compare times only within one row.
 

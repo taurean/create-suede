@@ -1,0 +1,214 @@
+"""Every git command that talks to a remote. It never waits for a person, a remote that is silent stops it within
+seconds, and a failure says which remote it was and why. `src/git-access.ts` does the same for the npm package."""
+import json
+import os
+import re
+import shlex
+import signal
+import subprocess
+import tempfile
+from time import monotonic
+from typing import Dict, List, Optional, Tuple
+
+from . import host_choice, host_types, identity, lib
+
+TRANSFERS = ("fetch", "push")
+SSH_CONNECT_SECONDS = 10
+# From the start to the remote's first word. With what `suede dispatch` does before, it stays under 15 seconds.
+ANSWER_SECONDS = 12
+# Without a sign of life once the remote has answered.
+STALL_SECONDS = 60
+# A hook of the project may run its tests before a push, and be silent for as long.
+HOOK_SECONDS = 600
+TICK = 0.02
+STOPPING_SECONDS = 2
+SCHEME = re.compile(r"(\w+)://")
+WEB_HOST = re.compile(r"https?://([^/@]+@)?([^/:]+)(:\d+)?/")
+# Tangled's own knots answer ssh under its name.
+TANGLED_KNOT = re.compile(r"knot\d*\.tangled\.sh")
+SSH_ADDRESS = re.compile(r"[^/]+:")
+WEB_SIGN_IN = re.compile(r"(https?://)[^/\s']+@")
+PROGRESS = re.compile(r"(remote: )?((Enumerating|Counting|Compressing|Receiving|Writing|Unpacking) objects:|"
+                      r"(Resolving deltas|Updating files|Checking connectivity|Filtering content):|Delta compression "
+                      r"using|Total \d+ \(delta)")
+NO_ANSWER = "no answer"
+# The first pattern that git's words match names the cause.
+CAUSES = tuple((cause, re.compile(pattern, re.IGNORECASE)) for cause, pattern in (
+    ("unknown host", r"could not resolve (host|proxy)|nodename nor servname|name or service not known"),
+    (NO_ANSWER, r"timed out during banner exchange|operation too slow|operation timed out after"),
+    ("login refused", r"permission denied \(|permission to \S+ denied|authentication failed|terminal prompts disabled|"
+                      r"could not read (username|password)|access denied|returned error: 40[13]|"
+                      r"too many authentication failures|aren't authorized to push"),
+    ("no such repository", r"repository\b.*\bnot found|does not appear to be a git repository|returned error: 404"),
+    ("cannot connect, because the key of this host is not known here or has changed; connect to it once with `ssh`",
+     r"host key verification failed"),
+    ("cannot connect", r"failed to connect|couldn't connect|connect to host|"
+                       r"connection (refused|closed|reset|timed out)|tunnel failed|network is unreachable|no route to host|\bssl\b|\btls\b|certificate"),
+))
+
+
+class Failure(Exception):
+    """A remote was not reached, or refused. The message names it, the likely cause, and what git said."""
+
+
+def environment(cwd: Optional[str]) -> Dict[str, str]:
+    """With every prompt off, on top of the owner's own ssh command, or with Suede's own key where Suede acts. For ssh
+    the first of two options counts, so a limit that the owner set stays."""
+    try:
+        env = identity.git_environment(next(iter(lib.origins(cwd)), "")) \
+            if cwd and identity.is_suede() and host_choice.is_tangled(cwd) else None
+    except host_types.Failure as unready:
+        raise Failure(str(unready))
+    if env:
+        return dict(env, GIT_TERMINAL_PROMPT="0", LANGUAGE="en", GIT_SSH_COMMAND="%s -o ConnectTimeout=%d" % (
+            env["GIT_SSH_COMMAND"], SSH_CONNECT_SECONDS))
+    ssh = os.environ.get("GIT_SSH_COMMAND") or _config("core.sshCommand", cwd) \
+        or shlex.quote(os.environ.get("GIT_SSH") or "ssh")
+    return dict(os.environ, GIT_TERMINAL_PROMPT="0", LANGUAGE="en",
+                GIT_SSH_COMMAND="%s -o BatchMode=yes -o ConnectTimeout=%d" % (ssh, SSH_CONNECT_SECONDS))
+
+
+def _config(name: str, cwd: Optional[str]) -> str:
+    return subprocess.run(["git", "config", "--get", name], cwd=cwd, stdout=subprocess.PIPE,
+                          stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
+
+
+def address_of(remote: str, cwd: Optional[str]) -> str:
+    """Where git goes for the remote, without a password or token."""
+    address = subprocess.run(["git", "ls-remote", "--get-url", remote], cwd=cwd, stdout=subprocess.PIPE,
+                             stderr=subprocess.DEVNULL, universal_newlines=True).stdout.strip()
+    return without_sign_in(address or remote)
+
+
+def over_ssh(address: str) -> List[Tuple[str, str]]:
+    """The git setting that makes a web address on Tangled one for ssh; none when it is no web address."""
+    found = WEB_HOST.match(address)
+    if not found:
+        return []
+    host = found.group(2).lower()
+    return [("url.git@%s:.insteadOf" % ("tangled.org" if TANGLED_KNOT.fullmatch(host) else host), found.group(0))]
+
+
+def without_sign_in(text: str) -> str:
+    return WEB_SIGN_IN.sub(r"\1", text)
+
+
+def protocol_of(address: str) -> str:
+    scheme = SCHEME.match(address)
+    if scheme:
+        return scheme.group(1)
+    return "ssh" if SSH_ADDRESS.match(address) else "file"
+
+
+def cause_of(said: str) -> Optional[str]:
+    return next((cause for cause, pattern in CAUSES if pattern.search(said)), None)
+
+
+def run(args: List[str], cwd: str, remote: str = "origin", more: Optional[Dict[str, str]] = None) -> str:
+    """Runs `git <args>` against the remote and returns what it printed, without its progress. `more` is what the
+    environment has besides."""
+    # A list of refs is short, so there a pause is as good as no answer.
+    stall = STALL_SECONDS if args[0] in TRANSFERS else ANSWER_SECONDS
+    with tempfile.TemporaryDirectory(prefix="suede-git-") as folder:
+        attempt = _Attempt(folder)
+        silent = attempt.wait(args, cwd, stall, more or {})
+        if silent is None and attempt.code == 0:
+            return "\n".join(line for line in attempt.lines() if not PROGRESS.match(line)).strip()
+        lines = attempt.lines()
+        address = address_of(remote, cwd)
+        if silent is not None:
+            cause = "%s for %d seconds" % (NO_ANSWER, round(silent))
+        else:
+            lines = [line for line in lines if not PROGRESS.match(line)]
+            # What a hook printed says nothing about the remote.
+            cause = None if attempt.ran_a_hook() else cause_of("\n".join(lines))
+        if cause and cause.startswith(NO_ANSWER) and protocol_of(address) == "ssh":
+            cause += "; a key or its agent may be waiting for your approval"
+        raise Failure("`git %s` failed with %s (%s, over %s)%s\n%s" % (
+            args[0], without_sign_in(remote), address, protocol_of(address), ": " + cause if cause else "",
+            "Git said:\n" + without_sign_in("\n".join(lines).strip()) if any(lines) else "Git said nothing."))
+
+
+def check(cwd: str, remote: str = "origin") -> None:
+    """Raises Failure unless the remote answers and lets the person in."""
+    run(["ls-remote", remote, "HEAD"], cwd, remote)
+
+
+class _Attempt:
+    """One run of git, which writes what it says and each packet to and from the remote to files. That these grow is
+    the sign of life."""
+
+    def __init__(self, folder: str):
+        self.said, self.packets, self.events = (os.path.join(folder, name) for name in ("said", "packets", "events"))
+        self.code: Optional[int] = None
+
+    def wait(self, args: List[str], cwd: str, stall: float, more: Dict[str, str]) -> Optional[float]:
+        """Returns the seconds of silence after which git was stopped, or None when it ended by itself."""
+        # Git unpacks a fetch of few objects without a word of progress, however large they are, unless told not to.
+        command = ["git", "-c", "fetch.unpackLimit=1", args[0]] + (["--progress"] if args[0] in TRANSFERS else []) \
+            + args[1:]
+        traced = dict(environment(cwd), GIT_TRACE_PACKET=self.packets, GIT_TRACE2_EVENT=self.events,
+                      # Curl alone sees a slow upload move. It stops a transfer that does not.
+                      GIT_HTTP_LOW_SPEED_LIMIT="1", GIT_HTTP_LOW_SPEED_TIME=str(STALL_SECONDS), **more)
+        with open(self.said, "wb") as said:
+            # In a session of its own, so that what git started stops with it.
+            process = subprocess.Popen(command, cwd=cwd, env=traced, stdin=subprocess.DEVNULL, stdout=said,
+                                       stderr=subprocess.STDOUT, start_new_session=True)
+        try:
+            return self.watch(process, stall)
+        finally:
+            if process.poll() is None:
+                _stop(process)
+            self.code = process.returncode
+
+    def watch(self, process: subprocess.Popen, stall: float) -> Optional[float]:
+        seen, since = 0, monotonic()
+        while True:
+            try:
+                process.wait(TICK)
+                return None
+            except subprocess.TimeoutExpired:
+                pass
+            has_answered, size = self.size(self.packets) > 0, self.size(self.packets) + self.size(self.said)
+            if has_answered and size != seen:
+                seen, since = size, monotonic()
+                continue
+            limit = stall if has_answered else ANSWER_SECONDS
+            silent = monotonic() - since
+            if silent > limit and silent > (HOOK_SECONDS if self.hooks_running() else 0):
+                return silent
+
+    @staticmethod
+    def size(path: str) -> int:
+        return os.path.getsize(path) if os.path.exists(path) else 0
+
+    def hooks(self) -> List[dict]:
+        """The start and the end of each program that git itself ran, from the first hook on."""
+        if not self.size(self.events):
+            return []
+        with open(self.events, errors="replace") as handle:
+            events = [json.loads(line) for line in handle if line.endswith("}\n")]
+        own = [event for event in events if event["sid"] == events[0]["sid"]]
+        hooks = {event["child_id"] for event in own if event.get("child_class") == "hook"}
+        return [event for event in own if event.get("child_id") in hooks]
+
+    def ran_a_hook(self) -> bool:
+        return bool(self.hooks())
+
+    def hooks_running(self) -> bool:
+        return len(self.hooks()) % 2 == 1
+
+    def lines(self) -> List[str]:
+        """What git said, with each line of progress as it last stood."""
+        with open(self.said, encoding="utf-8", errors="replace", newline="") as handle:
+            return [line.rstrip().rsplit("\r", 1)[-1] for line in handle.read().split("\n")]
+
+
+def _stop(process: subprocess.Popen) -> None:
+    """Git gets a moment to remove its lock files."""
+    os.killpg(process.pid, signal.SIGTERM)
+    try:
+        process.wait(STOPPING_SECONDS)
+    except subprocess.TimeoutExpired:
+        os.killpg(process.pid, signal.SIGKILL)
+        process.wait()

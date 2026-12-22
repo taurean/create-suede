@@ -10,7 +10,7 @@ import re
 import time
 from typing import Iterator, List, NamedTuple, Optional, TextIO, Tuple
 
-from . import checks, gate, lib
+from . import checks, gate, host, ledger, lib
 
 STATE = "nights"
 FINISHING_HOURS = 2
@@ -31,7 +31,6 @@ QUESTIONS = ("A revert undoes it fully", "A test or an observed run can check it
              "It needs no product or taste decision", "It is still true in today's code", "It is size S or M")
 ANSWER = re.compile(r"([1-5])\. yes: +\S.*")
 NUMBERED = re.compile(r"[\W_]*\d")
-ISSUE_OWNER = re.compile(r"https://[^/]+/([^/]+)/")
 
 
 def nights() -> List[dict]:
@@ -139,11 +138,17 @@ class Pick(NamedTuple):
     project: str
     repo: str
     task: str
-    issue: int
+    issue: host.Id
+    issue_shown: str
     tier: str
     scorecard: List[str]
-    url: Optional[str]  # its PR, once the builder opened one
+    pr: Optional[host.Id]  # its PR, once the builder opened one
+    url: Optional[str]
     draft: bool  # the builder stopped there and asks the owner something
+
+
+def shown_issue(event: dict) -> str:
+    return event.get("issue_shown") or host.shown(event["issue"])
 
 
 def picks(events: List[dict], night_id: str) -> List[Pick]:
@@ -152,11 +157,13 @@ def picks(events: List[dict], night_id: str) -> List[Pick]:
         if event.get("event") == "task_dispatched" and event.get("night") == night_id and event["role"] == "build":
             slug = (event["project"], event["task"])
             task_of[event["task_id"]] = slug
-            found.setdefault(slug, Pick(event["project"], event["repo"], event["task"], event["issue"], event["tier"],
-                                        event.get("scorecard", []), None, False))
+            found.setdefault(slug, Pick(event["project"], event["repo"], event["task"], event["issue"],
+                                        shown_issue(event), event["tier"], event.get("scorecard", []), None, None,
+                                        False))
         elif event.get("event") == "pr_opened" and event.get("task_id") in task_of:
             slug = task_of[event["task_id"]]
-            found[slug] = found[slug]._replace(url=event["url"], draft=bool(event.get("draft")))
+            found[slug] = found[slug]._replace(pr=ledger.pr_of(event)[0], url=event["url"],
+                                              draft=bool(event.get("draft")))
     return list(found.values())
 
 
@@ -184,7 +191,7 @@ def time_blockers(tonight: dict, now: int, started: bool) -> List[str]:
 
 
 def dispatch_blockers(tonight: dict, asked, project: str, events: List[dict], running: int, now: int) -> List[str]:
-    """What the night's own record holds against the dispatch `asked` for, before GitHub is asked anything.
+    """What the night's own record holds against the dispatch `asked` for, before the host is asked anything.
 
     A fix round finishes a build that already passed the scorecard, so it counts as started work, like a review."""
     if asked.issue is None:
@@ -195,14 +202,14 @@ def dispatch_blockers(tonight: dict, asked, project: str, events: List[dict], ru
     blockers = time_blockers(tonight, now, started)
     if started:
         if not own or own.issue != asked.issue:
-            blockers.append("task `%s` was not built for issue #%d tonight" % (asked.task, asked.issue))
+            blockers.append("task `%s` was not built for issue %s tonight" % (asked.task, host.shown(asked.issue)))
     elif own and own.issue != asked.issue:
-        blockers.append("`%s` is already the task of issue #%d; pick a new slug" % (asked.task, own.issue))
+        blockers.append("`%s` is already the task of issue %s; pick a new slug" % (asked.task, own.issue_shown))
     elif own and own.url and not own.draft:
-        blockers.append("issue #%d is already built, as %s; go on with its review, `--fix-round` or merge"
-                        % (asked.issue, own.url))
+        blockers.append("issue %s is already built, as %s; go on with its review, `--fix-round` or merge"
+                        % (own.issue_shown, own.url))
     else:
-        blockers += ["issue #%d is already task `%s` tonight" % (asked.issue, pick.task) for pick in tonights
+        blockers += ["issue %s is already task `%s` tonight" % (pick.issue_shown, pick.task) for pick in tonights
                      if pick.issue == asked.issue and pick.task != asked.task]
     if asked.role == "build":
         blockers += build_blockers(asked) + cap_blockers(tonight, events)
@@ -250,26 +257,26 @@ def project_blockers(contract: dict, tier: str, suspended: Optional[str], red: L
     return blockers
 
 
-def owner_wrote_all(issue: dict) -> bool:
-    """Whether the repository's owner wrote the issue and every comment on it, so that no one else's text can pass for
-    the owner's instructions."""
-    owner = ISSUE_OWNER.match(issue["url"]).group(1).lower()
-    return all(written["author"]["login"].lower() == owner for written in [issue] + issue["comments"])
+def owner_wrote_all(issue: host.Issue) -> bool:
+    """Whether the repository's owner, or Suede for them, wrote the issue and every comment on it, so that no one else's
+    text can pass for the owner's instructions."""
+    trusted = {name.lower() for name in issue.trusted}
+    writers = [issue.author] + ([issue.editor] if issue.editor else []) + [comment.author for comment in issue.comments]
+    return all(writer.lower() in trusted for writer in writers)
 
 
-def issue_blockers(issue: dict, created: int, tonight: dict, project: str, events: List[dict]) -> List[str]:
-    number = issue["number"]
+def issue_blockers(issue: host.Issue, tonight: dict, project: str, events: List[dict]) -> List[str]:
     blockers = []
-    if issue["state"] != "OPEN":
-        blockers.append("issue #%d is closed" % number)
-    if created >= tonight["started"]:
-        blockers.append("issue #%d was created after the night began" % number)
+    if issue.state != host.OPEN:
+        blockers.append("issue %s is closed" % issue.shown)
+    if issue.created >= tonight["started"]:
+        blockers.append("issue %s was created after the night began" % issue.shown)
     if any(event.get("event") == "task_dispatched" and event.get("night") not in (None, tonight["id"])
-           and event["role"] == "build" and (event["project"], event["issue"]) == (project, number)
+           and event["role"] == "build" and (event["project"], event["issue"]) == (project, issue.id)
            for event in events):
-        blockers.append("issue #%d was picked on an earlier night" % number)
+        blockers.append("issue %s was picked on an earlier night" % issue.shown)
     if not owner_wrote_all(issue):
-        blockers.append("issue #%d has a body or comment by someone other than the repo owner" % number)
+        blockers.append("issue %s has a body or comment by someone other than the repo owner" % issue.shown)
     return blockers
 
 
@@ -308,18 +315,18 @@ def denied_prompts(events: List[dict], tonight: dict) -> List[dict]:
             and event["ts"] >= tonight["started"]]
 
 
-def waiting_because(tonight: dict, pick: Pick, pr: Optional[dict], events: List[dict], worker: dict, shown: str,
-                    message: str) -> str:
+def waiting_because(tonight: dict, pick: Pick, pr: Optional[host.PullRequest], events: List[dict], worker: dict,
+                    shown: str, message: str) -> str:
     """Why a pick that did not merge is left for the owner. `worker` is the task's newest dispatch, `shown` its status
     and `message` the last thing it said."""
     if shown == "running":
         return "its %s is still running" % worker["role"]
     if not pr:
         return "its build left no PR (%s): %s" % (shown, " ".join(message.split()))
-    if pr["state"] == "CLOSED":
+    if pr.state == host.CLOSED:
         return "its PR was closed without merging"
-    if pr["isDraft"]:
-        return "its build stopped and asks: %s" % " ".join(checks.pr_sections(pr["body"]).get("Ask", "").split())
+    if pr.draft:
+        return "its build stopped and asks: %s" % " ".join(checks.pr_sections(pr.body).get("Ask", "").split())
     about = [event for event in events if event.get("url") == pick.url]
     verdicts = [event for event in about if event.get("event") in VERDICTS]
     refused = [event for event in about if event.get("event") == "night_merge_refused"]
@@ -351,19 +358,19 @@ def session_changes(events: List[dict], tonight: dict) -> List[str]:
 
 class Merged(NamedTuple):
     pick: Pick
-    pr: dict
+    pr: host.PullRequest
     tier: str
     revert: str
 
 
 class Waiting(NamedTuple):
     pick: Pick
-    pr: Optional[dict]
+    pr: Optional[host.PullRequest]
     why: str
 
 
-def named(pick: Pick, pr: Optional[dict]) -> str:
-    return "%s #%d · %s" % (pick.project, pick.issue, "%s · %s" % (pr["title"], pr["url"]) if pr else pick.task)
+def named(pick: Pick, pr: Optional[host.PullRequest]) -> str:
+    return "%s %s · %s" % (pick.project, pick.issue_shown, "%s · %s" % (pr.title, pr.url) if pr else pick.task)
 
 
 def span(tonight: dict, now: int) -> str:
@@ -395,7 +402,8 @@ def report(tonight: dict, merged: List[Merged], waiting: List[Waiting], events: 
                         ["`%s`" % entry.revert] + entry.pick.scorecard) for entry in merged])
     section("Waiting for you", [("%s: %s" % (named(entry.pick, entry.pr), entry.why), entry.pick.scorecard)
                                 for entry in waiting])
-    section("Skipped", [("%s #%d: %s" % (event["project"], event["issue"], event["reason"]), []) for event in skipped])
+    section("Skipped", [("%s %s: %s" % (event["project"], shown_issue(event), event["reason"]), [])
+                        for event in skipped])
     changes = session_changes(events, tonight)
     if not kept and not is_over(tonight, now):
         changes.append("the keeper is gone: the Mac may sleep, and no new session starts if this one ends")

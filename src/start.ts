@@ -3,12 +3,24 @@ import { join } from 'node:path';
 import { Exit, type Context } from './context.ts';
 import { linkEnvFiles } from './env-files.ts';
 import { run } from './exec.ts';
+import { NO_REMOTE } from './host.ts';
 import { install, installCommand } from './install.ts';
 import { fileIssue } from './issue.ts';
 import { moveTo } from './move.ts';
-import { findTask, readOverview, requireProject, titleOf, type Project } from './projects.ts';
+import { runGit } from './git-access.ts';
+import {
+	findTask,
+	isIssue,
+	issueOf,
+	keyOf,
+	readOverview,
+	requireProject,
+	titleOf,
+	type Project,
+	type Reference
+} from './projects.ts';
 import { paint, sayDone, tildify, whileWorking } from './style.ts';
-import { askTitle, chooseIssue, readTarget, withGitHub, type Subject } from './target.ts';
+import { askTitle, chooseIssue, readTarget, withHost, type Subject } from './target.ts';
 import { inTurn } from './turn.ts';
 
 const WORKTREES = '.claude/worktrees';
@@ -17,7 +29,7 @@ const LONGEST_SLUG = 40;
 const INSTALLING = 'suede-installing';
 
 export interface Work {
-	issue: number | undefined;
+	issue: Reference | undefined;
 	title: string;
 	/** The branch of an open pull request for the issue that has no worktree here. */
 	branch?: string;
@@ -49,9 +61,16 @@ export function slugOf(title: string): string {
 
 function worktreeName({ issue, title }: Work): string {
 	const slug = slugOf(title);
-	if (issue !== undefined) return slug ? `${issue}-${slug}` : String(issue);
+	if (issue) return slug ? `${keyOf(issue.shown)}-${slug}` : keyOf(issue.shown);
 	// `suede` takes a worktree of one of these names for a reviewer's or a tester's.
 	return !slug || /^(?:review|tester)-/.test(slug) ? `task-${slug}`.replace(/-$/, '') : slug;
+}
+
+/** `worktrees.py` reads it. Not a git setting, because Suede leaves the project's `.git/config` as it is. */
+async function rememberIssue(checkout: string, branch: string, id: Reference['id']): Promise<void> {
+	const folder = await gitPath(checkout, 'suede-issues');
+	mkdirSync(folder, { recursive: true });
+	writeFileSync(join(folder, encodeURIComponent(branch)), String(id));
 }
 
 async function gitPath(checkout: string, ...path: string[]): Promise<string> {
@@ -84,7 +103,7 @@ async function exists(checkout: string, ref: string): Promise<boolean> {
 async function startingPoint(project: Project, branch = project.base): Promise<string> {
 	const { checkout, base, has_origin, name } = project;
 	if (!has_origin) return (await exists(checkout, `refs/heads/${base}`)) ? base : 'HEAD';
-	await run('git', ['fetch', '--quiet', 'origin', branch], checkout).catch((error: Error) => {
+	await runGit('fetch', ['origin', branch], { cwd: checkout }).catch((error: Error) => {
 		throw new Error(
 			`Could not get ${branch} of ${name} from origin, so nothing was made. ${error.message}`,
 			{ cause: error }
@@ -98,17 +117,12 @@ export async function addWorktree(project: Project, name: string, work: Work): P
 	const folder = join(checkout, WORKTREES, name);
 	const branch = work.branch ?? `worktree-${name}`;
 	await ignoreWorktrees(checkout);
+	const from = (await exists(checkout, `refs/heads/${branch}`))
+		? [folder, branch]
+		: ['--no-track', '-b', branch, folder, await startingPoint(project, work.branch)];
 	// Before the worktree, so that one from a run that was stopped is found by its issue.
-	if (work.issue !== undefined) {
-		await run('git', ['config', `branch.${branch}.suede-issue`, String(work.issue)], checkout);
-	}
-	const add = ['worktree', 'add', '--quiet'];
-	if (await exists(checkout, `refs/heads/${branch}`)) {
-		await run('git', [...add, folder, branch], checkout);
-	} else {
-		const start = await startingPoint(project, work.branch);
-		await run('git', [...add, '--no-track', '-b', branch, folder, start], checkout);
-	}
+	if (work.issue) await rememberIssue(checkout, branch, work.issue.id);
+	await run('git', ['worktree', 'add', '--quiet', ...from], checkout);
 	return folder;
 }
 
@@ -132,7 +146,7 @@ async function installMissing(folder: string): Promise<Pick<Made, 'failure' | 'i
 
 /** Makes the worktree for the work, or finds the one it has and adds what is missing there. */
 async function makeOrResume(context: Context, project: Project, work: Work): Promise<Made> {
-	const wanted = work.issue === undefined ? worktreeName(work) : String(work.issue);
+	const wanted = work.issue ? keyOf(work.issue.shown) : worktreeName(work);
 	const lock = await gitPath(project.checkout, `suede-start-${wanted}.lock`);
 	const onWaiting = () => console.log('Another terminal is starting this. Waiting for it…');
 	return inTurn(lock, onWaiting, async () => {
@@ -152,33 +166,37 @@ async function makeOrResume(context: Context, project: Project, work: Work): Pro
 			(await whileWorking('Making the worktree', () => addWorktree(now, name, work)));
 		const madeByClaude = task?.made_by_claude ?? false;
 		if (!madeByClaude) await linkEnvFiles(now.checkout, folder);
-		const label = task?.label ?? (work.issue === undefined ? name : slugOf(work.title) || name);
+		const label = task?.label ?? (work.issue ? slugOf(work.title) || name : name);
 		const isNew = !task?.folder;
 		return { name, label, folder, isNew, madeByClaude, ...(await installMissing(folder)) };
 	});
 }
 
-/** Reads the work from a project that `withGitHub` gave. */
+/** Reads the work from a project that `withHost` gave. */
 export async function readWork(
 	context: Context,
 	project: Project,
 	subject: Subject
 ): Promise<Work | undefined> {
 	if ('task' in subject) {
-		return { issue: subject.task.issue ?? undefined, title: subject.task.name };
+		return { issue: issueOf(subject.task), title: subject.task.name };
 	}
 	if (!project.on_github) {
 		if ('title' in subject) return { issue: undefined, title: subject.title };
-		throw new Error(`${project.name} has no GitHub remote, so it has no issues. Give a title.`);
+		throw new Error(`${project.name} ${NO_REMOTE}, so it has no issues. Give a title.`);
 	}
 	if ('title' in subject) {
 		const issue = await fileIssue(context, project, subject.title);
-		return issue && { issue: issue.number, title: subject.title };
+		return issue && { issue, title: subject.title };
 	}
-	const issue = project.issues?.find(({ number }) => number === subject.issue);
-	if (!issue) throw new Error(`${project.name} has no open issue #${subject.issue}.`);
-	const task = project.tasks.find((candidate) => candidate.issue === issue.number && candidate.pr);
-	return { issue: issue.number, title: issue.title, branch: task?.branch ?? undefined };
+	const wanted = subject.issue;
+	const issue = project.issues?.find((each) => isIssue(each, wanted));
+	if (!issue) {
+		const shown = /^\d+$/.test(wanted) ? `#${wanted}` : wanted;
+		throw new Error(`${project.name} has no open issue ${shown}.`);
+	}
+	const task = project.tasks.find((candidate) => candidate.issue === issue.id && candidate.pr);
+	return { issue, title: issue.title, branch: task?.branch ?? undefined };
 }
 
 export async function chooseSubject(
@@ -197,7 +215,7 @@ function sayWhatHappened(project: Project, made: Made): void {
 	if (isNew) sayDone(`Made the worktree${installed ? ' and installed dependencies' : ''}`);
 	else if (installed) sayDone('Installed dependencies');
 	if (isNew && !project.on_github) {
-		console.log(`${project.name} has no GitHub remote, so there is no issue for it.`);
+		console.log(`${project.name} ${NO_REMOTE}, so there is no issue for it.`);
 	}
 	if (madeByClaude) console.log('Claude made this worktree, so it has no env files.');
 	if (failure) {
@@ -217,7 +235,7 @@ export async function runStart(context: Context, words: string[]): Promise<void>
 	const isUnderWay = target.subject && 'task' in target.subject;
 	const project = isUnderWay
 		? target.project
-		: await withGitHub(context, target.project, 'Nothing was made.');
+		: await withHost(context, target.project, 'Nothing was made.');
 	const subject = target.subject ?? (await chooseSubject(context, project, 'start'));
 	const work = await readWork(context, project, subject);
 	if (!work) {
@@ -231,7 +249,7 @@ export async function runStart(context: Context, words: string[]): Promise<void>
 		terminal: overview.terminal
 	});
 	if (target.asked || !target.subject) {
-		const again = work.issue ?? made.label;
+		const again = work.issue ? keyOf(work.issue.shown) : made.label;
 		console.log(paint('dim', `next time: suede start ${project.name} ${again}`));
 	}
 	if (made.failure) throw new Exit(1);

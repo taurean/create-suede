@@ -1,87 +1,56 @@
-"""`suede list` and `suede issue`: every project on this Mac, with what git, Suede's records and GitHub say about the
-work in it. The menus of the npm package's `suede` get their data from `suede list --json`."""
+"""`suede list` and `suede issue`: every project on this Mac, with what git, Suede's records and its host say about
+the work in it. The menus of the npm package's `suede` get their data from `suede list --json`."""
 import concurrent.futures
 import json
 import os
-import re
-import subprocess
 import tempfile
 import time
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from . import answers, cli, gate, lib, project_settings, versions, worktrees
+from . import answers, cli, gate, host, identity, lib, project_settings, versions, worktrees
 
-GITHUB_SECONDS = 3
+HOST_SECONDS = 3
 AT_ONCE = 32
-UNREACHABLE = re.compile(r"error connecting to|could not resolve host|dial tcp|no such host|network is unreachable|"
-                         r"timeout|connection refused", re.IGNORECASE)
-NO_REMOTE = "no GitHub remote"
-NO_GITHUB_REMOTE = re.compile(r"no git remotes found|known GitHub host", re.IGNORECASE)
-SIGNED_OUT = re.compile(r"gh auth login")
-WRITERS = ("ADMIN", "MAINTAIN", "WRITE")
-OPEN_PR_FIELDS = "number,title,url,body,isDraft,headRefName,headRefOid,baseRefName,statusCheckRollup,comments"
-MERGED_PR_FIELDS = "number,headRefName,headRefOid,baseRefName"
-QUESTIONS = {
-    "issues": ["issue", "list", "--state", "open", "--limit", "1000", "--json", "number,title"],
-    "open_prs": ["pr", "list", "--state", "open", "--author", "@me", "--limit", "100", "--json", OPEN_PR_FIELDS],
-    "merged_prs": ["pr", "list", "--state", "merged", "--limit", "200", "--json", MERGED_PR_FIELDS],
-}
+NO_REMOTE = "no GitHub or Tangled remote"
+ISSUES_ASKED = 1000
 ON_IT, STOPPED, READY, FAILING, IN_PROGRESS, MERGED = (
     "Claude is on it", "Claude stopped", "ready to merge", "checks failing", "in progress", "merged")
-GREEN = ("SUCCESS", "NEUTRAL", "SKIPPED")
-UNFINISHED = ("", "PENDING", "EXPECTED")
 
 
-class Unreachable(Exception):
-    """GitHub cannot be asked at all, which is no project's fault."""
+def issues_asked(checkout: str, seconds: float) -> List[host.Issue]:
+    return host.open_issues(checkout, ISSUES_ASKED, seconds)
 
 
-class NoAccess(Exception):
-    """GitHub answers, but not about this project."""
-
-
-def ask_github(args: List[str], checkout: str, seconds: float) -> object:
-    try:
-        proc = subprocess.run(["gh"] + args, cwd=checkout, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                              universal_newlines=True, timeout=seconds)
-    except subprocess.TimeoutExpired:
-        raise Unreachable("GitHub could not be reached")
-    except FileNotFoundError:
-        raise Unreachable("GitHub was not asked: `gh` is not installed. Install it with `brew install gh`")
-    if proc.returncode == 0:
-        return json.loads(proc.stdout)
-    if NO_GITHUB_REMOTE.search(proc.stderr):
-        raise NoAccess(NO_REMOTE)
-    if SIGNED_OUT.search(proc.stderr):
-        raise Unreachable("GitHub was not asked: `gh` is not signed in. Run `gh auth login`")
-    if UNREACHABLE.search(proc.stderr):
-        raise Unreachable("GitHub could not be reached")
-    raise NoAccess("GitHub says: " + (proc.stderr.strip().splitlines() or ["nothing"])[0])
+QUESTIONS = {"issues": issues_asked, "open_prs": host.own_open_pull_requests, "merged_prs": host.merged_pull_requests}
 
 
 class Answers(NamedTuple):
-    """What GitHub said about one project. A field is None when it was not asked or did not answer."""
-    issues: Optional[List[dict]] = None
-    open_prs: Optional[List[dict]] = None
-    merged_prs: Optional[List[dict]] = None
+    """What the host said about one project. A field is None when it was not asked or did not answer."""
+    issues: Optional[List[host.Issue]] = None
+    open_prs: Optional[List[host.PullRequest]] = None
+    merged_prs: Optional[List[host.PullRequest]] = None
     problem: Optional[str] = None
 
 
 def asked(checkouts: Dict[str, str], deadline: float) -> Tuple[Dict[str, Answers], Optional[str]]:
-    """What GitHub says about each project, and why it could not be asked, if it could not."""
+    """What the host says about each project, and why it could not be asked, if it could not."""
     trouble = None
     found = {name: {} for name in checkouts}
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
         waiting = {(name, field): pool.submit(
-            lambda args, checkout: ask_github(args, checkout, max(0.1, deadline - time.monotonic())), args, checkout)
-            for name, checkout in checkouts.items() for field, args in QUESTIONS.items()}
+            lambda ask, checkout: ask(checkout, max(0.1, deadline - time.monotonic())), ask, checkout)
+            for name, checkout in checkouts.items() for field, ask in QUESTIONS.items()}
         for (name, field), future in waiting.items():
             try:
                 found[name][field] = future.result()
-            except Unreachable as error:
-                trouble = trouble or str(error)
-            except NoAccess as error:
-                found[name]["problem"] = str(error)
+            except host.Unasked as failure:
+                trouble = trouble or str(failure)
+            except host.NotOnHost:
+                found[name]["problem"] = NO_REMOTE
+            except host.Unreadable as failure:
+                found[name]["problem"] = str(failure)
+            except host.Failure as failure:
+                found[name]["problem"] = "%s says: %s" % (host.name(checkouts[name]), failure)
     return {name: Answers(**fields) for name, fields in found.items()}, trouble
 
 
@@ -91,7 +60,7 @@ class Work(NamedTuple):
     on_it: bool = False  # a session of any role is at work on it
     building: bool = False  # a session is at work in the task's own worktree
     stopped: bool = False  # its builder ended or waits for an answer
-    issue: Optional[int] = None
+    issue: Optional[host.Id] = None
 
 
 def recorded(project: str) -> Dict[str, Work]:
@@ -110,66 +79,60 @@ def recorded(project: str) -> Dict[str, Work]:
     return found
 
 
-def check_results(pr: dict) -> List[str]:
-    """How each CI check of an open pull request stands, without the two that are the gate's own."""
-    return [(check.get("conclusion") or check.get("state") or "").upper() for check in pr["statusCheckRollup"] or []
-            if check.get("context") != cli.GATE_CONTEXT and check.get("workflowName") != cli.GATE_WORKFLOW]
-
-
-def is_reviewed(checkout: str, pr: dict) -> bool:
+def is_reviewed(checkout: str, pr: host.PullRequest) -> bool:
     """Whether the gate's review, and for an R0 pull request its hands-on test, passed on the head commit. A merge of
     the base into the branch keeps a pass, so commits that are on the base do not count. `suede merge` decides."""
-    comments = cli.comment_bodies(pr)
     markers = [gate.VERDICT_MARKER]
-    if gate.declared_tier(pr["body"]) == gate.SENSITIVE or gate.raised_in(comments):
+    if gate.declared_tier(pr.body) == gate.SENSITIVE or gate.raised_in(pr.comments):
         markers.append(gate.TEST_RESULT_MARKER)
-    return all(passes_on_head(checkout, pr, gate.results(marker, comments)) for marker in markers)
+    return all(passes_on_head(checkout, pr, gate.results(marker, pr.comments)) for marker in markers)
 
 
-def passes_on_head(checkout: str, pr: dict, results: List[Tuple[str, str]]) -> bool:
+def passes_on_head(checkout: str, pr: host.PullRequest, results: List[Tuple[str, str]]) -> bool:
     if not results or results[-1][0] != "pass":
         return False
-    if results[-1][1] == pr["headRefOid"]:
+    if results[-1][1] == pr.head:
         return True
-    code, since = lib.git(["rev-list", "--no-merges", pr["headRefOid"], "^" + results[-1][1],
-                           "^origin/" + pr["baseRefName"]], checkout)
+    code, since = lib.git(["rev-list", "--no-merges", pr.head, "^" + results[-1][1], "^origin/" + pr.base], checkout)
     return code == 0 and not since
 
 
-def state_of(checkout: str, work: Work, pr: Optional[dict], merged: Optional[bool]) -> str:
+def state_of(checkout: str, work: Work, pr: Optional[host.PullRequest], merged: Optional[bool]) -> str:
     if work.on_it:
         return ON_IT
     if merged:
         return MERGED
-    results = check_results(pr) if pr else []
-    if work.stopped and (not pr or pr["isDraft"]):
+    results = pr.checks if pr else []
+    if work.stopped and (not pr or pr.draft):
         return STOPPED
-    if any(result not in GREEN + UNFINISHED for result in results):
+    if host.FAILED in results:
         return FAILING
-    ready = pr and not pr["isDraft"] and results and all(result in GREEN for result in results)
+    ready = pr and not pr.draft and results and all(result == host.PASSED for result in results)
     return READY if ready and (not work.built_here or is_reviewed(checkout, pr)) else IN_PROGRESS
 
 
-def tasks_of(name: str, checkout: str, base: str, base_ref: str, github: Answers) -> List[dict]:
+def tasks_of(name: str, checkout: str, base: str, base_ref: str, said: Answers) -> List[dict]:
     """The project's tasks: each worktree, then each open pull request and running worker that has none here."""
     works, started_for = recorded(name), worktrees.issues(checkout)
-    open_prs = {pr["headRefName"]: pr for pr in github.open_prs or []}
-    known = worktrees.bases(checkout, base, base_ref, github.merged_prs)
+    open_prs = {pr.branch: pr for pr in said.open_prs or []}
+    known = worktrees.bases(checkout, base, base_ref, said.merged_prs)
     tasks = []
 
     def add(task: str, branch: Optional[str], folder: Optional[str], merged: Optional[bool]) -> None:
         work, pr = works.get(task, Work()), open_prs.pop(branch, None)
+        issue = started_for.get(branch) or work.issue
         tasks.append({"name": task, "label": worktrees.label(task), "branch": branch, "folder": folder,
-                      "issue": started_for.get(branch) or work.issue, "state": state_of(checkout, work, pr, merged),
+                      "issue": issue, "issue_shown": issue and host.shown(issue),
+                      "state": state_of(checkout, work, pr, merged),
                       "merged": merged, "worker_running": work.building, "made_by_claude": work.built_here,
-                      "pr": pr and {key: pr[key] for key in ("number", "title", "url")}})
+                      "pr": pr and {"number": pr.id, "id": pr.id, "shown": pr.shown, "title": pr.title, "url": pr.url}})
 
     for worktree in worktrees.listed(checkout):
         if not worktrees.is_companion(worktree.name):
             merged = False if worktree.branch in open_prs else worktrees.is_merged(checkout, worktree, known)
             add(worktree.name, worktree.branch, worktree.path, merged)
     for branch in list(open_prs):
-        add(cli.pr_task({"headRefName": branch}), branch, None, False)
+        add(cli.pr_task(branch), branch, None, False)
     here = {task["name"] for task in tasks}
     for task, work in works.items():
         if work.on_it and task not in here:
@@ -178,11 +141,12 @@ def tasks_of(name: str, checkout: str, base: str, base_ref: str, github: Answers
 
 
 def has_origin(checkout: str) -> bool:
-    return os.path.isdir(checkout) and lib.git(["remote", "get-url", "origin"], checkout)[0] == 0
+    return os.path.isdir(checkout) and bool(lib.origins(checkout))
 
 
-def facts(name: str, checkout: str, has_remote: bool, github: Answers) -> dict:
-    """What `suede list --json` says about one project. Only GitHub's answer tells an `origin` on another host."""
+def facts(name: str, checkout: str, has_remote: bool, said: Answers) -> dict:
+    """What `suede list --json` says about one project. `on_github` is from before there was a second host: it says that
+    the project is on one. Only the host's answer tells an `origin` that is on neither."""
     project = {"name": name, "checkout": checkout, "problem": None, "tasks": []}
     if not os.path.isdir(checkout):
         return dict(project, problem="its folder is gone: %s. If it moved, run `suede add` in its new place"
@@ -195,10 +159,12 @@ def facts(name: str, checkout: str, has_remote: bool, github: Answers) -> dict:
     last = versions.newest(lib.git(["tag", "--list"], checkout)[1].splitlines())
     version = manifest.version or last
     return dict(project, base=base, has_origin=has_remote,
-                on_github=has_remote and github.problem != NO_REMOTE, version=version,
+                on_github=has_remote and said.problem != NO_REMOTE, host=host.name(checkout), version=version,
                 versioning=versions.scheme(version, project_settings.versioning(name, checkout) or manifest.versioning),
-                problem=github.problem if has_remote else NO_REMOTE,
-                issues=github.issues, tasks=tasks_of(name, checkout, base, base_ref, github))
+                problem=said.problem if has_remote else NO_REMOTE,
+                issues=said.issues and [{"number": issue.id, "id": issue.id, "shown": issue.shown, "title": issue.title}
+                                        for issue in said.issues],
+                tasks=tasks_of(name, checkout, base, base_ref, said))
 
 
 def standing_in(projects: Dict[str, str]) -> Optional[Tuple[str, str]]:
@@ -211,7 +177,7 @@ def standing_in(projects: Dict[str, str]) -> Optional[Tuple[str, str]]:
 
 
 def overview(only: Optional[str], ask_until: Optional[float]) -> dict:
-    """Asks GitHub until that time, or not at all."""
+    """Asks the host until that time, or not at all."""
     listed = cli.read_projects()
     here = standing_in(listed)
     projects = dict(listed, **({here[0]: here[1]} if here and here[0] not in listed else {}))
@@ -220,14 +186,15 @@ def overview(only: Optional[str], ask_until: Optional[float]) -> dict:
             cli.fail("No project called %s. Try suede list." % only)
         projects = {only: projects[only]}
     reachable = {name: checkout for name, checkout in projects.items() if has_origin(checkout)}
-    github, trouble = asked(reachable, ask_until) if ask_until and reachable else ({}, None)
+    said, trouble = asked(reachable, ask_until) if ask_until and reachable else ({}, None)
     with concurrent.futures.ThreadPoolExecutor(AT_ONCE) as pool:
-        found = list(pool.map(lambda item: facts(*item, item[0] in reachable, github.get(item[0], Answers())),
+        found = list(pool.map(lambda item: facts(*item, item[0] in reachable, said.get(item[0], Answers())),
                               sorted(projects.items())))
-    root, chosen = lib.repo_root(os.getcwd()), answers.read()
+    root, chosen, suede = lib.repo_root(os.getcwd()), answers.read(), identity.recorded()
     return {"projects": [dict(project, listed=project["name"] in listed) for project in found],
             "here": here and {"project": here[0], "task": None if os.path.realpath(root) == os.path.realpath(here[1])
                               else os.path.basename(root)},
+            "suede_on_tangled": suede and {"handle": suede.handle, "did": suede.did},
             "home": lib.AT_HOME, "github": trouble, "terminal": chosen.get("terminal"),
             "backup": bool(chosen.get("backup")), "signs_commits": bool(chosen.get("sign_commits"))}
 
@@ -250,7 +217,7 @@ def line_of(project: dict, width: int) -> str:
 
 
 def cmd_list(args) -> None:
-    ask_until = None if args.local else time.monotonic() + GITHUB_SECONDS
+    ask_until = None if args.local else time.monotonic() + HOST_SECONDS
     if args.local_first:
         print(json.dumps(overview(args.project, None)), flush=True)
     found = overview(args.project, ask_until)
@@ -270,16 +237,6 @@ def cmd_list(args) -> None:
 # Filing an issue
 
 
-def existing_issue(root: str, title: str) -> Optional[dict]:
-    open_issues = cli.gh_read(["issue", "list", "--state", "open", "--limit", cli.EVERY_ISSUE, "--json",
-                               "number,title,url"], root, "issue not filed")
-    return next((issue for issue in open_issues if issue["title"] == title), None)
-
-
-def can_push(root: str, subject: str) -> bool:
-    return cli.gh_read(["repo", "view", "--json", "viewerPermission"], root, subject)["viewerPermission"] in WRITERS
-
-
 def cmd_issue(args) -> None:
     if lib.in_claude_session():
         cli.refuse_in_worker("issue")
@@ -297,32 +254,31 @@ def cmd_issue(args) -> None:
     root = projects[args.project]
     if not os.path.isdir(root):
         cli.fail("%s's folder is gone: %s; nothing was filed" % (args.project, root))
-    issue = existing_issue(root, title)
-    filed = issue is None
-    if filed:
-        if not args.visible_to_others and not can_push(root, "issue not filed"):
-            cli.needs_a_yes("%s belongs to someone else, so the issue will be visible to others there."
-                            % args.project, "--visible-to-others")
-        with tempfile.NamedTemporaryFile("w", suffix=".md") as body:
-            url = cli.gh_output(["issue", "create", "--title", title, "--body-file", body.name], root,
-                                "issue not filed").strip()
-        issue = {"number": int(url.rsplit("/", 1)[-1]), "url": url}
+    with cli.explained("issue not filed"):
+        issue = next((issue for issue in host.open_issues(root) if issue.title == title), None)
+        filed = issue is None
+        if filed:
+            if not args.visible_to_others and not host.can_push(root):
+                cli.needs_a_yes("%s belongs to someone else, so the issue will be visible to others there."
+                                % args.project, "--visible-to-others")
+            with tempfile.NamedTemporaryFile("w", suffix=".md") as body:
+                issue = host.create_issue(root, title, body.name)
     if args.json:
-        print(json.dumps({"number": issue["number"], "url": issue["url"], "filed": filed}))
+        print(json.dumps({"number": issue.id, "id": issue.id, "shown": issue.shown, "url": issue.url,
+                          "filed": filed}))
     elif filed:
-        print("\u2713 Filed %s issue #%d: %s\n%s" % (args.project, issue["number"], title, issue["url"]))
+        print("\u2713 Filed %s issue %s: %s\n%s" % (args.project, issue.shown, title, issue.url))
     else:
-        print("%s issue #%d already has that title, so nothing was filed.\n%s"
-              % (args.project, issue["number"], issue["url"]))
+        print("%s issue %s already has that title, so nothing was filed.\n%s" % (args.project, issue.shown, issue.url))
 
 
 def register(add) -> None:
     listing = add("list", cmd_list, "print each project's version, open issues and work in progress", "ls")
     listing.add_argument("--json", action="store_true", help="also each task's branch, folder, issue and state")
     listing.add_argument("--project", help="only this project")
-    listing.add_argument("--local", action="store_true", help="only what this Mac knows, without asking GitHub")
+    listing.add_argument("--local", action="store_true", help="only what this Mac knows, without asking any host")
     listing.add_argument("--local-first", action="store_true",
-                         help="with --json: a line with what this Mac knows, and then one with GitHub's answer")
+                         help="with --json: a line with what this Mac knows, and then one with the hosts' answers")
 
     issue = add("issue", cmd_issue, "file an issue with only a title, unless an open one has that title")
     issue.add_argument("project")

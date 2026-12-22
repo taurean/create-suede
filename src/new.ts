@@ -1,24 +1,30 @@
 import { existsSync } from 'node:fs';
+import type { Flags } from './args.ts';
 import { askText, choose } from './ask.ts';
-import { bootstrapSteps } from './bootstrap.ts';
+import { bootstrapSteps, type Home } from './bootstrap.ts';
 import type { Context } from './context.ts';
-import { isInstalled } from './exec.ts';
 import { isUsable } from './locked-copy.ts';
 import { moveTo } from './move.ts';
 import { findMissingTools, REQUIRED_TOOLS } from './preflight.ts';
+import {
+	addOnGitHub,
+	askInstead,
+	askPlace,
+	fillOnTangled,
+	readHost,
+	type Place
+} from './new-repository.ts';
 import { projectDirFor, validateProjectName } from './project-name.ts';
 import { readOverview } from './projects.ts';
-import { createRemote, type Visibility } from './remote.ts';
-import { paint, sayDone, tildify, whileWorking, wordmark } from './style.ts';
+import { sayDone, tildify, whileWorking, wordmark } from './style.ts';
+import * as tangled from './tangled-remote.ts';
 import { resolveLatestTag } from './template.ts';
 import { defaultVersion, VERSIONING_CHOICES } from './versioning.ts';
 
 export const NEW_USAGE = 'Creates ~/Developer/<name> from the latest suede release.';
 
 const MISSING =
-	'suede new asks for a name, a purpose, how versions work and a GitHub repository. Run it in your own terminal.';
-
-type RemoteChoice = Visibility | 'none';
+	'suede new asks for a name, a purpose, how versions work and a repository. Run it in your own terminal.';
 
 function validateDestination(name: string): string | undefined {
 	const nameError = validateProjectName(name);
@@ -27,23 +33,29 @@ function validateDestination(name: string): string | undefined {
 	return existsSync(projectDir) ? `${tildify(projectDir)} already exists.` : undefined;
 }
 
-async function askRemote(context: Context): Promise<RemoteChoice> {
-	if (!(await isInstalled('gh'))) {
-		console.log('gh is not installed, so no GitHub repository will be created.');
-		return 'none';
+/** Makes the repository for the place, if that is on Tangled. Gives the place, which can be another one then. */
+async function makeOnTangled(
+	context: Context,
+	name: string,
+	place: Place | undefined
+): Promise<{ place?: Place; made?: tangled.NewRepository }> {
+	if (place?.host !== 'Tangled') return { place };
+	const make = async () => {
+		const login = await tangled.signedIn();
+		await tangled.requireFree(login, name);
+		return tangled.createRepository(login, name, place.visibility);
+	};
+	try {
+		return { place, made: await whileWorking('Creating the repository on Tangled', make) };
+	} catch (error) {
+		if (error instanceof tangled.PrivateRefused) {
+			return { place: await askInstead(context, MISSING) };
+		}
+		throw error;
 	}
-	return choose<RemoteChoice>(context, {
-		message: 'GitHub repository?',
-		missing: MISSING,
-		options: [
-			{ value: 'private', label: 'Private' },
-			{ value: 'public', label: 'Public', hint: 'anyone can see it' },
-			{ value: 'none', label: 'None', hint: 'add a remote later' }
-		]
-	});
 }
 
-export async function runNew(context: Context, [given]: string[]): Promise<void> {
+export async function runNew(context: Context, [given]: string[], flags: Flags): Promise<void> {
 	const missing = await findMissingTools();
 	if (missing.length > 0) {
 		const lines = missing.map((tool) => `${tool}: ${REQUIRED_TOOLS[tool]}`);
@@ -51,6 +63,7 @@ export async function runNew(context: Context, [given]: string[]): Promise<void>
 	}
 	const problem = given === undefined ? undefined : validateDestination(given);
 	if (problem) throw new Error(problem);
+	const host = await readHost(flags);
 	if (context.canAsk) console.log(`\n${wordmark()}\n`);
 
 	const name =
@@ -70,45 +83,39 @@ export async function runNew(context: Context, [given]: string[]): Promise<void>
 		missing: MISSING,
 		options: VERSIONING_CHOICES
 	});
-	const remote = await askRemote(context);
+	const wanted = await askPlace(context, host, MISSING);
 
 	const projectDir = projectDirFor(name);
 	const { tag, commit } = await whileWorking('Finding the latest suede release', () =>
 		resolveLatestTag(context.template)
 	);
+	const { place, made } = await makeOnTangled(context, name, wanted);
+	const home: Home = {
+		host: place?.host === 'GitHub' ? 'github' : 'tangled',
+		objectFormat: made?.objectFormat
+	};
 	const version = defaultVersion(versioning);
 	const fields = { name, version, versioning, description, suedeTag: tag };
-	for (const { title, run } of bootstrapSteps(context, projectDir, fields, commit)) {
+	for (const { title, run } of bootstrapSteps(context, projectDir, fields, commit, home)) {
 		await whileWorking(title, run).catch((error: Error) => {
 			const leftover = existsSync(projectDir)
 				? `\n\nWhat was made so far is in ${tildify(projectDir)}.`
 				: '';
-			throw new Error(`${title} failed: ${error.message}${leftover}`, { cause: error });
+			const empty = made ? `\n${made.url} is there too, and empty.` : '';
+			throw new Error(`${title} failed: ${error.message}${leftover}${empty}`, { cause: error });
 		});
 	}
 	sayDone(`Created ${name} from suede ${tag}`);
-	if (remote !== 'none') await addRemote(projectDir, name, remote);
-
 	const isListed = isUsable(context);
+	const overview = isListed ? await readOverview(context, { project: name }) : undefined;
+	if (made) await fillOnTangled(projectDir, made, overview?.suede_on_tangled ?? null);
+	else if (place) await addOnGitHub(projectDir, name, place.visibility);
+
 	if (!isListed) {
 		console.log(`To have it on your list, run suede setup, then suede add ${tildify(projectDir)}`);
 	}
 	await moveTo(context, projectDir, {
 		arrived: `You're in ${name}`,
-		terminal: isListed ? (await readOverview(context, { project: name })).terminal : 'off'
+		terminal: overview?.terminal ?? 'off'
 	});
-}
-
-async function addRemote(projectDir: string, name: string, visibility: Visibility): Promise<void> {
-	try {
-		const url = await whileWorking('Creating the GitHub repository', () =>
-			createRemote(projectDir, name, visibility)
-		);
-		sayDone(`Created ${url}`);
-	} catch (error) {
-		const { message } = error as Error;
-		console.error(
-			`${paint('yellow', 'The GitHub repository could not be created:')}\n${message}\n\nThe project itself is fine; add a remote later.`
-		);
-	}
 }
