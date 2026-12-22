@@ -36,11 +36,10 @@ class FailureTest(unittest.TestCase):
                             "a pull request for branch \"worktree-connection-refused\" already exists")
 
     def test_a_call_that_takes_too_long_is_offline_and_a_missing_program_is_named(self):
-        host.name(".")  # which asks git once
         for error, kind in ((github.subprocess.TimeoutExpired("gh", 3), host.Offline),
                             (FileNotFoundError("gh"), host.NotInstalled)):
             with mock.patch("subprocess.run", side_effect=error), self.assertRaises(kind):
-                host.open_issues(".")
+                github.open_issues(".", 1, 3)
 
     def test_an_answer_that_is_no_json_or_lacks_a_field_is_unreadable(self):
         for printed in ("", "<html>", '[{"number": 5, "title": "Dates"}]'):

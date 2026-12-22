@@ -52,8 +52,9 @@ class IdentityTest(StandardTest):
         return lib.read_state("tasks")[task_id]
 
     def screen(self, command, cwd, session_id):
-        return guard.screen({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd,
-                             "session_id": session_id, "transcript_path": transcript(cwd)})
+        with mock.patch.dict(os.environ, {"SUEDE_ACTS_AS": "suede"}):
+            return guard.screen({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": cwd,
+                                 "session_id": session_id, "transcript_path": transcript(cwd)})
 
     def body(self, worktree, text="**Pass**: reviewed.\n"):
         path = os.path.join(worktree, "verdict.md")

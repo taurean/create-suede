@@ -353,8 +353,9 @@ class GuardTest(NightStateTest):
     """A variable set before `suede` could give it another session id, and so hide the night session from its rules."""
 
     def screened(self, session_id, command):
-        return guard.check({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": lib.STATE_DIR,
-                            "session_id": session_id})
+        with mock.patch.dict(os.environ, {"SUEDE_ACTS_AS": "suede"}):
+            return guard.check({"tool_name": "Bash", "tool_input": {"command": command}, "cwd": lib.STATE_DIR,
+                                "session_id": session_id})
 
     def test_the_night_session_runs_suede_with_nothing_in_front_of_it(self):
         begin(NIGHT_SESSION, BEGAN)

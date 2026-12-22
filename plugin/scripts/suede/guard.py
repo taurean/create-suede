@@ -11,7 +11,7 @@ import shlex
 import tempfile
 from typing import List, Optional
 
-from . import attestation, cli, lib, night
+from . import attestation, cli, identity, lib, night, tangled_login
 from .secret_files import secret_in
 
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
@@ -23,7 +23,17 @@ RUNNERS_ONE = {"npx", "bunx", "pnpx", "uvx"}
 RUNNERS_TWO = {("pnpm", "dlx"), ("pnpm", "exec"), ("npm", "exec"), ("npm", "x"), ("yarn", "dlx"),
                ("yarn", "exec"), ("uv", "run"), ("poetry", "run"), ("bundle", "exec"),
                ("mise", "exec"), ("mise", "x"), ("pipx", "run")}
+ASSIGNMENT = re.compile(r"[A-Za-z_]\w*\+?=")
 OPERATORS = {";", "&&", "||", "|", "|&", "&", "(", ")", "}"}
+ENV_VALUE_FLAGS = {"-u", "--unset", "-C", "--chdir", "-P"}
+# What can give a variable of the shell another value, or none, besides `NAME=value`.
+SETTERS = {"export", "unset", "declare", "typeset", "local", "readonly", "integer", "float", "read", "printf", "for",
+           "getopts", "mapfile", "readarray", "vared"}
+MARKED = "%s=%s" % (identity.SWITCH, identity.SUEDE)
+NAMES_THE_MARK = re.compile(r"(-u|--unset=)?%s(\+?=.*)?" % identity.SWITCH, re.S)
+# Wrappers that start a program without the environment, or that take a whole command as one word.
+CLEARS_ENVIRONMENT = {"env": re.compile(r"-|-[a-zA-Z]*[iS].*|--(ignore-environment|split-string).*", re.S),
+                      "exec": re.compile(r"-[al]*c.*")}
 
 RELEASE = {
     "npm": {"publish", "unpublish", "deprecate", "owner", "access", "token", "adduser", "login"},
@@ -79,6 +89,31 @@ GH_BLOCKED = {
 }
 GH_API_WRITE_FLAGS = {"-f", "-F", "--field", "--raw-field", "--input"}
 
+TANGLED_VALUE_FLAGS = {"-R", "--repo", "-u", "--user", "--appview", "--web-url", "--color", "--config", "--config-file",
+                       "--knot-url", "--spindle-url", "--oauth-client-id", "--plc-url"}
+TANGLED_NOUNS = {"pr": "pull", "prs": "pull", "repository": "repo", "collab": "collaborator", "attest": "attestation"}
+TANGLED_READS = {"list", "ls", "view", "show", "status", "logs", "dir", "help"}
+TANGLED_TICKET_WRITES = {"create", "new", "edit", "label", "assign", "close", "reopen"}
+# What a session may do besides reading. Every other command of these is refused, so that an alias or a command that is
+# new is too.
+TANGLED_ALLOWED = {
+    "issue": TANGLED_TICKET_WRITES, "pull": TANGLED_TICKET_WRITES | {"resubmit"}, "label": {"create", "new", "edit"},
+    "pipeline": {"trigger", "cancel", "retry", "rerun"}, "reaction": {"create", "new"}, "repo": {"fork", "set-default"},
+    "attestation": {"pending"}, "event": {"listen"},
+    "auth": set(), "git": set(), "comment": set(), "secret": set(), "artifact": set(), "collaborator": set(),
+}
+TANGLED_REASONS = {
+    "auth": "credentials are the user's to manage",
+    "git": "this prints a credential",
+    "comment": "a posted comment may be a recorded verdict; `suede` posts those",
+    "secret": "repository secrets are the user's to manage",
+    "artifact": "publishing a release sends work outside, and deleting one is permanent",
+    "collaborator": "who may push is the user's to decide",
+    "repo": "repository changes are the user's to make",
+    ("pull", "merge"): GH_BLOCKED["pr", "merge"],
+    ("pipeline", "approve"): "approving a pipeline is the user's decision",
+}
+
 KEYCHAIN_SUBCOMMANDS = {"find-generic-password", "find-internet-password", "dump-keychain", "export"}
 
 ORCHESTRATOR_ONLY = {"dispatch", "merge", "automerge", "work", "drift", "night"}
@@ -115,7 +150,8 @@ BACKTICK = re.compile(r"`([^`]*)`")
 RAW_FALLBACK = [
     (re.compile(r"\bgit\b[^;&|\n]*\bpush\b[^;&|\n]*(\s-f\b|--force|--mirror|--delete|\b(main|master)\b)"),
      "a push to a protected branch or a forced push"),
-    (re.compile(r"\bgh\s+pr\s+merge\b"), "a direct PR merge"),
+    (re.compile(r"\bgh\s+pr\s+merge\b|\btangled\b[^;&|\n]*\smerge\b"), "a direct PR merge"),
+    (re.compile(r"\b%s\b(?!=%s\b)" % (identity.SWITCH, identity.SUEDE)), "a change of who `suede` acts for"),
     (re.compile(r"\b(sudo|doas)\s"), "privilege elevation"),
     (re.compile(r"\b(npm|pnpm|yarn|bun|cargo)\s+publish\b"), "a package publish"),
 ]
@@ -127,22 +163,24 @@ def under(path: str, root: str) -> bool:
 
 
 class Scope:
-    """Where a command runs: `cwd` follows `cd`; `workspace`, `worker`, `started` and `night` stay with the session.
+    """Where a command runs: `cwd` follows `cd`; `workspace`, `worker`, `started`, `night` and `marked` stay with the
+    session.
 
-    `started` is the transcript folder Claude Code named after the directory the session started in, and `night` says
-    whether it is a night session."""
+    `started` is the transcript folder Claude Code named after the directory the session started in, `night` says
+    whether it is a night session, and `marked` whether its environment says that Suede acts in it."""
 
     def __init__(self, cwd: str, scratchpad: Optional[str] = None, workspace: Optional[str] = None,
-                 worker: bool = False, started: str = "", night: bool = False):
+                 worker: bool = False, started: str = "", night: bool = False, marked: bool = True):
         self.cwd = cwd
         self.scratchpad = scratchpad
         self.workspace = workspace or os.path.realpath(lib.repo_root(cwd) or cwd)
         self.worker = worker
         self.started = started
         self.night = night
+        self.marked = marked
 
     def moved(self, cwd: str) -> "Scope":
-        return Scope(cwd, self.scratchpad, self.workspace, self.worker, self.started, self.night)
+        return Scope(cwd, self.scratchpad, self.workspace, self.worker, self.started, self.night, self.marked)
 
     def deletable_roots(self) -> List[str]:
         return [self.workspace] + TEMP_ROOTS + ([self.scratchpad] if self.scratchpad else [])
@@ -318,6 +356,60 @@ def check_gh(args: List[str]) -> Optional[str]:
     return None
 
 
+def tangled_words(args: List[str]) -> List[str]:
+    words, index = [], 0
+    while index < len(args):
+        if args[index] in TANGLED_VALUE_FLAGS or re.fullmatch(r"-[qv]+[Ru]", args[index]):
+            index += 1
+        elif not args[index].startswith("-"):
+            words.append(args[index])
+        index += 1
+    return words
+
+
+def check_tangled(args: List[str]) -> Optional[str]:
+    words = [TANGLED_NOUNS.get(word, word) for word in tangled_words(args)]
+    # `tangled` takes the plural of each of these as well.
+    kinds = [word[:-1] if word[:-1] in TANGLED_ALLOWED else word for word in words[:2]]
+    if kinds[:1] == ["util"] or kinds == ["repo", "collaborator"]:
+        words, kinds = words[1:], kinds[1:]
+    kind, verb = (kinds + [None])[0], (words[1:] + [None])[0]
+    if kind == "api":
+        return check_tangled_api(args)
+    if verb is None or verb in TANGLED_READS or verb in TANGLED_ALLOWED.get(kind, {verb}):
+        return None
+    if (kind, verb) in (("repo", "create"), ("repo", "new")):
+        return None if option_values(args, {"--visibility"}) == ["private"] else \
+            "`tangled repo create` without `--visibility private` would publish code"
+    otherwise = "deleting is permanent" if verb in ("delete", "rm") else "it is not among what a session may do"
+    return "`tangled %s %s`: %s" % (kind, verb, TANGLED_REASONS.get((kind, verb)) or TANGLED_REASONS.get(kind, otherwise))
+
+
+def check_tangled_api(args: List[str]) -> Optional[str]:
+    for position, arg in enumerate(args):
+        given = re.fullmatch(r"(?:--method|-[qv]*X)=?(.*)", arg)
+        if given and (given.group(1) or "".join(args[position + 1:position + 2])).lower() != "get":
+            return "`tangled util api` with a write method bypasses the Suede gates"
+    return None
+
+
+def tangled_logins() -> List[str]:
+    """The folders with Suede's login on Tangled, also while `suede setup` makes a new one, and with the person's."""
+    state = os.environ.get("XDG_STATE_HOME") or os.path.join(lib.HOME, ".local", "state")
+    return [identity.login_folder(), tangled_login.staging_folder(),
+            os.environ.get("TANGLED_STATE_DIR") or os.path.join(state, "tangled")]
+
+
+def in_tangled_login(path: str, cwd: str) -> bool:
+    place = os.path.realpath(os.path.join(cwd, os.path.expandvars(os.path.expanduser(path))))
+    return any(under(place, folder) for folder in tangled_logins())
+
+
+def names_tangled_login(word: str, cwd: str) -> bool:
+    """Whether a word of a command is a path in one of those folders, also as `NAME=<path>` or `<<path>`."""
+    return in_tangled_login(re.sub(r"^([\w-]+=|\d*[<>]+)", "", word), cwd)
+
+
 def sends_data(name: str, arg: str) -> bool:
     if arg in CURL_SEND_FLAGS or arg.split("=", 1)[0] in CURL_SEND_FLAGS:
         return True
@@ -341,13 +433,17 @@ def check_transfer(name: str, args: List[str]) -> Optional[str]:
     return None
 
 
-def suede_subcommand(name: str, args: List[str]) -> Optional[str]:
+def suede_arguments(name: str, args: List[str]) -> Optional[List[str]]:
+    """What `suede` is given, or None when this does not run it."""
     if name.startswith("python"):
         scripts = [index for index, arg in enumerate(args) if os.path.basename(arg) == "suede"]
-        if not scripts:
-            return None
-        args = args[scripts[0] + 1:]
-    elif name not in SUEDE_PROGRAMS:
+        return args[scripts[0] + 1:] if scripts else None
+    return args if name in SUEDE_PROGRAMS else None
+
+
+def suede_subcommand(name: str, args: List[str]) -> Optional[str]:
+    args = suede_arguments(name, args)
+    if args is None:
         return None
     words = non_flags(args[2:] if args[:1] == ["--root"] else args)
     return words[0] if words else None
@@ -400,25 +496,44 @@ def strip_prefix(argv: List[str]) -> List[str]:
     while argv:
         head = argv[0]
         name = os.path.basename(head)
-        if head in KEYWORDS or re.match(r"^[A-Za-z_]\w*=", head):
+        if head in KEYWORDS or ASSIGNMENT.match(head):
             argv = argv[1:]
         elif name in WRAPPERS:
             argv = argv[1:]
-            while argv and (argv[0].startswith("-") or re.match(r"^[A-Za-z_]\w*=", argv[0])
+            while argv and (argv[0].startswith("-") or ASSIGNMENT.match(argv[0])
                             or (name in ("timeout", "xargs") and re.match(r"^(\d+(\.\d+)?[smhd]?|\{\})$", argv[0]))):
-                argv = argv[1:]
+                argv = argv[2 if name == "env" and argv[0] in ENV_VALUE_FLAGS else 1:]
         else:
             break
     return argv
 
 
+def changes_who_acts(before: List[str], argv: List[str]) -> bool:
+    """Whether a command gives the mark of Claude's sessions another value, removes it, or runs `suede` without it.
+    `before` is what stands before the program, which `argv` starts with."""
+    settable = before + (argv if argv and os.path.basename(argv[0]) in SETTERS else [])
+    if any(NAMES_THE_MARK.fullmatch(word) and word != MARKED for word in settable):
+        return True
+    wrappers = {os.path.basename(word) for word in before}
+    return re.search(r"\bsuede\b", " ".join(before + argv)) is not None and any(
+        name in wrappers and any(map(flag.fullmatch, before)) for name, flag in CLEARS_ENVIRONMENT.items())
+
+
 def check_argv(argv: List[str], scope: Scope) -> Optional[str]:
     given, argv = argv, strip_prefix(list(argv))
+    if changes_who_acts(given[:len(given) - len(argv)], argv):
+        return ("%s says that Suede acts in this session, and not the person. Only the person's own terminal goes "
+                "without it" % MARKED)
+    if any(names_tangled_login(word, scope.cwd) for word in given):
+        return "a folder with a login on Tangled holds credentials; this command names one"
     if not argv:
         return None
     name, args = os.path.basename(argv[0]), argv[1:]
     words = non_flags(args)
 
+    if suede_arguments(name, args) is not None and not scope.marked:
+        return ("this session lacks %s, so `suede` would act as the person. `suede update` puts it into Claude's "
+                "settings, which the person runs; then start this session again" % MARKED)
     subcommand = suede_subcommand(name, args)
     if scope.worker and subcommand in ORCHESTRATOR_ONLY:
         return ("`suede %s` is the orchestrator's: a worker session cannot start, merge or brief other sessions"
@@ -459,6 +574,8 @@ def check_argv(argv: List[str], scope: Scope) -> Optional[str]:
         return check_git(args, scope.cwd)
     if name == "gh":
         return check_gh(args)
+    if name == "tangled":
+        return check_tangled(args)
     if name == "rm" or name == "rmdir" or name == "unlink":
         return check_rm(args, scope)
     if name == "find":
@@ -533,6 +650,8 @@ def check_file_tool(tool: str, path: str) -> Optional[str]:
     reason = secret_in(path)
     if reason:
         return "%s; `%s` is off limits" % (reason, path)
+    if in_tangled_login(path, os.getcwd()):
+        return "`%s` holds a login on Tangled; it is off limits" % path
     if tool == "Read":
         return None
     resolved = os.path.realpath(os.path.expanduser(path))
@@ -583,7 +702,8 @@ def check(event: dict) -> Optional[str]:
     started = os.path.basename(os.path.dirname(event.get("transcript_path") or ""))
     if tool == "Bash":
         scope = Scope(cwd, event.get("scratchpad_dir"), worker=worker_session(event, cwd), started=started,
-                      night=night.is_night_session(event.get("session_id")))
+                      night=night.is_night_session(event.get("session_id")),
+                      marked=os.environ.get(identity.SWITCH) == identity.SUEDE)
         return check_command(tool_input.get("command", ""), scope)
     if tool in ("Read", "Edit", "Write", "NotebookEdit"):
         path = tool_input.get("file_path") or tool_input.get("notebook_path") or ""

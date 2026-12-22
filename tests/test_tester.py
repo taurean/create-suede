@@ -106,8 +106,9 @@ class TesterTest(ScratchRepo):
             body.flush()
             line = command or "/usr/local/suede/bin/suede verdict %s --pr %d --body-file %s%s%s" % (
                 result, pr, body.name, " --raise" if raised else "", " --repo " + repo if repo else "")
-            self.screened = guard.screen({"tool_name": "Bash", "tool_input": {"command": line}, "cwd": caller,
-                                          "session_id": session_id, "transcript_path": transcript(caller)})
+            with mock.patch.dict(os.environ, {"SUEDE_ACTS_AS": "suede"}):
+                self.screened = guard.screen({"tool_name": "Bash", "tool_input": {"command": line}, "cwd": caller,
+                                              "session_id": session_id, "transcript_path": transcript(caller)})
             output_of(cli.cmd_verdict, types.SimpleNamespace(result=result, pr=pr, body_file=body.name, repo=repo,
                                                              raised=raised))
         return posted
