@@ -131,6 +131,15 @@ class CrashTest(unittest.TestCase):
         os._exit(0)
 """
 
+CALLING_TANGLED = """import subprocess
+import unittest
+
+
+class CloneTest(unittest.TestCase):
+    def test_that_makes_do_without_it(self):
+        self.assertNotEqual(subprocess.run(["tangled", "--version"]).returncode, 0)
+"""
+
 NEVER_ENDING = """import os
 import subprocess
 import time
@@ -195,6 +204,7 @@ class RunnerTest(unittest.TestCase):
         shutil.copy(os.path.join(TESTS, "..", PRODUCT, "checks.py"), os.path.join(cls.scoped, PRODUCT))
         os.makedirs(os.path.join(cls.scoped, "bin"))
         open(os.path.join(cls.scoped, "bin", "suede"), "w").close()
+        cls.calling = cls.project(tmp.name, "calling", {"test_clone.py": CALLING_TANGLED, "test_orders.py": PASSING})
         cls.never_ending = cls.project(tmp.name, "never-ending", {"test_hanging.py": NEVER_ENDING})
 
     @staticmethod
@@ -294,6 +304,13 @@ class RunnerTest(unittest.TestCase):
         self.assertRegex(proc.stdout, r"FAIL: tests/test_crash\.py\n(.*\n)*.*the parser gave up\n")
         self.assertIn("tests/test_crash.py", [case.get("name") for case in self.report(self.crashing).iter("testcase")
                                               if case.find("failure") is not None])
+
+    def test_a_file_that_starts_tangled_fails_the_run_though_its_tests_pass(self):
+        proc = run(self.calling)
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertIn("FAIL: tests/test_clone.py\nit started the program `tangled`, which Suede does not use:\n"
+                      "tangled --version\n", proc.stdout)
+        self.assertNotIn("FAIL: tests/test_orders.py", proc.stdout)
 
     def test_two_failing_files_are_shown_one_after_the_other_at_the_end(self):
         proc = run(self.two_failing)
