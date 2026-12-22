@@ -132,4 +132,7 @@ You are signed in to Tangled as ada.example. Repositories of the organisation st
   attic     empty, and Suede may not push until you ./let-suede-in attic
   vault     private
   dusty     holds other history, and Suede may not push
-  loft      empty, and hashes with sha256`);
+  loft      empty, and hashes with sha256
+
+Run from a Claude session, a message about Suede's access names both ways to let it in, because
+Suede acts there and may not look at your logins. A person's terminal names the one that applies.`);
