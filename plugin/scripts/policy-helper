@@ -1,0 +1,9 @@
+#!/bin/sh -p
+# Claude Code runs this at the start of every session, and refuses to start when it fails: every doubt answers `{}`,
+# which keeps the managed settings file. `-p` and `env -i` keep the caller's environment out of the answer.
+answer=$(/usr/bin/env -i /usr/bin/python3 -IB "${0%/*}/suede/passes.py" "$@" 2>/dev/null)
+code=$?
+if [ "$1" = here ]; then exit $code; fi
+if [ $code != 0 ] || [ -z "$answer" ]; then answer='{}'; fi
+printf '%s\n' "$answer"
+exit 0

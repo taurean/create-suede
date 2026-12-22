@@ -1,4 +1,6 @@
 #!/bin/sh
+# Stands down for git that a rogue-mode session runs.
+if /usr/local/suede/plugin/scripts/policy-helper here 2>/dev/null; then exit 0; fi
 protected=$(python3 -c 'import json; print(" ".join(json.load(open("suede.json")).get("protected_branches") or ["main"]))' 2>/dev/null || echo "main master")
 zero=0000000000000000000000000000000000000000
 

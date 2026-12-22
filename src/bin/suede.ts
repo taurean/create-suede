@@ -14,9 +14,10 @@ import { readContext } from './read-context.ts';
 const EVERY_FLAG = new Set(Object.values(COMMANDS).flatMap(({ flags = {} }) => Object.keys(flags)));
 
 async function runOwn(context: Context, name: string, command: Command, argv: string[]) {
+	const passedOn = command.passesOn && !['--help', '-h'].includes(argv[0] ?? '');
 	const { words, flags } = readArguments(
 		name,
-		argv,
+		passedOn ? [] : argv,
 		Object.fromEntries(Object.entries(command.flags ?? {}).map(([flag, { kind }]) => [flag, kind])),
 		EVERY_FLAG,
 		command.words
@@ -30,7 +31,7 @@ async function runOwn(context: Context, name: string, command: Command, argv: st
 	}
 	// `new` also works for someone who has not set Suede up, and `release` uses nothing of it.
 	if (name !== 'release' && (name !== 'new' || isSetUp(context))) requireCurrent(context);
-	await command.run(context, words, flags);
+	await command.run(context, passedOn ? argv : words, flags);
 }
 
 async function main(argv: string[]): Promise<void> {
