@@ -80,6 +80,7 @@ describe('whether a repository has room for a project', { tags: ['slow'] }, () =
 			{
 				...{ path: `studio.example/${basename(address)}`, url: '', address, owner: undefined },
 				...{
+					otherLogins: [],
 					isNew: false,
 					isPrivate: false,
 					hasSpindle: true,

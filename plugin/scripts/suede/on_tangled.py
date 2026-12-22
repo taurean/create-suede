@@ -3,7 +3,7 @@ runs `suede on-tangled <what>` and reads the JSON that it prints."""
 import json
 from typing import List, Optional
 
-from . import cli, identity, tangled, tangled_client, tangled_session
+from . import cli, git_access, identity, tangled, tangled_client, tangled_login, tangled_session
 from .host_types import Failure, NoAccess, SignedOut
 
 # Tangled's own, which runs a repository's CI. Without one that a repository names, nothing does.
@@ -36,7 +36,8 @@ def look_up(args) -> Optional[dict]:
 
 
 def create(args) -> dict:
-    """`ci_trouble` says why no CI runs for a private repository yet, and what has it run."""
+    """`ci_trouble` says why no CI runs for a private repository yet, and what has it run. `let_in` names the person's
+    other accounts that became collaborators."""
     owner, _, name = args.repository.partition("/")
     client = tangled_client.Client(tangled_session.acting(owner))
     if owner not in (client.session.did, client.session.held()["handle"]):
@@ -49,7 +50,26 @@ def create(args) -> dict:
             client.declare(held)
         except Failure as failure:
             trouble = "%s. To have CI run, choose the spindle again at %s" % (failure, tangled.ci_settings(args.repository))
-    return {"path": args.repository, "url": "%s/%s" % (tangled.WEB, args.repository), "ci_trouble": trouble}
+    return {"path": args.repository, "url": "%s/%s" % (tangled.WEB, args.repository), "ci_trouble": trouble,
+            "let_in": _let_the_key_in(client, held, args.repository)}
+
+
+def _let_the_key_in(client: tangled_client.Client, held: tangled_client.Repository, path: str) -> List[str]:
+    """Git goes there with the person's ssh key, which may be on another account of theirs than the organisation's that
+    owns the repository. Makes those collaborators one by one, until git may push."""
+    let_in: List[str] = []
+    others = [login for login in tangled_session.logins() if login.did != client.session.did and not login.has_ended]
+    with tangled_login.project_at("git@tangled.org:" + path) as folder:
+        for login in others:
+            try:
+                git_access.check_push(folder)
+                break
+            except git_access.Failure as failure:
+                if failure.cause not in (git_access.REFUSED, git_access.MISSING):
+                    break  # the push that follows says it
+            client.let_in(held, login.did)
+            let_in.append(login.handle)
+    return let_in
 
 
 def invite(args) -> dict:

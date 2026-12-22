@@ -1,6 +1,7 @@
 """The logins on Tangled: Suede's own, as `suede setup --tangled` makes it and `suede doctor` checks it, and the person's,
 as `suede login` makes it. Neither command has a part in the other's login, git settings or keys.
 """
+import contextlib
 import os
 import re
 import shlex
@@ -8,7 +9,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Callable, List, NamedTuple, NoReturn, Optional, Tuple
+from typing import Callable, Iterator, List, NamedTuple, NoReturn, Optional, Tuple
 
 from . import git_access, host_choice, identity, lib, tangled, tangled_session
 from .host_types import Failure, Offline, SignedOut
@@ -256,7 +257,14 @@ def trouble_in(checkout: str) -> Optional[str]:
 
 
 def asked_at(address: str, object_format: str) -> Tuple[Optional[str], bool]:
-    """What `asked_of_suede` finds for a project with this `origin`, asked from a repository of its own."""
+    """What `asked_of_suede` finds for a project with this `origin`."""
+    with project_at(address, object_format) as folder:
+        return asked_of_suede(folder)
+
+
+@contextlib.contextmanager
+def project_at(address: str, object_format: str = "sha1") -> Iterator[str]:
+    """An empty project with this `origin`, to ask about it from."""
     with tempfile.TemporaryDirectory(prefix="suede-reach-") as folder:
         for command in (["init", "--quiet", "--template=", "--object-format=" + object_format],
                         ["remote", "add", "origin", address]):
@@ -264,4 +272,4 @@ def asked_at(address: str, object_format: str) -> Tuple[Optional[str], bool]:
         # A knot of one's own has an address that does not say that it is Tangled's.
         lib.replace_file(os.path.join(folder, lib.CONTRACT_FILE),
                          lib.json_text({host_choice.SETTING: host_choice.TANGLED}))
-        return asked_of_suede(folder)
+        yield folder

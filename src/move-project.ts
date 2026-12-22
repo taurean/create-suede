@@ -18,7 +18,7 @@ import {
 	tagsOf,
 	type Target
 } from './move-target.ts';
-import { sayNoCi } from './new-repository.ts';
+import { sayLetIn, sayNoCi } from './new-repository.ts';
 import { pickProject, readOverview, type Overview, type Project } from './projects.ts';
 import { openOn, pageOf, type Open } from './remote.ts';
 import { paint, plural, sayDone, tildify, whileWorking } from './style.ts';
@@ -193,6 +193,11 @@ async function describe(plan: Plan): Promise<string> {
 		`  To        ${target.url}  ${visibility}, ${state}`,
 		...(await describePush(plan)),
 		`  Suede     ${suede.handle} ${invites ? 'becomes a collaborator' : 'may push there already'}`,
+		...(target.isNew && target.otherLogins.length > 0
+			? [
+					`  You       ${target.otherLogins.join(' and ')} may become a collaborator too, if your ssh key is not ${target.owner?.handle}'s`
+				]
+			: []),
 		...(target.hasSpindle
 			? []
 			: [`  CI        none, because there is no spindle. ${chooseSpindle(target.path)}`]),
@@ -276,6 +281,7 @@ async function push(context: Context, plan: Plan): Promise<Pushed> {
 			)
 		);
 		sayDone(`Made ${made.url}`);
+		sayLetIn(made);
 		if (made.ciTrouble !== null) {
 			sayNoCi(project.name, made.ciTrouble);
 			hasCi = false;

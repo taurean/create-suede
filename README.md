@@ -93,7 +93,7 @@ The target is an empty repository, one that has an earlier state of your `main`,
 
 1. `move` shows the target and who can see it, what it pushes, and the pull requests and issues that stay on GitHub, and asks once. `--yes` answers that. Your `main` must be checked out and up to date with GitHub, with no Claude at work in the project.
 2. It pushes `main`, with Suede's setup files as one commit on top, and every tag. That is your own push, with your key. It never forces one, and pushes nothing to GitHub.
-3. It checks that Suede's account can read and push there. In your own repository it has made Suede a collaborator; for an organisation's it names the page where you do that.
+3. It checks that Suede's account can read and push there. In your own repository it has made Suede a collaborator; for an organisation's it names the page where you do that. When it made a new repository for an organisation and your ssh key is on your own account, it lets that account in as well, so that you can push. `new` does the same.
 4. Only then does `origin` become Tangled. GitHub stays as the remote `github`. Uncommitted files of yours are as they were.
 5. It waits up to 5 minutes for CI on `main`. When that fails, it names the step.
 

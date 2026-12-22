@@ -44,6 +44,8 @@ export interface NewRepository {
 	objectFormat: string;
 	/** Why no CI runs for it yet, and what has it run; or null when it does. */
 	ciTrouble: string | null;
+	/** The person's other accounts that became collaborators, because their ssh key is not the owner's. */
+	letIn: string[];
 }
 
 async function ask<T>(context: Context, ...args: string[]): Promise<T> {
@@ -130,8 +132,11 @@ export async function createRepository(
 ): Promise<NewRepository> {
 	const path = `${handle}/${name}`;
 	const how = ['create', path, '--visibility', visibility];
-	const made = await ask<{ url: string; ci_trouble: string | null }>(context, ...how);
-	const { url, ci_trouble: ciTrouble } = made;
+	const made = await ask<{ url: string; ci_trouble: string | null; let_in: string[] }>(
+		context,
+		...how
+	);
+	const { url, ci_trouble: ciTrouble, let_in: letIn } = made;
 	const address = addressOf(path);
 	const objectFormat = await objectFormatOf(address).catch((error: Error) => {
 		const trouble = ciTrouble === null ? '' : `\n${ciTrouble}`;
@@ -139,7 +144,7 @@ export async function createRepository(
 			cause: error
 		});
 	});
-	return { path, address, url, objectFormat, ciTrouble };
+	return { path, address, url, objectFormat, ciTrouble, letIn };
 }
 
 /** Adds the repository to the project as `origin`, and pushes `main`. */

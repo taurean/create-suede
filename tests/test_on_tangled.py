@@ -5,8 +5,8 @@ import shutil
 import unittest
 from unittest import mock
 
-from suede import identity, tangled_client, tangled_session
-from tests.tangled import ADA, SUEDE, WithTangled, stand_in
+from suede import git_access, identity, tangled_client, tangled_session
+from tests.tangled import ADA, SUEDE, WithTangled, git, stand_in
 
 SETTINGS = "https://tangled.org/ada.example/diary/settings/pipelines"
 
@@ -34,7 +34,7 @@ class OnTangledTest(WithTangled):
     def test_a_private_repository_is_private_and_has_ci_from_the_start(self):
         said = self.ask("create", "ada.example/diary", "--visibility", "private")
         self.assertEqual(said, {"path": "ada.example/diary", "url": "https://tangled.org/ada.example/diary",
-                                "ci_trouble": None})
+                                "ci_trouble": None, "let_in": []})
         made = self.made("diary")
         self.assertEqual((made["visibility"], made["declared"], made["leased"]), ("private", True, True))
         self.assertEqual(self.ask("look-up", "ada.example/diary"), {
@@ -73,6 +73,21 @@ class OnTangledTest(WithTangled):
         self.assertIsNotNone(self.made("diary"))
         self.assertIn("Run `suede login bob.example`",
                       self.refuses("create", "bob.example/diary", "--visibility", "private"))
+
+    def test_a_key_of_another_account_of_theirs_can_push_to_what_an_organisation_owns(self):
+        """git goes there with the person's ssh key, which is Ada's here."""
+        self.signs_in_to("studio.example")
+
+        def as_ada_may(folder):
+            owner = "studio.example" if "studio" in git(folder, "remote", "get-url", "origin") else "ada.example"
+            made = stand_in.Services(self.folder).called(owner + "/diary")
+            if ADA not in [made["owner"]] + made["collaborators"]:
+                raise git_access.Failure("no such repository", git_access.MISSING)
+        with mock.patch.object(git_access, "check_push", as_ada_may):
+            self.assertEqual(self.ask("create", "ada.example/diary", "--visibility", "private")["let_in"], [])
+            self.assertEqual(self.ask("create", "studio.example/diary", "--visibility", "private")["let_in"],
+                             ["ada.example"])
+        self.assertEqual(self.made("diary")["collaborators"], [], "an account that needs nothing got something")
 
     def test_a_login_that_ended_is_not_offered_and_without_any_it_says_what_to_run(self):
         self.signs_in_to("studio.example")

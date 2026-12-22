@@ -55,38 +55,44 @@ describe('moving a private project', { tags: ['slow'] }, () => {
 		expectUntouched();
 	});
 
-	it('goes to a new private repository of either login, and says how to have CI run when that fails', () => {
+	it('goes to a new private repository of an organisation too, where Ada pushes with her own key, and says how to have CI run when that fails', () => {
 		mac.asksCiAgainAtOnce();
 		write(join(mac.tangled, 'ci-refuses'), '9');
-		const { code, said } = mac.inTerminal(cellar, 'down,enter,left,enter', 'move');
+		const { code, said } = mac.inTerminal(cellar, 'enter,left,enter', 'move');
 		rmSync(join(mac.tangled, 'ci-refuses'));
 		expect(said).toMatch(
 			/● studio\.example\/cellar\n│ {2}○ ada\.example\/cellar\n│ {2}○ Another repository/
 		);
-		const [plan = ''] = said.split('Move cellar to ada.example/cellar?');
+		const [plan = ''] = said.split('Move cellar to studio.example/cellar?');
 		expect(plan).toMatch(
-			/From +https:\/\/github\.com\/someone\/cellar\n +To +https:\/\/tangled\.org\/ada\.example\/cellar +private, and new\n/
+			/From +https:\/\/github\.com\/someone\/cellar\n +To +https:\/\/tangled\.org\/studio\.example\/cellar +private, and new\n/
 		);
+		expect(plan).toMatch(
+			/You +ada\.example may become a collaborator too, if your ssh key is not\s+studio\.example's/
+		);
+		expect(said).toContain('✓ Added ada.example as a collaborator, so that you can push with your');
 		expect(said).toMatch(/No CI runs for cellar yet: spindle\.tangled\.network does not see/);
-		expect(said).toContain('https://tangled.org/ada.example/cellar/settings/pipelines');
-		expect(said).toContain('cellar is on Tangled: https://tangled.org/ada.example/cellar');
+		expect(said).toContain('https://tangled.org/studio.example/cellar/settings/pipelines');
+		expect(said).toContain('cellar is on Tangled: https://tangled.org/studio.example/cellar');
 		expect(code).toBe(0);
-		expect(made()).toMatchObject({
+		expect(mac.onTangled('studio.example/cellar', (repository) => repository)).toMatchObject({
 			visibility: 'private',
-			collaborators: ['did:plc:suede']
+			collaborators: ['did:plc:ada', 'did:plc:suede']
 		});
-		expect(remotes(cellar)['origin']).toBe('git@tangled.org:ada.example/cellar');
+		expect(remotes(cellar)['origin']).toBe('git@tangled.org:studio.example/cellar');
 	});
 
 	it('says where to choose the spindle again on a second run, and then gets the result of CI', () => {
 		const before = mac.suede(cellar, 'move');
 		expect(before.said.replace(/\s+/g, ' ')).toContain(
-			'choose the spindle again at https://tangled.org/ada.example/cellar/settings/pipelines'
+			'choose the spindle again at https://tangled.org/studio.example/cellar/settings/pipelines'
 		);
 		expect(before.code).toBe(0);
-		mac.onTangled('ada.example/cellar', (repository) => (repository.declared = true));
+		mac.onTangled('studio.example/cellar', (repository) => (repository.declared = true));
 		const { code, said } = mac.suede(cellar, 'move');
-		expect(said).toContain('✓ CI passed on main: https://tangled.org/ada.example/cellar/pipelines');
+		expect(said).toContain(
+			'✓ CI passed on main: https://tangled.org/studio.example/cellar/pipelines'
+		);
 		expect(code).toBe(0);
 	});
 });

@@ -105,6 +105,12 @@ export async function addOnGitHub(
 	}
 }
 
+export function sayLetIn({ letIn }: tangled.NewRepository): void {
+	for (const handle of letIn) {
+		sayDone(`Added ${handle} as a collaborator, so that you can push with your ssh key`);
+	}
+}
+
 export function sayNoCi(name: string, trouble: string): void {
 	console.error(`${paint('yellow', `No CI runs for ${name} yet:`)} ${trouble}`);
 }
@@ -126,6 +132,7 @@ export async function fillOnTangled(
 			'The project itself is fine. To try again: git push -u origin main'
 		);
 	}
+	sayLetIn(made);
 	if (made.ciTrouble !== null) sayNoCi(basename(projectDir), made.ciTrouble);
 	const access = tangled.accessPageOf(made.path);
 	if (!suede) {
