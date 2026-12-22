@@ -21,13 +21,12 @@ class PrivateTest(CommandTest):
         super().setUp()
         self.change(visibility="private", declared=True, leased=True)
 
-    def test_an_issue_a_pull_request_red_ci_a_fix_and_the_merge(self):
+    def test_an_issue_a_pull_request_red_ci_with_its_log_and_a_fix(self):
         body = self.written("issue.md", "It is.\n")
         os.chdir(self.repo)
         self.assertEqual(self.suede("issue-create", "--title", "Broken", "--body-file", body), "#1 %s/issues/1\n" % URL)
         self.assertIn("#1 Broken", self.suede("issues"))
         os.chdir(self.worktree)
-        self.dispatched(issue="at://did:plc:ada-pantry/%s/1" % stand_in.TICKET)
         self.assertIn(URL + "/pulls/2", self.pr())
         self.change(commits={self.ticket("2")["rounds"][-1]["head"]: "failed"})
         said = self.suede("results", "--pr", "2", "--log")
@@ -38,12 +37,23 @@ class PrivateTest(CommandTest):
         self.pr()
         self.change(commits={fixed: "success"})
         self.assertIn("CI: passing", self.suede("results", "--pr", "2"))
+        self.assert_the_person_asked_nothing()
+
+    def test_the_merge_of_a_reviewed_pull_request_closes_its_issue(self):
+        self.everyone.files_issue(SUEDE, "Broken", "It is.")
+        self.dispatched(issue="at://did:plc:ada-pantry/%s/1" % stand_in.TICKET)
+        self.pr()
+        head = self.ticket("2")["rounds"][-1]["head"]
+        self.change(commits={head: "success"})
         os.chdir(self.repo)
-        self.everyone.comments(SUEDE, "2", gate.REVIEW_MARKER % ("pass", fixed))
-        lib.log_event("review_verdict", result="pass", url=URL + "/pulls/2", project="pantry", task="list", sha=fixed,
+        self.everyone.comments(SUEDE, "2", gate.REVIEW_MARKER % ("pass", head))
+        lib.log_event("review_verdict", result="pass", url=URL + "/pulls/2", project="pantry", task="list", sha=head,
                       attestation="a", session="s", findings=0, notes=0)
         self.assertIn("merged %s/pulls/2" % URL, self.suede("merge", "--pr", "2"))
         self.assertEqual([self.ticket(key)["state"] for key in ("1", "2")], ["closed", "completed"])
+        self.assert_the_person_asked_nothing()
+
+    def assert_the_person_asked_nothing(self):
         self.assertFalse([each for each in self.requests() if each.startswith(ADA + " ")])
 
     def test_after_a_week_without_suede_the_issues_are_still_there(self):
