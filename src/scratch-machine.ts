@@ -36,6 +36,12 @@ export function git(folder: string, ...args: string[]): string {
 	return execFileSync('git', args, { cwd: folder, encoding: 'utf8' }).trim();
 }
 
+/** The address of each remote, by its name. */
+export function remotes(checkout: string): Record<string, string> {
+	const names = git(checkout, 'remote').split('\n').filter(Boolean);
+	return Object.fromEntries(names.map((name) => [name, git(checkout, 'remote', 'get-url', name)]));
+}
+
 export function write(path: string, text: string): void {
 	mkdirSync(dirname(path), { recursive: true });
 	writeFileSync(path, text);
@@ -134,6 +140,7 @@ export class ScratchMachine {
 		const project = existsSync(path)
 			? (JSON.parse(readFileSync(path, 'utf8')) as GitHubProject)
 			: {
+					visibility: 'PUBLIC',
 					permission: 'ADMIN',
 					checks: 'SUCCESS',
 					commits: {},
@@ -153,6 +160,60 @@ export class ScratchMachine {
 			encoding: 'utf8',
 			env: this.environment
 		});
+	}
+
+	/**
+	 * Gives Ada and Suede an ssh key and a login on Tangled. From then on git reaches it through the
+	 * stand-in for `ssh`, which lets only those push who may.
+	 */
+	signInToTangled(): void {
+		const suedesLogin = join(this.home, '.suede', 'tangled');
+		mkdirSync(suedesLogin, { recursive: true });
+		this.askTangled('auth', 'login', 'ada.example', '--password', 'open-sesame');
+		execFileSync(
+			join(STAND_INS, 'tangled'),
+			['auth', 'login', 'suede.example', '--password', 'open-sesame'],
+			{ env: { ...this.environment, TANGLED_STATE_DIR: suedesLogin } }
+		);
+		const accounts = join(this.tangled, 'accounts.json');
+		const known = JSON.parse(readFileSync(accounts, 'utf8')) as Record<string, { keys: string[] }>;
+		const keyOf = (name: string) => {
+			const path = join(this.root, `${name}-key`);
+			execFileSync('ssh-keygen', ['-q', '-t', 'ed25519', '-N', '', '-f', path]);
+			(known[`did:plc:${name}`] as { keys: string[] }).keys = [readFileSync(`${path}.pub`, 'utf8')];
+			return path;
+		};
+		this.variables = {
+			...this.variables,
+			GIT_CONFIG_COUNT: '0',
+			GIT_SSH_COMMAND: `ssh -i ${keyOf('ada')}`
+		};
+		const record = { handle: 'suede.example', did: 'did:plc:suede', key: keyOf('suede') };
+		write(`${suedesLogin}.json`, JSON.stringify(record));
+		writeFileSync(accounts, JSON.stringify(known));
+	}
+
+	/** An empty repository of the organisation `studio.example`, in which Ada may push and Suede may not. */
+	makeForStudio(name: string): void {
+		const env = { ...this.environment, TANGLED_STATE_DIR: join(this.root, 'studio-login') };
+		for (const args of [
+			['auth', 'login', 'studio.example', '--password', 'open-sesame'],
+			['repo', 'create', name, '--spindle', 'did:web:spindle.example']
+		]) {
+			execFileSync(join(STAND_INS, 'tangled'), args, { env });
+		}
+		this.onTangled(`studio.example/${name}`, (repository) => {
+			repository.collaborators = ['did:plc:ada'];
+		});
+	}
+
+	/** What Tangled holds of `<owner>/<name>`; `change` may alter it. */
+	onTangled<T>(path: string, change: (repository: TangledRepository) => T): T {
+		const file = join(this.tangled, 'repositories', `${path.replace('/', '.')}.json`);
+		const repository = JSON.parse(readFileSync(file, 'utf8')) as TangledRepository;
+		const result = change(repository);
+		write(file, JSON.stringify(repository));
+		return result;
 	}
 
 	private run(folder: string, program: string, args: string[]): Ran {
@@ -199,7 +260,17 @@ export class ScratchMachine {
 	}
 }
 
+interface TangledRepository {
+	visibility: string;
+	spindle: string | null;
+	collaborators: string[];
+	/** What CI says of a commit that `commits` does not name. */
+	ci: string | null;
+	commits: Record<string, string | null>;
+}
+
 interface GitHubProject {
+	visibility: string;
 	permission: string;
 	checks: string | null;
 	commits: Record<string, string | null>;

@@ -23,30 +23,45 @@ async function isReady(host: Host): Promise<boolean> {
 	return isInstalled(PROGRAMS[host].name);
 }
 
-/** The host of `--host`, whose program has to be here. */
+/** The host of `--host`, whose program has to be here; for Tangled the person's login too. */
 export async function readHost({ host }: Flags): Promise<Host | undefined> {
 	if (host === undefined) return undefined;
 	const named = Object.hasOwn(HOSTS, String(host)) ? HOSTS[String(host)] : undefined;
 	if (!named) throw new Error('invalid --host: use tangled or github');
-	if (!(await isReady(named))) throw new Error(PROGRAMS[named].missing);
+	const why = await obstacle(named);
+	if (why !== undefined) throw new Error(why);
 	return named;
 }
 
-/** The host itself when its program is here. Else it says why the host is not offered. */
-async function offered(host: Host): Promise<Host[]> {
-	if (await isReady(host)) return [host];
-	console.log(`${host} is not offered: ${PROGRAMS[host].missing}`);
-	return [];
+/** Why a repository cannot be made on the host now, or undefined. */
+async function obstacle(host: Host): Promise<string | undefined> {
+	if (!(await isReady(host))) return PROGRAMS[host].missing;
+	return host === 'Tangled'
+		? tangled.signedIn().then(
+				() => undefined,
+				({ message }: Error) => message
+			)
+		: undefined;
+}
+
+/** The hosts to choose from. Says why one is not among them. */
+export async function offeredHosts(): Promise<Host[]> {
+	const hosts: Host[] = [];
+	for (const host of ['Tangled', 'GitHub'] as const) {
+		const why = await obstacle(host);
+		if (why === undefined) hosts.push(host);
+		else console.log(`${host} is not offered: ${why}`);
+	}
+	return hosts;
 }
 
 async function choosePlace(
 	context: Context,
-	message: string,
 	missing: string,
 	places: Place[]
 ): Promise<Place | undefined> {
 	return choose<Place | undefined>(context, {
-		message,
+		message: 'Repository?',
 		missing,
 		options: [
 			...places.map((place) => ({
@@ -56,7 +71,7 @@ async function choosePlace(
 					place.visibility === 'public'
 						? 'anyone can see it'
 						: place.host === 'Tangled'
-							? 'invite-only for now'
+							? 'not possible yet'
 							: undefined
 			})),
 			{ value: undefined, label: 'None', hint: 'add a remote later' }
@@ -64,26 +79,22 @@ async function choosePlace(
 	});
 }
 
-/** Asks where the repository goes, or only whether others can see it when `named` says where. */
+/** Asks which of `hosts` the repository goes to, and whether others can see it. */
 export async function askPlace(
 	context: Context,
-	named: Host | undefined,
+	hosts: Host[],
 	missing: string
 ): Promise<Place | undefined> {
-	const hosts = named ? [named] : [...(await offered('Tangled')), ...(await offered('GitHub'))];
 	if (hosts.length === 0) return undefined;
 	const places = hosts.flatMap((host): Place[] => [
 		{ host, visibility: 'private' },
 		{ host, visibility: 'public' }
 	]);
-	return choosePlace(context, 'Repository?', missing, places);
-}
-
-/** Asks for another place when Tangled will not keep it private; nothing was made there then. */
-export async function askInstead(context: Context, missing: string): Promise<Place | undefined> {
-	console.log('Private repositories on Tangled are invite-only for now. Nothing was made there.');
-	const places = (await offered('GitHub')).map((host): Place => ({ host, visibility: 'private' }));
-	return choosePlace(context, 'Where instead?', missing, places);
+	const place = await choosePlace(context, missing, places);
+	if (place?.host === 'Tangled' && place.visibility === 'private') {
+		throw new Error(`${tangled.NO_PRIVATE}, so nothing was made.`);
+	}
+	return place;
 }
 
 function complain(what: string, error: unknown, next: string): void {
@@ -113,6 +124,7 @@ export async function addOnGitHub(
 export async function fillOnTangled(
 	projectDir: string,
 	made: tangled.NewRepository,
+	login: tangled.Login,
 	suede: Overview['suede_on_tangled']
 ): Promise<void> {
 	try {
@@ -127,18 +139,18 @@ export async function fillOnTangled(
 	}
 	if (!suede) {
 		console.log(
-			`Suede has no account on Tangled yet, so Claude cannot work there. With an account for it:\n  suede setup --tangled <handle> --key <path>\n  ${tangled.invitation(made, '<handle>')}`
+			`Suede has no account on Tangled yet, so Claude cannot work there. With an account for it:\n  suede setup --tangled <handle> --key <path>\n  ${tangled.invitation(made.path, '<handle>')}`
 		);
 		return;
 	}
 	try {
-		await whileWorking('Adding Suede', () => tangled.invite(made, suede.did));
+		await whileWorking('Adding Suede', () => tangled.invite(made.path, suede.did, login));
 		sayDone(`Added ${suede.handle} as a collaborator, so that Claude can work there`);
 	} catch (error) {
 		complain(
 			`${suede.handle} could not be added as a collaborator, so Claude cannot work there`,
 			error,
-			`To try again: ${tangled.invitation(made, suede.handle)}`
+			`To try again: ${tangled.invitation(made.path, suede.handle)}`
 		);
 	}
 }

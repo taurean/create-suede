@@ -54,6 +54,7 @@ export async function runClone(context: Context, [given]: string[]): Promise<voi
 	mkdirSync(join(homedir(), 'Developer'), { recursive: true });
 	await whileWorking(`Cloning ${name}`, () => clone(repository, folder));
 	sayDone(`Cloned ${name} into ${tildify(folder)}`);
-	const { project } = await register(context, folder);
+	const { project, trouble } = await register(context, folder);
+	if (trouble) console.log(trouble);
 	console.log(`Go there: suede go ${project.name}`);
 }
