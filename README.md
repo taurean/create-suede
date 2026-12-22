@@ -146,7 +146,7 @@ Run it again at any time to change an answer. If it is stopped half-way, the nex
 
 ### Suede's account on Tangled
 
-Claude can work on a Tangled project once Suede has an account there. Make one, add an ssh key without a passphrase to it, and run:
+Claude can work on a Tangled project once Suede has an account there. Make one, add an ssh key without a passphrase to it, and keep that key in your ssh folder, which Claude cannot read. Then run:
 
 ```bash
 suede setup --tangled <handle> --key <path of its private key>
