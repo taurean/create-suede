@@ -58,9 +58,10 @@ export class ScratchMachine {
 	constructor() {
 		const lock = join(this.root, 'usr', 'local', 'suede');
 		for (const folder of ['bin', 'plugin', 'machine', 'policy', 'templates']) {
+			// With the times, Python takes the bytecode that came along, and need not compile Suede on every start.
 			cpSync(join(PACKAGE, folder), join(lock, folder), {
 				recursive: true,
-				filter: (path) => !path.endsWith('__pycache__')
+				preserveTimestamps: true
 			});
 		}
 		write(join(lock, 'SOURCE'), `create-suede ${installedVersion()}\n`);
