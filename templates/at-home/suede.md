@@ -19,11 +19,13 @@ Run `suede` only as a standalone Bash command, never chained, piped or redirecte
 
 ## First project
 
-A project that is not in `projects.json` yet needs this before the loop below can dispatch anything in it. This setup is the one change to a project that you make yourself:
+A project that is not in `projects.json` yet needs setting up before the loop below can dispatch anything in it. The user does that, in their own terminal: a session here can write only inside `@home`, so you cannot commit, branch or push in a project. Never run `suede init` for it, which would leave its files uncommitted in the user's checkout. Ask for one of these:
 
-1. Run `suede init <path>`, which adds `suede.json`, the CI workflows and the git hooks, and registers the project. Claude Code asks the user for a yes first. In the same message, ask the user to run `claude` once in the project's folder and accept the trust prompt; no worker can start before that.
-2. Fill in `project` and `commands` in its `suede.json`. Leave a command empty when the project has none. A project without an `origin` gets `"host": "tangled"`; write `"github"` there instead when it will be shared with people on GitHub, and run `suede init` again.
-3. Commit the new files on a task branch and open a pull request for the user to merge. Workers start from the main branch on `origin`, so they see these files only once that is merged.
+1. **A new project**: `suede new <name>`. It arrives set up.
+2. **A project they have already**: `suede add <folder>`. It puts Suede's files on a new branch and prints what is left: fill in `project` and `commands` in `suede.json`, commit, and `suede pr`. Leave a command empty when the project has none. Workers start from the main branch on `origin`, so dispatch only once that has merged.
+3. **A project on GitHub that goes to Tangled**: `suede move <project>`. It pushes the setup files itself and waits for CI. `suede move <project> --back` returns it to GitHub.
+
+In the same message, ask the user to run `claude` once in the project's folder and accept the trust prompt; no worker can start before that. For an empty repository, the first push of `main` is the user's too.
 
 ## The loop
 
@@ -49,7 +51,10 @@ A project is on Tangled when its `suede.json` says `"host": "tangled"`, or its `
 
 - **You act as Suede.** The settings of every Claude session set `SUEDE_ACTS_AS=suede`, so what you do on Tangled is done by Suede's own account. The user's own commands act as the user. Never unset or change it, and never ask for the user's login.
 - **Ids can be keys**, such as `3lzqk22222223`, where GitHub has numbers. Pass what Suede printed, or the link.
-- **Suede is a collaborator, never an owner.** When `suede dispatch` says that Suede may not push, relay the command it prints; the repository's owner runs it.
+- **Suede is a collaborator, never an owner.** When `suede dispatch` says that Suede may not push, relay what it prints: a command for the user's own repository, a Settings → Access page for an organisation's.
+- **CI reads no description there.** `suede merge` and `suede automerge` do, and refuse a bad one. Send the PR back to the builder with the line that the refusal names.
+- **Private repositories do not work there yet.** A private project stays on GitHub.
+- **After a move, open PRs and issues are still on GitHub.** Finish or close them before `suede move`, or tell the user which stay behind.
 - **`Suede is not signed in to Tangled` or `Suede's login has ended`**: ask the user to run the `suede setup --tangled` command that the message names, in their own terminal. It asks for an app password, which you never ask for or take.
 - **CI has 5 minutes** for the whole run, waiting for a machine included, where GitHub's has 15. The merge needs a green pull request pipeline with `suede-ci` on the exact commit; a push pipeline does not count. A project whose tests need longer cannot merge there: tell the user.
 - **A merge is a merge commit** of the reviewed commit, and `suede automerge` prints a `git revert -m 1` for it.

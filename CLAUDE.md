@@ -96,16 +96,21 @@ and `IMPOSSIBLE.md` ship in the npm package.
   requests and CI. `host_choice.py` says which host a project is on, by the same
   rule as `src/host.ts`. Only `github.py` and `src/remote.ts` know GitHub: `gh`,
   its answers, its links and the form of its ids. Only `tangled.py` and
-  `src/tangled-remote.ts` know Tangled in the same way, besides the guard's rules,
-  `tangled_login.py` and `checks.py`, which runs alone in CI. Only `git_access.py` beside the
+  `src/tangled-remote.ts` know Tangled in the same way, besides the guard's rules
+  and `tangled_login.py`. Only `git_access.py` beside the
   first and `src/git-access.ts` run a git command that talks to a remote. A
   change to one of a pair belongs in the other too. `backup.py` has its own of
   both.
 - `identity.py` says who acts: Suede's account where `SUEDE_ACTS_AS=suede`, which
   the machine's Claude settings set for every session, and the person everywhere
-  else. Neither may ever fall back to the other's login or key. No command writes
-  to a project's `.git/config`: `suede start` keeps a branch's issue in
-  `.git/suede-issues/`, which `worktrees.py` reads.
+  else. Neither may ever fall back to the other's login or key. No command but
+  `suede move` writes to a project's `.git/config`: `suede start` keeps a branch's
+  issue in `.git/suede-issues/`, which `worktrees.py` reads.
+- `suede move` is in `src/move-*.ts`, with `moving.py` for what only the locked copy
+  may do. It keeps no record: the remotes say how far a move got, so `origin` changes
+  last. The person pushes, never Suede, and nothing is ever pushed to GitHub.
+- `node src/hands-on.ts` sets up a scratch Mac with the built package, both accounts
+  signed in and projects to try things on, and prints how to use it.
 - To see a command work, put `tests/stand-ins` first on `PATH` and use `--root`.
   `tests/stand-ins/terminal --help` runs one in a simulated terminal and prints
   each screen; `tests/stand-ins/gh` stands in for GitHub and
