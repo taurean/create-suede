@@ -53,6 +53,6 @@ Every other choice is yours, including a reversible change the done-means need i
 - A hook, the guard, or the sandbox blocked something: that is a decision. Reach the goal a permitted way, or stop for reason 3.
 - Nobody can approve a prompt in your session, so it is denied at once. `suede merge`, `suede install` and `suede init` are owner-only: never run them. A scenario that needs one is blocked: say so in the PR.
 - `git fetch` fails in the sandbox: use `suede fetch`.
-- On a project on Tangled you act as Suede's own account: the session's settings set `SUEDE_ACTS_AS`, and the guard refuses `suede` without it. Read with `tangled` if you must; every write goes through `suede`. A message that Suede is not signed in, or may not push, is stop reason 3: only the user can clear it, with the command it names.
+- On a project on Tangled you act as Suede's own account: the session's settings set `SUEDE_ACTS_AS`, and the guard refuses `suede` without it. Everything there goes through `suede`; there is no other program to ask. A message that Suede is not signed in, or may not push, is stop reason 3: only the user can clear it, with the command it names.
 - Sent back for a failing check: read why with `suede results --pr <n> --log`, which prints the tail of each failing check's log.
 - Never commit or push to main. Never merge.

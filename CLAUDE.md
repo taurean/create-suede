@@ -109,9 +109,13 @@ and `IMPOSSIBLE.md` ship in the npm package.
 - `tangled_client.py` sends every request to Tangled's services through `send`, which
   tests replace with `tests/stand-ins/tangled-services`. `tangled_session.py` signs in
   and keeps the logins in `~/.suede/tangled-logins`, which no command may print and
-  Claude may not read. `tangled.py` still uses the `tangled` program and its login.
+  Claude may not read. `tangled_stream.py` reads the logs of CI, which come over a
+  WebSocket. Nothing starts the `tangled` program.
+- `on_tangled.py` is what `src/tangled-remote.ts` asks, through the hidden
+  `suede on-tangled`, because only the locked copy may read a person's logins. A
+  repository whose visibility is not known counts as private.
 - `python3 tests/live_tangled.py` checks the client against the real Tangled with real
-  accounts. Only the owner runs it. With the stand-in's path in
+  accounts, from the sign-ins to a merge. Only the owner runs it. With the stand-in's path in
   `SUEDE_STAND_IN_FOR_TANGLED`, anyone may.
 - `agents.py` is the only file that asks `claude` which sessions are open, or ends one.
   It ends only a background session that Suede's record ties to the task and role, or
@@ -124,7 +128,7 @@ and `IMPOSSIBLE.md` ship in the npm package.
 - To see a command work, put `tests/stand-ins` first on `PATH` and use `--root`.
   `tests/stand-ins/terminal --help` runs one in a simulated terminal and prints
   each screen; `tests/stand-ins/gh` stands in for GitHub and
-  `tests/stand-ins/tangled` for Tangled, with `tests/stand-ins/ssh` for its keys.
+  `tests/stand-ins/tangled-services` for Tangled, with `tests/stand-ins/ssh` for its keys.
 - To see a change to `setup`, `update`, `lock`, `install` or `doctor` work, run
   `npm pack`, install the tarball with `npm install -g --prefix <scratch>`, and
   run its `suede --root <scratch folder> setup --no-backup`. For the backup, put

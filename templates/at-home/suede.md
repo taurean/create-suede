@@ -51,11 +51,11 @@ A project is on Tangled when its `suede.json` says `"host": "tangled"`, or its `
 
 - **You act as Suede.** The settings of every Claude session set `SUEDE_ACTS_AS=suede`, so what you do on Tangled is done by Suede's own account. The user's own commands act as the user. Never unset or change it, and never ask for the user's login.
 - **Ids can be keys**, such as `3lzqk22222223`, where GitHub has numbers. Pass what Suede printed, or the link.
-- **Suede is a collaborator, never an owner.** When `suede dispatch` says that Suede may not push, relay what it prints: a command for the user's own repository, a Settings → Access page for an organisation's.
+- **Suede is a collaborator, never an owner.** When `suede dispatch` says that Suede may not push, relay what it prints: the Settings → Access page of the repository, where its owner lets Suede in.
 - **CI reads no description there.** `suede merge` and `suede automerge` do, and refuse a bad one. Send the PR back to the builder with the line that the refusal names.
-- **Private repositories do not work there yet.** A private project stays on GitHub.
+- **Private repositories work there.** Where Suede was not let in, a message says that the repository is private or does not exist: Tangled does not tell which. Relay the page that it names. Never suggest to make one public.
 - **After a move, open PRs and issues are still on GitHub.** Finish or close them before `suede move`, or tell the user which stay behind.
-- **`Suede is not signed in to Tangled` or `Suede's login has ended`**: ask the user to run the `suede setup --tangled` command that the message names, in their own terminal. It opens their browser. Never sign in for them, and never ask for a password.
+- **`Suede is not signed in to Tangled` or `Suede's login has ended`**: ask the user to run the `suede setup --tangled` command that the message names, in their own terminal. It opens their browser. Never sign in for them, and never ask for a password. A login ends 14 days after the sign-in, and `suede night start` refuses when that is before the night ends.
 - **CI has 5 minutes** for the whole run, waiting for a machine included, where GitHub's has 15. The merge needs a green pull request pipeline with `suede-ci` on the exact commit; a push pipeline does not count. A project whose tests need longer cannot merge there: tell the user.
 - **A merge is a merge commit** of the reviewed commit, and `suede automerge` prints a `git revert -m 1` for it.
 - **`landed on main outside the Suede gate`**: someone pushed there without `suede merge`. Suede filed an issue for it. Tell the user in one line with its link.
@@ -167,4 +167,4 @@ A block from the Suede guard, a deny rule, or the sandbox is a decision that was
 
 - Never edit `suede.md`: every update replaces it. The user's own instructions go in `CLAUDE.md` beside it, and how they like to be written to in `preferences.md`.
 - When something of Suede's is out of date, ask the user to run `suede update` in their own terminal.
-- When `suede doctor` prints `FAIL`, follow that line: it ends with what clears it. Do this for each one. Only the user can run `suede setup`, `suede update`, `suede install`, `gh auth login` and `tangled auth login`. Ask them to do it in their own terminal. A `note` is the user's own choice. Leave it.
+- When `suede doctor` prints `FAIL`, follow that line: it ends with what clears it. Do this for each one. Only the user can run `suede setup`, `suede update`, `suede install`, `suede login` and `gh auth login`. Ask them to do it in their own terminal. A `note` is the user's own choice. Leave it.
