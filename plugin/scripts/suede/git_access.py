@@ -176,12 +176,12 @@ def _run(args: List[str], cwd: str, remote: str, env: Dict[str, str], more: Dict
             cause, cause == REFUSED and any(MAY_NOT_PUSH in line for line in lines))
 
 
-def check_push(cwd: str) -> None:
-    """Raises Failure unless whoever acts may push to the project's `origin` on Tangled. It opens what a push opens and
+def check_push(cwd: str, remote: str = "origin") -> None:
+    """Raises Failure unless whoever acts may push from there to the remote, or the address, on Tangled. It opens what a push opens and
     leaves after the list of branches, so nothing changes there, and no hook of the project runs. A push that sends
     nothing does not do: git fails it on a repository without commits."""
     env = environment(cwd)
-    address = address_of("origin", cwd, env, pushes=True)
+    address = address_of(remote, cwd, env, pushes=True)
     start, as_git = _as_git(address)
     address = as_git + address[len(start):]
     _run(["ls-remote", "--upload-pack=git-receive-pack", address], cwd, address, env, {})

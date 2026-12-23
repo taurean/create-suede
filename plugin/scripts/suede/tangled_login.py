@@ -67,8 +67,12 @@ def asked_about_key(handle: str, key: str) -> Tuple[Optional[bool], str]:
     """Whether the key is on the account, or None when that is not known, and what Tangled said. Over ssh it takes a key
     for the account that the login name says, and greets the account by its handle. As `git`, the login name of its
     addresses, it knows only the keys of accounts that may push somewhere."""
+    return _greeted(handle, shlex.split(identity.ssh_command(key)))
+
+
+def _greeted(handle: str, ssh: List[str]) -> Tuple[Optional[bool], str]:
     try:
-        said = run_program(shlex.split(identity.ssh_command(key)) + [
+        said = run_program(ssh + [
             "-T", "-o", "LogLevel=ERROR", "-o", "ConnectTimeout=10", "%s@%s" % (handle, HOST)]).stdout
     except subprocess.TimeoutExpired:
         return None, "no answer for %d seconds" % KEY_SECONDS

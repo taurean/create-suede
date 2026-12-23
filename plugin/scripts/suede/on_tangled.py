@@ -1,7 +1,7 @@
 """What `suede new` and `suede move` do on Tangled as the person, whose logins only the locked copy uses. The npm package
 runs `suede on-tangled <what>` and reads the JSON that it prints."""
 import json
-from typing import List, Optional
+from typing import List, Optional, Tuple
 
 from . import cli, git_access, identity, tangled, tangled_client, tangled_login, tangled_session
 from .host_types import Failure, NoAccess, SignedOut
@@ -18,7 +18,7 @@ def logins(_args) -> dict:
     for login in tangled_session.logins():
         try:
             tangled.acting_did(login.did)
-            found.append({"handle": login.handle, "did": login.did})
+            found.append(_shown(login))
         except SignedOut as failure:
             ended = ended or failure
     if not found:
@@ -28,11 +28,22 @@ def logins(_args) -> dict:
 
 def login_of(args) -> dict:
     """The login of the account that the person named, which holds."""
-    held = next((each for each in tangled_session.logins() if args.owner in (each.did, each.handle)), None)
-    if not held:
-        raise _not_signed_in_as(args.owner)
+    held, _ = _owner_and_others(args.owner)
     tangled.acting_did(held.did)
-    return {"handle": held.handle, "did": held.did}
+    return _shown(held)
+
+
+def _owner_and_others(owner: str) -> Tuple[tangled_session.Login, List[tangled_session.Login]]:
+    """The person's login as the owner, and the rest of theirs."""
+    found = tangled_session.logins()
+    held = next((each for each in found if owner in (each.did, each.handle)), None)
+    if not held:
+        raise _not_signed_in_as(owner)
+    return held, [each for each in found if each is not held]
+
+
+def _shown(login: tangled_session.Login) -> dict:
+    return {"handle": login.handle, "did": login.did}
 
 
 def _not_signed_in_as(owner: str) -> SignedOut:
