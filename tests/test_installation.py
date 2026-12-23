@@ -46,7 +46,7 @@ class FirstInstallTest(ScratchMachine):
     def test_running_it_again_does_nothing(self):
         self.set_up()
         before = self.files_on_disk()
-        self.assertEqual(self.update(), "installed: 0.14.0\nnew:       0.14.0\nnothing to do\n")
+        self.assertEqual(self.update(), "installed: 0.14.0\nnew:       0.14.0\nSuede 0.14.0 is in place already.\n")
         self.assertEqual((self.steps, self.files_on_disk()), ([], before))
 
     def test_a_persons_own_settings_and_memory_stay(self):
@@ -100,7 +100,7 @@ class NewVersionTest(ScratchMachine):
     def test_a_version_in_which_only_the_npm_commands_changed_is_recorded(self):
         self.update(self.new_package("0.15.0"))
         self.assertEqual((self.steps, read(self.lock, "SOURCE")), (["lock"], "create-suede 0.15.0\n"))
-        self.assertIn("nothing to do", self.update())
+        self.assertIn("is in place already", self.update())
 
     def test_an_older_package_is_refused_with_both_versions_unless_asked_for(self):
         older, before = self.new_package("0.9.1", {"policy/tiers.md": "old tiers\n"}), self.files_on_disk()
@@ -228,7 +228,7 @@ class CompanyRulesTest(ScratchMachine):
         managed["permissions"]["deny"].append("Read(//etc/late/**)")
         managed["cleanupPeriodDays"] = 7
         installation.write_json(installation.MANAGED_SETTINGS, managed)
-        self.assertIn("nothing to do", self.update())
+        self.assertIn("is in place already", self.update())
         self.update(self.new_package("0.15.0", rules(model="opus")))
         self.assertIn("Read(//etc/late/**)", self.deny())
         self.assertEqual((self.managed()["cleanupPeriodDays"], self.managed()["model"]), (7, "opus"))
@@ -302,7 +302,7 @@ class StoppedUpdateTest(StoppableMachine):
         self.assertEqual(read(self.lock, "SOURCE"), "create-suede %s\n" % version)
         self.assertEqual(self.managed()["hooks"]["PreToolUse"], [COMPANY_HOOK, hook])
         self.assertEqual(os.listdir(os.path.dirname(self.lock)), ["suede"])
-        self.assertIn("nothing to do", self.update())
+        self.assertIn("is in place already", self.update())
 
     def assert_the_next_update_finishes(self, step):
         self.kill(step, self.update, self.newer)
@@ -394,7 +394,7 @@ class SwitchTest(StoppableMachine):
         self.assertEqual(self.doctor(), [])
         self.assertEqual({path: read(path) for path in self.theirs}, self.theirs)
         self.assertEqual(self.suede("setup"), "Suede is already set up.\n")
-        self.assertIn("nothing to do", self.update())
+        self.assertIn("is in place already", self.update())
 
     def test_one_setup_replaces_the_old_suede_and_keeps_every_file(self):
         self.assertIn("suede@suede-home", self.set_up())
@@ -433,7 +433,7 @@ class SwitchTest(StoppableMachine):
         self.assertIn("the plugin step failed", self.set_up())
         self.assertEqual(self.doctor(), ["suede@suede-home removed"])
         self.claude_fails_at = None
-        self.assertNotIn("nothing to do", finish())
+        self.assertNotIn("is in place already", finish())
         self.assertEqual(self.steps, ["install"])
         self.assert_switched()
 

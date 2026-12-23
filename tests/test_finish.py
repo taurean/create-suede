@@ -197,6 +197,15 @@ class MergeTest(FinishTest):
         for line in ("Merged recipe-search", "Closed issue #42", "Removed the worktree"):
             self.assertIn("\u2713 " + line, said)
         self.assertFalse(os.path.exists(self.task))
+        self.assertNotIn("publish", said)
+
+    def test_a_merge_into_a_project_that_publishes_says_that_it_is_not_out_yet(self):
+        commit(self.pantry, "Say how to publish", **{"suede.json": '{"commands": {"publish": "./out"}}'})
+        git(self.pantry, "push", "-q", "origin", "main")
+        git(self.pantry, "switch", "-q", "-c", "elsewhere", "1.0.0")
+        said, code = self.merge("--without-review")
+        self.assertEqual(code, 0, said)
+        self.assertIn("Not out yet: `suede publish pantry` releases and publishes what has merged.\n", said)
 
     def test_a_merge_leaves_a_worktree_that_holds_anything_uncommitted(self):
         write(self.task, "notes.md", "mine")

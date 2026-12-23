@@ -40,11 +40,12 @@ async function main(argv: string[]): Promise<void> {
 	const line = takeRoot(argv);
 	const [first, ...rest] = line.args;
 	if (first !== undefined && (Object.hasOwn(FROM_THE_PACKAGE, first) || first === 'lock')) {
+		if (first === 'update' && !rest.some((word) => word === '--help' || word === '-h')) {
+			const notice = await newerVersionNotice();
+			if (notice !== undefined) console.log(notice);
+		}
 		// It enters the root itself, once it has seen that the folder may be used as one.
 		process.exitCode = waitingOutCtrlC(() => runFromPackage(line));
-		if (first !== 'update' || process.exitCode !== 0) return;
-		const notice = await newerVersionNotice();
-		if (notice !== undefined) console.log(notice);
 		return;
 	}
 	if (line.root !== undefined) enterRoot(line.root, process.env);

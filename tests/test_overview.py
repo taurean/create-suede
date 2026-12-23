@@ -3,7 +3,7 @@ import os
 import unittest
 from unittest import mock
 
-from suede import gate, github, host, lib, versions
+from suede import gate, github, host, lib, project_settings, versions
 from tests.mac import Mac, add_task, commit, git
 
 
@@ -81,6 +81,21 @@ class ListTest(Mac):
     def test_reviewers_and_testers_worktrees_are_no_tasks(self):
         add_task(self.pantry, "review-42-recipe-search")
         self.assertEqual(list(self.states()), ["recipe-search"])
+
+    def test_what_merged_since_the_newest_tag_is_not_out_yet_where_the_project_can_publish(self):
+        def told():
+            pantry, = self.listed("--local")["projects"]
+            return pantry["version"], pantry["unpublished"]
+        commit(self.pantry, "Sort by date")
+        git(self.pantry, "push", "-q", "origin", "main")
+        self.assertEqual(told(), ("1.0.0", None))
+        commit(self.pantry, "Say how to publish", **{"suede.json": '{"commands": {"publish": "./out"}}'})
+        git(self.pantry, "push", "-q", "origin", "main")
+        self.assertEqual(told(), ("1.0.0", {"changes": 2, "unfinished": None}))
+        git(self.pantry, "tag", "1.1.0")
+        self.assertEqual(told(), ("1.1.0", {"changes": 0, "unfinished": "1.1.0"}))
+        project_settings.set_published("pantry", self.pantry, "1.1.0")
+        self.assertEqual(told(), ("1.1.0", None))
 
     def test_the_project_in_this_folder_is_known_though_it_is_not_on_the_list(self):
         os.remove(os.path.join(lib.AT_HOME, "projects.json"))

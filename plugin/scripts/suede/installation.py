@@ -525,7 +525,7 @@ def cmd_update(args) -> None:
     work = find_work(package, chosen, setting_up=not chosen["finished"])
     print("installed: %s\nnew:       %s" % (installed or locked_from() or "nothing yet", package.version))
     if not any(work) and chosen["finished"]:
-        print("nothing to do")
+        print("Suede %s is in place already." % package.version)
         return
     at_home = list(work.home) + (["briefs/"] if work.briefs else [])
     changes = (work.lock + work.install + ["%s: %s" % (lib.shown(lib.AT_HOME), name) for name in at_home]

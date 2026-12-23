@@ -41,7 +41,7 @@ class NewPersonTest(ScratchMachine):
         self.set_up("--backup")
         before = self.files_on_disk()
         self.assertEqual(self.suede("setup"), "Suede is already set up.\n")
-        self.assertIn("nothing to do", self.update())
+        self.assertIn("is in place already", self.update())
         self.assertEqual(self.files_on_disk(), before)
 
     def test_without_a_backup_it_says_how_to_add_one_and_that_works_later(self):
@@ -190,7 +190,7 @@ class StoppedSetupTest(ScratchMachine):
         self.assertEqual((self.code, self.doctor()), (0, []), said)
         self.assertEqual(sorted(self.github.files()), sorted(FILES))
         self.assertEqual(len([call for call in self.github.calls() if "user/repos" in call]), 1)
-        self.assertIn("nothing to do", self.update())
+        self.assertIn("is in place already", self.update())
 
     def test_before_the_lock(self):
         self.stop_at(installation, "stage")
@@ -291,7 +291,7 @@ class UserSettingsTest(ScratchMachine):
     def test_what_the_person_changed_or_removed_since_stays_so(self):
         self.set_up()
         self.change(permissions={"defaultMode": "plan"}, sandbox={"network": {"allowedDomains": ["github.com"]}})
-        self.assertIn("nothing to do", self.update())
+        self.assertIn("is in place already", self.update())
         self.update(self.new_package("0.15.0", settings_with(
             permissions={"defaultMode": "other"},
             sandbox={"network": {"allowedDomains": ["github.com", "pypi.org", "jsr.io"]}})))
@@ -328,7 +328,7 @@ class UserSettingsTest(ScratchMachine):
         self.assertEqual(self.settings()["env"], {"GIT_CONFIG_COUNT": "1", **AS_SUEDE})
         self.assertNotIn("--sign-commits", self.set_up("--sign-commits"))
         self.assertEqual(self.settings()["env"], AS_SUEDE)
-        self.assertIn("nothing to do", self.update())
+        self.assertIn("is in place already", self.update())
 
     def test_signed_commits_leave_the_rest_of_the_environment_that_suede_ships(self):
         self.set_up("--no-backup", "--sign-commits")

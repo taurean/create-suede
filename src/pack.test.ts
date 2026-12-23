@@ -171,7 +171,7 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 		expect(setup.status, setup.output).toBe(0);
 		const doctor = suede('doctor');
 		expect(doctor.status, doctor.output).toBe(0);
-		expect(suede('update').output).toContain('nothing to do');
+		expect(suede('update').output).toContain('is in place already');
 
 		const settings = join(disk, 'Library/Application Support/ClaudeCode/managed-settings.json');
 		expect(guard('Bash', { command: 'git push origin main' })).toBe(2);

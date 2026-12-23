@@ -37,14 +37,14 @@ describe('projects and what needs you', { tags: ['slow'] }, () => {
 		mac = new ScratchMachine();
 		for (const clipboard of ['pbcopy', 'wl-copy']) mac.program(clipboard, 'cat > /dev/null');
 		mac.program('claude', 'pwd; echo "claude was asked: $1"');
-		pantry = mac.project('pantry');
+		pantry = mac.project('pantry', { 'suede.json': '{"commands":{"publish":"./out"}}\n' });
 		mac.onGitHub('pantry', ({ issues }) => {
 			issues['12'] = { title: 'Add recipe search', state: 'OPEN', body: '' };
 		});
 	});
 	afterAll(() => mac.remove());
 
-	it('shows ready pull requests, stopped Claude tasks and own work in that order, then the actions', () => {
+	it('shows ready pull requests, stopped Claude tasks and own work in that order, then what is not out yet and the actions', () => {
 		task('3-own-work', { hasPr: false });
 		task('2-ask-first', { isDraft: true });
 		task('1-ready-one');
@@ -64,6 +64,7 @@ describe('projects and what needs you', { tags: ['slow'] }, () => {
 					'│ {2}● Merge pantry · ready-one +ready',
 					'│ {2}○ Continue pantry · ask-first +Claude stopped',
 					'│ {2}○ Continue pantry · own-work +in progress',
+					'│ {2}○ Publish pantry +1 merged change',
 					'│ {2}○ Start something',
 					'│ {2}○ Delegate something to Claude',
 					'│ {2}○ Note an issue for later'
@@ -72,9 +73,12 @@ describe('projects and what needs you', { tags: ['slow'] }, () => {
 		);
 		expect(movedTo).toBe(join(pantry, '.claude', 'worktrees', '2-ask-first'));
 
+		git(pantry, 'tag', '1.0.0');
 		const { said: lines, code } = mac.suede(pantry);
 		expect(code).toBe(0);
-		expect(lines).toMatch(/Merge pantry · ready-one.*\n.*ask-first.*\n.*own-work.*\n$/);
+		expect(lines).toMatch(
+			/Merge pantry · ready-one.*\n.*ask-first.*\n.*own-work.*\nNot out yet:\n {2}Publish pantry {2}1\.0\.0 is not out yet\n$/
+		);
 	});
 
 	it('says what this Mac knows when GitHub cannot be reached', () => {

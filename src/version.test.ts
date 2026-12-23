@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { chronverTags } from './chronver.ts';
 import type { Lookup } from './lookup.ts';
+import { ScratchMachine } from './scratch-machine.ts';
 import { measureDrift, type Drift } from './template.ts';
 import {
 	formatVersionReport,
@@ -104,21 +105,30 @@ describe('formatVersionReport', () => {
 });
 
 describe('updateNotice', () => {
-	const command = 'pnpm add -g create-suede@latest';
+	const published = new Date(2026, 11, 22, 10, 30);
+	const twoHoursLater = new Date(2026, 11, 22, 12, 30);
+	const newest = { version: '0.15.0', published };
+	const withMise = '/Users/a/.local/share/mise/installs/npm-create-suede/0.14.0/suede.mjs';
 
-	it('names the newer version on npm and the command that gets it', () => {
-		expect(updateNotice('0.14.0', { ok: true, value: '0.15.0' }, command)).toBe(
-			'create-suede 0.15.0 is out, and this was 0.14.0. Run `pnpm add -g create-suede@latest`, then `suede update` again.'
+	it('leads with the newer version and the line that gets it', () => {
+		expect(updateNotice('0.14.0', newest, '/usr/local/lib/suede.mjs', twoHoursLater)).toBe(
+			'create-suede 0.15.0 is out, and this is 0.14.0. To get it, run:\n  npm install -g create-suede@latest && suede update\n'
 		);
 	});
 
-	it('says nothing when this is the newest, or newer, or when npm cannot be reached', () => {
-		for (const npmLatest of [
-			{ ok: true, value: '0.14.0' },
-			{ ok: true, value: '0.13.1' },
-			{ ok: false, reason: 'registry.npmjs.org: fetch failed' }
-		] satisfies Lookup<string>[]) {
-			expect(updateNotice('0.14.0', npmLatest, command)).toBeUndefined();
+	it('says from when on mise installs it, until a day after the release', () => {
+		expect(updateNotice('0.14.0', newest, withMise, twoHoursLater)).toBe(
+			'create-suede 0.15.0 is out, and mise installs it from 23 December 2026 at 10:30 on. This is 0.14.0. Run this then:\n  mise upgrade npm:create-suede && suede update\n'
+		);
+		expect(updateNotice('0.14.0', newest, withMise, new Date(2026, 11, 23, 10, 31))).toContain(
+			'To get it, run:\n  mise upgrade'
+		);
+	});
+
+	it('says nothing when this is the newest, or newer', () => {
+		for (const version of ['0.14.0', '0.13.1']) {
+			const older = { version, published };
+			expect(updateNotice('0.14.0', older, withMise, twoHoursLater)).toBeUndefined();
 		}
 	});
 });
@@ -189,5 +199,23 @@ describe('runVersion', () => {
 		const output = await versionOutputIn(scratch);
 		expect(output).toMatch(/create-suede\s+0\.\d+\.\d+/);
 		expect(output).not.toContain('suede.from');
+	});
+});
+
+describe('suede update', { tags: ['slow'] }, () => {
+	it('leads with the newer version, however npm wraps its answer, and with nothing when npm fails', () => {
+		const mac = new ScratchMachine();
+		const update = () => mac.suede(mac.home, 'update').said;
+		const answer = JSON.stringify({
+			version: '99.0.0',
+			time: { '99.0.0': '2026-01-02T10:00:00Z' }
+		});
+		for (const json of [answer, `[${answer}]`]) {
+			mac.program('npm', `echo '${json}'`);
+			expect(update()).toMatch(/^create-suede 99\.0\.0 is out/);
+		}
+		mac.program('npm', 'exit 1');
+		expect(update()).not.toContain('is out');
+		mac.remove();
 	});
 });

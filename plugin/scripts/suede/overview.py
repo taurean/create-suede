@@ -7,7 +7,8 @@ import tempfile
 import time
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from . import answers, cli, gate, host, identity, lib, project_settings, session_review_setting, versions, worktrees
+from . import answers, cli, gate, host, identity, lib, project_settings, releases, session_review_setting, \
+    versions, worktrees
 
 HOST_SECONDS = 3
 AT_ONCE = 32
@@ -157,11 +158,13 @@ def facts(name: str, checkout: str, has_remote: bool, said: Answers) -> dict:
     base, base_ref = lib.protected_branches(contract)[0], lib.base_ref(checkout, contract)
     manifest = versions.manifest(lib.read_if_there(os.path.join(checkout, "package.json")))
     last = versions.newest(lib.git(["tag", "--list"], checkout)[1].splitlines())
-    version = manifest.version or last
+    # A release leaves the version in package.json on the base branch as it was.
+    version = last or manifest.version
+    waiting = releases.waiting(name, checkout, base_ref) if has_remote else None
     return dict(project, base=base, has_origin=has_remote,
                 on_github=has_remote and said.problem != NO_REMOTE, host=host.name(checkout), version=version,
                 versioning=versions.scheme(version, project_settings.versioning(name, checkout) or manifest.versioning),
-                problem=said.problem if has_remote else NO_REMOTE,
+                unpublished=waiting and waiting._asdict(), problem=said.problem if has_remote else NO_REMOTE,
                 issues=said.issues and [{"number": issue.id, "id": issue.id, "shown": issue.shown, "title": issue.title}
                                         for issue in said.issues],
                 tasks=tasks_of(name, checkout, base, base_ref, said))
