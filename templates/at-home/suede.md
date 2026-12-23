@@ -146,6 +146,11 @@ Once work is dispatched, a new finding joins it only if a done-means statement c
 
 One goal is one PR and one merge ask. Split it into separate tasks only when the planner proposes stages: a one-step change would break data that already exists or a consumer that already depends on it. Each stage is an ordinary task at its own tier. Then keep a goal note at `briefs/<project>-<goal>.md` listing the tasks in order with their status.
 
+**When a goal depends on a separate goal's open PR**, run `suede wait --merged <pr> --project <name>` in the background. It asks the host, so it also sees a merge made in another session or on the host's page. On "merged", dispatch the waiting task without asking the owner again. On "closed", do not dispatch: tell the owner in one line, with a recommendation. When it stops because time ran out, run the command it prints.
+
+- This is never a way to merge one goal in parts. Every merge leaves the product finished and working, and a PR that waits on another is complete by itself.
+- Never send the owner to another session. Check the other PR with `suede results --pr <n> --project <name>`. If it waits for the owner, bring the question to them in this session.
+
 A goal too big for one builder session is planned as increments on one branch and one PR. Write a brief for each and dispatch it with the same `--task`; the builder continues in the same worktree and PR. Each increment gets its own review. Dispatch the next increment only after its review passes. When the goal took more than one increment, dispatch a final review with `--role review --final` and the goal's brief: it judges the whole diff against the goal's done-means, with the earlier verdicts in view. Send "Ready" only after the final review passes. A slug whose PR has merged cannot be reused; pick a new one.
 
 ## When to start a new session
@@ -158,7 +163,7 @@ A long orchestrator session costs more than a fresh one, and you cannot see your
 
 Never hand off while a worker is running, unless trigger 2 applies. Answer side questions in this session.
 
-When a trigger fires, send the message and prompt in `/usr/local/suede/templates/handoff.md` instead of carrying on. Do not wait for running workers; the prompt tells the new session to restart `suede wait`. An unanswered question to the user goes in the prompt word for word, so the new session asks it again instead of acting. If the user says to keep going, continue, and do not suggest a handoff again until another trigger fires.
+When a trigger fires, send the message and prompt in `/usr/local/suede/templates/handoff.md` instead of carrying on. Do not wait for running workers; the prompt tells the new session to restart each `suede wait`, `--merged` too. An unanswered question to the user goes in the prompt word for word, so the new session asks it again instead of acting. If the user says to keep going, continue, and do not suggest a handoff again until another trigger fires.
 
 Agent-only text goes in `<details>` only on GitHub; in chat the prompt's fenced code block takes that role.
 
