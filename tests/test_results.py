@@ -1,4 +1,6 @@
 import os
+import re
+import subprocess
 import types
 from unittest import mock
 
@@ -10,8 +12,20 @@ from tests.test_tester import tested
 RUN_LINK = "https://github.com/o/demo/actions/runs/41/job/%d"
 
 
+COLOURED_VITEST = "\x1b[2m      Tests \x1b[22m \x1b[1m\x1b[32m212 passed\x1b[39m\x1b[22m\x1b[90m (212)\x1b[39m"
+NO_SUMMARY = "Tests: no test summary line in this run's log"
+
+
 def check(bucket, name, job=1, workflow="suede-ci"):
     return ci_check(name, bucket, workflow, RUN_LINK % job)
+
+
+def job_log(*printed, step="python3 .suede/checks.py ci"):
+    """The log of a whole job on GitHub, whose last step printed these lines."""
+    lines = ["##[group]Run if [ -x .suede/setup.sh ]; then .suede/setup.sh; fi", "##[endgroup]", "Ran 9 tests in 9.0s",
+             "##[group]Run " + step, "shell: /usr/bin/bash -e {0}", "##[endgroup]", *printed, "Post job cleanup.",
+             "Ran 8 tests in 8.0s"]
+    return "\ufeff" + "".join("2026-12-16T10:00:00.1234567Z %s\n" % line for line in lines)
 
 
 class ResultsTest(ScratchRepo):
@@ -20,12 +34,22 @@ class ResultsTest(ScratchRepo):
     def setUp(self):
         super().setUp()
         self.checks = []
+        self.job_logs, self.asked_logs = {}, []
         self.gh_log = os.path.join(os.path.dirname(self.repo), "gh.log")
         gh = os.path.join(os.path.dirname(self.repo), "bin", "gh")
         with open(gh, "w") as handle:
             handle.write('#!/bin/sh\necho "$*" >> "%s"\n'
                          'if [ "$4" = 999 ]; then echo "failed to get run log: HTTP 410" >&2; exit 1; fi\n'
                          'i=1; while [ $i -le 100 ]; do echo "job $4 line $i"; i=$((i+1)); done\n' % self.gh_log)
+
+    def answer(self, args):
+        job = re.fullmatch(r"repos/{owner}/{repo}/actions/jobs/(\d+)/logs", args[1])
+        if not job:
+            return super().answer(args)
+        self.asked_logs.append(int(job.group(1)))
+        log = self.job_logs.get(int(job.group(1)))
+        return subprocess.CompletedProcess(args, 0, log, "") if log else \
+            subprocess.CompletedProcess(args, 1, '{"message": "Gone"}', "gh: Gone (HTTP 410)\n")
 
     def fake_gh(self, args):
         return (self.checks or None) if args[1] == "checks" else super().fake_gh(args)
@@ -147,10 +171,38 @@ class ResultsLogTest(ResultsTest):
         self.assertNotIn("job 1 line", shown)
         self.assertNotIn("Log: lint", shown)
 
-    def test_log_with_nothing_failing_prints_nothing_extra(self):
-        self.checks = [check("pass", "lint")]
-        self.assertEqual(self.results(log=True), self.results())
+    def test_log_of_a_passing_run_is_the_end_of_the_checks_step_from_the_one_request_that_the_summary_needs(self):
+        self.checks = [check("pass", "lint", job=1, workflow="ci"), check("pass", "checks", job=2)]
+        self.job_logs[2] = job_log("Ran 3 tests in 0.1s", *("line %d" % each for each in range(5000)))
+        shown = self.results(log=True)
+        self.assertEqual(self.asked_logs, [2])
         self.assertFalse(os.path.exists(self.gh_log))
+        self.assertIn("CI: passing\nTests: Ran 3 tests in 0.1s\n  pass     lint\n", shown)
+        tail = shown.split("\n\nLog: checks\n")[1].splitlines()
+        self.assertEqual((tail[0], tail[1], tail[-1], len(tail)),
+                         ("(4924 lines left out)", "line 4920", "line 4999", 81))
+        self.job_logs[2] = job_log(COLOURED_VITEST)
+        self.assertTrue(self.results(log=True).endswith(
+            "Log: checks\n##[group]Run python3 .suede/checks.py ci\nshell: /usr/bin/bash -e {0}\n##[endgroup]\n"
+            "      Tests  212 passed (212)\n"))
+
+    def test_log_of_checks_that_still_run_comes_later_and_is_not_requested(self):
+        self.checks = [check("pass", "ci", workflow="ci"), check("pending", "checks", job=2)]
+        shown = self.results(log=True)
+        self.assertTrue(shown.endswith("\n\nLog: checks has not ended; its log comes when the run ends\n"), shown)
+        self.assertNotIn("Tests:", shown)
+        self.assertEqual(self.asked_logs, [])
+
+    def test_the_passed_checks_step_comes_after_the_logs_of_what_failed(self):
+        self.checks = [check("pass", "checks", job=2), check("fail", "deploy", job=3, workflow="deploy")]
+        self.job_logs[2] = job_log("Ran 3 tests in 0.1s")
+        without = self.results()
+        self.assertEqual(self.asked_logs, [])
+        self.assertNotIn("Tests:", without)
+        shown = self.results(log=True)
+        self.assertEqual(self.asked_logs, [2])
+        self.assertIn("job 3 line 100\n\nLog: checks\n##[group]Run python3 .suede/checks.py ci\n", shown)
+        self.assertTrue(shown.endswith("Ran 3 tests in 0.1s\n"))
 
     def test_an_unreadable_log_is_reported_and_the_rest_still_print(self):
         self.checks = [check("fail", "build", job=999), check("fail", "test", job=3),
@@ -160,6 +212,45 @@ class ResultsLogTest(ResultsTest):
         self.assertIn("job 3 line 100", shown)
         self.assertIn("Log: external\ncannot read the log: https://ci.example.com/7 is not a GitHub Actions job\n",
                       shown)
+
+
+class ResultsTestsLineTest(ResultsTest):
+    """The line under `CI: passing`."""
+
+    def line_after(self, *printed, **step):
+        self.checks = [check("pass", "ci", job=1, workflow="ci"), check("pass", "checks", job=12)]
+        self.job_logs[12] = job_log(*printed, **step)
+        self.asked_logs = []
+        shown = self.results()
+        self.assertEqual(self.asked_logs, [12])
+        self.assertTrue(shown.endswith("\n  pass     ci\n  pass     checks\n"), shown)
+        (line,) = [line for line in shown.splitlines() if line.startswith("Tests:")]
+        self.assertIn("CI: passing\n%s\n" % line, shown)
+        return line
+
+    def test_it_quotes_every_suite_of_the_checks_step_without_colours_and_nothing_from_other_steps(self):
+        self.assertEqual(self.line_after("12 tests found", COLOURED_VITEST, "Ran 1200 tests in 61.3 s", "built in 2.1s"),
+                         "Tests: Tests  212 passed (212) \u00b7 Ran 1200 tests in 61.3 s")
+
+    def test_a_run_without_a_summary_or_without_the_checks_step_says_so(self):
+        self.assertEqual(self.line_after("No test files found, exiting with code 0"), NO_SUMMARY)
+        self.assertEqual(self.line_after("Ran 3 tests in 0.1s", step="make test"),
+                         "Tests: cannot read the log: %s has no `Suede checks` step" % (RUN_LINK % 12))
+
+    def test_a_log_that_github_deleted_or_a_project_without_suede_ci_gives_the_reason_and_the_rest(self):
+        self.checks = [check("pass", "checks", job=999)]
+        self.assertTrue(self.results().endswith(
+            "CI: passing\nTests: cannot read the log: gh: Gone (HTTP 410)\n  pass     checks\n"))
+        self.assertTrue(self.results(log=True).endswith("\n\nLog: checks\ncannot read the log: gh: Gone (HTTP 410)\n"))
+        self.checks, self.asked_logs = [check("pass", "ci", workflow="ci")], []
+        self.assertIn("Tests: cannot read the log: no `suede-ci` check ran\n", self.results())
+        self.assertEqual(self.asked_logs, [])
+
+    def test_ci_that_is_pending_or_red_has_no_line_and_no_request(self):
+        for bucket in ("pending", "fail"):
+            self.checks = [check("pass", "ci", workflow="ci"), check(bucket, "checks", job=12)]
+            self.assertNotIn("Tests:", self.results())
+        self.assertEqual(self.asked_logs, [])
 
 
 class ResultsRefusalTest(ResultsTest):
@@ -220,7 +311,8 @@ class ResultsAfterAWebMergeTest(ResultsTest):
         self.assertTrue(self.outside_line().endswith("review and CI had passed on that commit"))
 
     def test_ci_that_passed_reads_passing_though_the_gates_own_job_failed(self):
-        self.assertTrue(self.results(log=True).endswith("CI: passing\n  pass     checks\n"))
+        self.job_logs[1] = job_log("Ran 3 tests in 0.1s")
+        self.assertIn("CI: passing\nTests: Ran 3 tests in 0.1s\n  pass     checks\n\nLog: checks\n", self.results(log=True))
 
     def test_a_merge_through_the_gate_says_nothing_more(self):
         self.statuses = [{"context": "suede/gate", "state": "success"}]
