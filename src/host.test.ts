@@ -3,7 +3,6 @@ import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hostOf, isOnTangled, withoutLink } from './host.ts';
 import { readHost } from './new-repository.ts';
-import { runRelease } from './release.ts';
 import { git, ScratchMachine, write } from './scratch-machine.ts';
 import { logins, requireFree } from './tangled-remote.ts';
 
@@ -100,24 +99,6 @@ describe('a project with an `origin`', () => {
 		git(tide, 'remote', 'add', 'origin', 'git@tangled.org:ada.example/tide');
 	});
 	afterAll(() => mac.remove());
-
-	it('is not released by Claude when it is on Tangled, where the push would be the person’s', async () => {
-		const release = runRelease(
-			{
-				root: undefined,
-				cwd: tide,
-				moveFile: undefined,
-				canAsk: false,
-				inClaudeSession: true,
-				template: ''
-			},
-			[],
-			{ tag: true }
-		);
-		await expect(release).rejects.toThrow(
-			'suede release would reach Tangled as the person, and Claude acts there as Suede'
-		);
-	});
 
 	it('has the issues that a link into its own repository names, and no others', async () => {
 		const [own, other] = ['tide', 'kite'].map(

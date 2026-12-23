@@ -314,10 +314,16 @@ def about_api(project, path, flags, method):
     if method != "GET":
         return None
     if path.startswith("actions/runs"):
-        runs = [{"path": ".github/workflows/ci.yml", "created_at": STARTED, "conclusion": CONCLUSIONS[state],
-                 "head_sha": sha, "html_url": project.url + "/actions/runs/1"}
-                for sha, state in project.data["commits"].items() if state]
+        asked = re.search(r"head_sha=(\w+)", path)
+        states = {asked.group(1): project.ci(asked.group(1))} if asked else project.data["commits"]
+        runs = [{"path": ".github/workflows/ci.yml", "name": "ci", "created_at": STARTED, "head_branch": "main",
+                 "conclusion": CONCLUSIONS[state], "head_sha": sha, "html_url": project.url + "/actions/runs/1"}
+                for sha, state in states.items() if state]
         return {"workflow_runs": runs}
+    if re.fullmatch(r"commits/\w+/check-runs\?per_page=100", path):
+        return {"check_runs": []}
+    if re.fullmatch(r"commits/\w+/status\?per_page=100", path):
+        return {"statuses": []}
     if path.startswith("compare/"):
         base, head = path[len("compare/"):].split("...")
         return {"behind_by": int(git(project.repository, "rev-list", "--count", head + ".." + base))}

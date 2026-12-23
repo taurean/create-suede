@@ -1,0 +1,233 @@
+#!/usr/bin/env python3
+"""A stand-in for `npm`, so that `suede publish create-suede` can be tried without npmjs.com.
+
+Put its folder first on PATH, name a folder of its own in STAND_IN_NPM, and name this program in
+SUEDE_STAND_IN_FOR_NPM, without which `scripts/put-out.ts` does nothing in a Claude session:
+
+  export PATH="<checkout>/tests/stand-ins:$PATH" STAND_IN_NPM=<folder>
+  export SUEDE_STAND_IN_FOR_NPM="<checkout>/tests/stand-ins/npm"
+
+It answers `view`, `publish <tarball>`, `stage publish <tarball>` and the installation of a package that it holds, and
+hands every other call, such as `pack`, to the next `npm` on PATH. Without STAND_IN_NPM npmjs.com cannot be reached.
+
+A publish needs a NPM_TOKEN in the environment, whatever it says, as from a shell function that loads one.
+
+The folder stands for npmjs.com:
+
+  packages/<name>.json   its versions, each with its time and tarball
+  dependencies           a link to a `node_modules` folder that every installed package gets as its own
+  calls                  every call that was answered here, one per line
+
+While there is a file of this name in it:
+
+  offline            it cannot be reached
+  refuse-sign-in     the person does not approve the sign-in
+  lose-answer        it takes the next package, and the connection drops before it says so; then the file is gone
+  slow               it shows a new version only after it was looked up as many times as the file says
+  stage-only         the token may only stage a version, which somebody then has to approve
+
+What people do on the website:
+
+  npm on-the-website approve <version>             approve a staged version of create-suede
+  npm on-the-website publish <version> [<hours>]   put another version of create-suede out, so many hours ago
+  npm on-the-website restore                       take those versions away again
+"""
+import datetime
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tarfile
+
+OURS = "create-suede"
+FOLDER = os.environ.get("STAND_IN_NPM")
+
+
+class Refused(Exception):
+    pass
+
+
+def failed(code, *lines):
+    return Refused("\n".join("npm error " + line for line in ("code " + code,) + lines))
+
+
+def unreachable():
+    return failed("ENOTFOUND", "syscall getaddrinfo", "network request to https://registry.npmjs.org/ failed")
+
+
+def is_on(name):
+    return os.path.exists(os.path.join(FOLDER, name))
+
+
+def package_file(name):
+    return os.path.join(FOLDER, "packages", name + ".json")
+
+
+def read(name):
+    try:
+        with open(package_file(name)) as handle:
+            return json.load(handle)
+    except FileNotFoundError:
+        return {}
+
+
+def save(name, versions):
+    os.makedirs(os.path.join(FOLDER, "packages"), exist_ok=True)
+    with open(package_file(name), "w") as handle:
+        json.dump(versions, handle, indent=2)
+
+
+def order(version):
+    return [int(part) for part in version.split(".")]
+
+
+def moment(hours_ago=0.0):
+    when = datetime.datetime.now(datetime.timezone.utc) - datetime.timedelta(hours=hours_ago)
+    return when.strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def view(name, *fields):
+    versions = read(name)
+    shown = sorted((version for version, held in versions.items() if not held["looks"] and not held["staged"]), key=order)
+    for held in versions.values():
+        held["looks"] = max(0, held["looks"] - 1)
+    save(name, versions)
+    if not shown:
+        raise failed("E404", "404 Not Found - GET https://registry.npmjs.org/%s - Not found" % name)
+    everything = {"version": shown[-1], "versions": shown if len(shown) > 1 else shown[0],
+                  "time": dict({version: versions[version]["time"] for version in shown},
+                               created=versions[shown[0]]["time"], modified=versions[shown[-1]]["time"])}
+    asked = {field: everything[field] for field in fields}
+    print(json.dumps(asked if len(asked) > 1 else next(iter(asked.values())), indent=2))
+
+
+def publish(tarball, stages=False):
+    if not os.environ.get("NPM_TOKEN"):
+        raise failed("ENEEDAUTH", "need auth This command requires you to be logged in to https://registry.npmjs.org/",
+                     "need auth You need to authorize this machine using `npm login`")
+    with tarfile.open(tarball) as packed:
+        manifest = json.load(packed.extractfile("package/package.json"))
+    name, version = manifest["name"], manifest["version"]
+    versions = read(name)
+    if is_on("stage-only") and not stages:
+        raise failed("E_STAGE_REQUIRED", "This token can only stage. Run `npm stage publish` and have the version approved.")
+    if version in versions:
+        raise Refused("npm error You cannot publish over the previously published versions: %s." % version)
+    if is_on("refuse-sign-in") and not stages:
+        print("Authenticate your account at:\nhttps://www.npmjs.com/auth/cli/stand-in", flush=True)
+        raise failed("EOTP", "This operation requires a one-time password from your authenticator.")
+    os.makedirs(os.path.join(FOLDER, "tarballs"), exist_ok=True)
+    kept = os.path.join(FOLDER, "tarballs", os.path.basename(tarball))
+    shutil.copy(tarball, kept)
+    looks = 0
+    if is_on("slow"):
+        with open(os.path.join(FOLDER, "slow")) as handle:
+            looks = int(handle.read())
+    versions[version] = {"time": moment(), "tarball": kept, "looks": looks, "staged": stages}
+    save(name, versions)
+    if is_on("lose-answer"):
+        os.remove(os.path.join(FOLDER, "lose-answer"))
+        raise failed("ECONNRESET", "network aborted", "network This is a problem related to network connectivity.")
+    print("+ %s@%s%s" % (name, version, " (staged with id 1)" if stages else ""))
+
+
+def install(prefix, bin_folder, spec):
+    """Unpacks a package below `prefix`. Its commands act on the scratch Mac that HOME lies in."""
+    name, version = spec.split("@")
+    held = read(name).get(version)
+    if not held or held["looks"] or held["staged"] or not held["tarball"]:
+        raise failed("ETARGET", "notarget No matching version found for %s." % spec)
+    modules = os.path.join(prefix, "node_modules")
+    folder = os.path.join(modules, name)
+    os.makedirs(modules, exist_ok=True)
+    if os.path.isdir(folder):
+        shutil.rmtree(folder)
+    subprocess.run(["tar", "-xzf", held["tarball"], "-C", modules], check=True)
+    os.rename(os.path.join(modules, "package"), folder)
+    if is_on("dependencies"):
+        os.symlink(os.path.realpath(os.path.join(FOLDER, "dependencies")), os.path.join(folder, "node_modules"))
+    with open(os.path.join(folder, "package.json")) as handle:
+        commands = json.load(handle)["bin"]
+    os.makedirs(bin_folder, exist_ok=True)
+    for command, path in commands.items():
+        program, link = os.path.join(folder, path), os.path.join(bin_folder, command)
+        os.chmod(program, 0o755)
+        with open(link, "w") as handle:
+            handle.write('#!/bin/sh\nexec "%s" --root "%s" "$@"\n' % (
+                os.path.normpath(program), os.path.dirname(os.environ["HOME"])))
+        os.chmod(link, 0o755)
+    print("added 1 package")
+
+
+def on_the_website(verb, version=None, hours="0"):
+    versions = read(OURS)
+    if verb == "approve":
+        versions[version].update(staged=False, time=moment())
+    elif verb == "publish":
+        versions[version] = {"time": moment(float(hours)), "tarball": None, "looks": 0, "staged": False}
+    else:
+        versions = {version: held for version, held in versions.items() if held["tarball"]}
+    save(OURS, versions)
+
+
+def is_ours(spec):
+    name, _, version = spec.partition("@")
+    return bool(version) and bool(FOLDER) and os.path.exists(package_file(name))
+
+
+def hand_on(args):
+    own = os.path.dirname(os.path.realpath(__file__))
+    for folder in os.environ["PATH"].split(os.pathsep):
+        program = os.path.join(folder, "npm")
+        if os.path.realpath(folder) != own and os.access(program, os.X_OK):
+            os.execv(program, [program] + args)
+    raise Refused("stand-in npm: there is no other npm on PATH for `npm %s`" % " ".join(args))
+
+
+def answer(args):
+    words = [arg for arg in args if not arg.startswith("-")]
+    verb = words[0] if words else ""
+    installs = verb == "install" and len(words) == 2 and is_ours(words[1])
+    if verb not in ("view", "publish", "stage", "on-the-website") and not installs:
+        hand_on(args)
+    if not FOLDER:
+        raise unreachable()
+    os.makedirs(FOLDER, exist_ok=True)
+    with open(os.path.join(FOLDER, "calls"), "a") as handle:
+        handle.write(" ".join(args) + "\n")
+    if verb == "on-the-website":
+        on_the_website(*words[1:])
+        return
+    if is_on("offline"):
+        raise unreachable()
+    if verb == "view":
+        view(*words[1:])
+    elif installs:
+        prefix = next((arg[len("--prefix="):] for arg in args if arg.startswith("--prefix=")), None)
+        home = os.path.join(os.environ["HOME"], ".npm-global")
+        if prefix:
+            install(prefix, os.path.join(prefix, "node_modules", ".bin"), words[1])
+        else:
+            install(os.path.join(home, "lib"), os.path.join(home, "bin"), words[1])
+    elif verb == "publish" and len(words) == 2:
+        publish(words[1])
+    elif words[:2] == ["stage", "publish"] and len(words) == 3:
+        publish(words[2], stages=True)
+    else:
+        raise Refused("stand-in npm: nobody makes the call `npm %s`" % " ".join(args))
+
+
+def main():
+    if sys.argv[1:] in ([], ["--help"], ["-h"]):
+        print(__doc__)
+        return
+    try:
+        answer(sys.argv[1:])
+    except Refused as refused:
+        print(refused, file=sys.stderr)
+        sys.exit(1)
+
+
+if __name__ == "__main__":
+    main()

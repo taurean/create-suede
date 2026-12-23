@@ -29,8 +29,7 @@ More cores help up to a point. On a 10-core Mac, where starting a process is far
 ### Try next
 
 1. Let `plugin/scripts/suede/lib.py` remember where a repository is, as the tests now do for themselves. The real hooks start those processes too.
-2. Build the scratch repositories once for the whole run, not once in each process (`tests/copies.py`).
-3. Give CI a machine with more cores, and split the longest test files.
+2. Give CI a machine with more cores, and split the longest test files.
 
 ## One test in 250 ms, and all slow tests in 3 s, on a slow CI machine
 

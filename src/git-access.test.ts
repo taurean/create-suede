@@ -218,15 +218,6 @@ describe('commands that need the remote', { tags: ['slow'] }, () => {
 		expectNothingMade();
 	});
 
-	it('tags the release on origin', () => {
-		write(join(pantry, 'package.json'), '{"version":"1.2.0","suede":{"from":"2026.12.1"}}\n');
-		git(pantry, 'add', '--all');
-		git(pantry, 'commit', '--quiet', '-m', 'Version');
-		git(pantry, 'push', '--quiet', 'origin', 'HEAD');
-		expect(mac.suede(pantry, 'release', '--tag').said).toContain('Tagged 1.2.0');
-		expect(git(join(mac.root, 'origins', 'pantry.git'), 'tag', '--list')).toBe('1.2.0');
-	});
-
 	it('leaves no git behind on Ctrl-C', () => {
 		mac.program('slow-upload-pack', `git-upload-pack "$@" | ${relayed(mac.root, 0)}`);
 		git(pantry, 'config', 'remote.origin.uploadpack', join(mac.programs, 'slow-upload-pack'));

@@ -9,7 +9,7 @@ import tempfile
 import unittest
 from unittest import mock
 
-from suede import guard, identity, lib, tangled, tangled_client
+from suede import guard, identity, lib, tangled, tangled_client, tangled_session
 from tests import live_tangled, services
 from tests.tangled import ADA, STAND_IN, environment, send, stand_in, without_signatures
 
@@ -26,7 +26,7 @@ class LiveCheckTest(unittest.TestCase):
         self.folder = os.path.join(base, "tangled")
         self.browser = services.Browser(self.folder)
         self.state = os.path.join(base, "in-use")
-        run = lib.run
+        run, serve_forever = lib.run, tangled_session.Listener.serve_forever
         self.addCleanup(lib.set_root, "")
         for patcher in (mock.patch.dict(os.environ, {
                             **environment(base), tangled_client.STAND_IN: STAND_IN,
@@ -37,6 +37,9 @@ class LiveCheckTest(unittest.TestCase):
                         mock.patch.object(tangled_client, "send", self.send),
                         mock.patch.object(lib, "run", lambda command, **how: self.browser.open(command[1])
                                           if command[0] == "open" else run(command, **how)),
+                        # Each sign-in would end with up to 50 ms in which its listener has not seen the order to stop.
+                        mock.patch.object(tangled_session.Listener, "serve_forever",
+                                          lambda listener, _interval: serve_forever(listener, 0.001)),
                         *without_signatures()):
             patcher.start()
             self.addCleanup(patcher.stop)

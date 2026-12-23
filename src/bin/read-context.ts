@@ -16,6 +16,7 @@ export function readContext(root?: string): Context {
 		moveFile,
 		canAsk: Boolean(stdin.isTTY && stdout.isTTY) && !inClaudeSession,
 		inClaudeSession,
+		suedeActs: Boolean(env.SUEDE_ACTS_AS),
 		template: (root !== undefined && env.SUEDE_TEMPLATE) || TEMPLATE_ADDRESS
 	};
 }

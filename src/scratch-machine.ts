@@ -1,4 +1,4 @@
-/** For the tests: a folder that stands in for a Mac with Suede set up, and stand-ins for GitHub and Tangled. */
+/** For the tests: a folder that stands in for a Mac with Suede set up, and stand-ins for GitHub, Tangled and npm. */
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import {
 	chmodSync,
@@ -8,6 +8,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	writeFileSync
 } from 'node:fs';
@@ -48,11 +49,15 @@ export function write(path: string, text: string): void {
 	writeFileSync(path, text);
 }
 
+/** Names the folder of a machine that is built once for a whole run of the tests, for each other one to copy. */
+export const BUILT_MACHINE = 'SUEDE_TEST_MACHINE';
+
 export class ScratchMachine {
 	readonly root = realpathSync(mkdtempSync(join(tmpdir(), 'suede-machine-')));
 	readonly home = join(this.root, 'home');
 	readonly github = join(this.root, 'github');
 	readonly tangled = join(this.root, 'tangled');
+	readonly npm = join(this.root, 'npm-registry');
 	/** Programs that stand in for the real ones, before the rest of PATH. */
 	readonly programs = join(this.root, 'programs');
 	/** The calls of the program `tangled`, which Suede does not use. There is no such file without one. */
@@ -65,6 +70,23 @@ export class ScratchMachine {
 	variables: Record<string, string> = {};
 
 	constructor() {
+		const built = process.env[BUILT_MACHINE];
+		if (built === undefined) this.build();
+		else this.copy(built);
+		// No Claude session is open, and a test never starts the real program.
+		this.program('claude', "echo '[]'");
+		this.program('tangled', `echo "$@" >>'${this.tangledCalls}'\nexit 1`);
+	}
+
+	/** Takes what another machine has just built. Its bytecode counts only while the times of the files stay. */
+	private copy(built: string): void {
+		cpSync(built, this.root, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+		// Apple's Python keeps it in the home folder, by the full path of each file.
+		const kept = join(this.home, 'Library', 'Caches', 'com.apple.python');
+		if (existsSync(join(kept, built))) renameSync(join(kept, built), join(kept, this.root));
+	}
+
+	private build(): void {
 		const lock = join(this.root, 'usr', 'local', 'suede');
 		for (const folder of ['bin', 'plugin', 'machine', 'policy', 'templates']) {
 			cpSync(join(PACKAGE, folder), join(lock, folder), { recursive: true });
@@ -83,9 +105,6 @@ export class ScratchMachine {
 			env: { HOME: this.home, PYTHONPATH: join(lock, 'plugin', 'scripts') },
 			stdio: ['ignore', 'ignore', 'pipe']
 		});
-		// No Claude session is open, and a test never starts the real program.
-		this.program('claude', "echo '[]'");
-		this.program('tangled', `echo "$@" >>'${this.tangledCalls}'\nexit 1`);
 	}
 
 	get environment(): NodeJS.ProcessEnv {
@@ -97,6 +116,8 @@ export class ScratchMachine {
 			STAND_IN_GH: this.github,
 			STAND_IN_TANGLED: this.tangled,
 			SUEDE_STAND_IN_FOR_TANGLED: join(STAND_INS, 'tangled-services'),
+			STAND_IN_NPM: this.npm,
+			SUEDE_STAND_IN_FOR_NPM: join(STAND_INS, 'npm'),
 			GIT_CONFIG_COUNT: '1',
 			GIT_CONFIG_KEY_0: `url.${this.tangled}/knot/.insteadOf`,
 			GIT_CONFIG_VALUE_0: 'git@tangled.org:',
@@ -115,6 +136,7 @@ export class ScratchMachine {
 			moveFile: undefined,
 			canAsk: false,
 			inClaudeSession: false,
+			suedeActs: false,
 			template: this.template
 		};
 	}

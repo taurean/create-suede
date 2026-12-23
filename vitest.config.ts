@@ -3,6 +3,7 @@ import { configDefaults, defineConfig } from 'vitest/config';
 
 export default defineConfig({
 	test: {
+		globalSetup: 'src/scratch-setup.ts',
 		tags: [
 			{
 				name: 'slow',

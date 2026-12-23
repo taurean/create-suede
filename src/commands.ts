@@ -11,6 +11,7 @@ import { runLocked, waitingOutCtrlC } from './locked-copy.ts';
 import { runMove } from './move-project.ts';
 import { runNew } from './new.ts';
 import { runNotes } from './notes.ts';
+import { runPublish } from './publish.ts';
 import { runRelease } from './release.ts';
 import { runRemove } from './remove-project.ts';
 import { runClose, runPrune } from './remove-work.ts';
@@ -119,11 +120,22 @@ export const COMMANDS: Record<string, Command> = {
 	},
 	notes: { summary: 'See the release notes', usage: '[project]', words: 1, run: runNotes },
 	release: {
-		summary: 'Set a new version',
-		usage: '[patch|minor|major]',
-		flags: { tag: { kind: 'boolean', help: 'Tag main with its version, once that has merged' } },
-		words: 1,
+		summary: 'Give what has merged a version and a tag',
+		usage: '[project] [patch|minor|major]',
+		flags: {
+			'dry-run': { kind: 'boolean', help: 'Show the version and the notes, and change nothing' },
+			yes: YES
+		},
+		words: 2,
+		personOnly: ASK_THEM,
 		run: runRelease
+	},
+	publish: {
+		summary: "Release what has merged, and put it out with the project's own command",
+		usage: '[project] [patch|minor|major]',
+		words: 2,
+		personOnly: ASK_THEM,
+		run: runPublish
 	},
 	list: {
 		summary: 'List your projects',
@@ -210,6 +222,13 @@ export const COMMANDS: Record<string, Command> = {
 
 /** Commands that were renamed, by what does their work now. */
 export const GONE: Record<string, string> = { task: 'start', done: 'prune' };
+
+/** Flags that went away, by what to do in their place. */
+export const GONE_FLAGS: Record<string, Record<string, string>> = {
+	release: {
+		tag: 'suede release --tag is gone. suede release now tags what is on origin by itself, without a commit on a branch before it.'
+	}
+};
 
 /** What the locked copy and the package's `bin/suede` do themselves. */
 export const FROM_THE_PACKAGE: Record<string, string> = {

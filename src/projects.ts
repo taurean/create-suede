@@ -57,6 +57,13 @@ export interface Project {
 	host: Host;
 	version: string | null;
 	versioning: Versioning | null;
+	/** What `suede publish` would put out; null when all is out, or the project names no way to publish. */
+	unpublished: {
+		/** How many changes merged since the newest release. */
+		changes: number;
+		/** The newest release, when it was tagged and not published. */
+		unfinished: string | null;
+	} | null;
 	/** Null when the host was not asked or did not answer. */
 	issues: Issue[] | null;
 	tasks: Task[];

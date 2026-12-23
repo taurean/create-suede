@@ -15,8 +15,8 @@ import time
 from typing import Dict, List, NoReturn, Optional, Set, TextIO, Tuple
 
 from . import agents, attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
-    identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, on_tangled, overview, projects, rogue, \
-    session, session_review, sim, tangled, tangled_login, terminal, turn, verify
+    identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, on_tangled, overview, projects, release, \
+    releases, rogue, session, session_review, sim, tangled, tangled_login, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -1750,6 +1750,8 @@ def merge(args, automatic: bool) -> Tuple[str, host.PullRequest]:
         print("revert: " + revert_command(root, pr))
         print(drift_line(root, project, pr.base))
     print(pull_project(lib.main_checkout(root), pr.base))
+    if pr.base == lib.protected_branches(contract)[0] and releases.publish_command(root, "origin/" + pr.base):
+        print("Not out yet: `suede publish %s` releases and publishes what has merged." % project)
     return root, pr
 
 
@@ -2376,7 +2378,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.set_defaults(handler=handler)
         return sub
 
-    for module in (finish, notes, on_tangled, overview, projects, session_review, terminal):
+    for module in (finish, notes, on_tangled, overview, projects, release, session_review, terminal):
         module.register(add)
 
     dispatch = add("dispatch", cmd_dispatch, "start a worker session in its own worktree")

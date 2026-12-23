@@ -16,6 +16,7 @@ from .host_types import FAILED, PASSED, PENDING, SECONDS, Check, Comment, Failur
 EVERY = 100000
 GATE_CONTEXT = "suede/gate"
 GATE_WORKFLOW = "suede-gate"
+ACTIONS = "github-actions"
 WRITERS = ("ADMIN", "MAINTAIN", "WRITE")
 GREEN = ("SUCCESS", "NEUTRAL", "SKIPPED")
 UNFINISHED = ("", "PENDING", "EXPECTED")
@@ -348,6 +349,29 @@ def red_runs(root: str, base: str) -> List[str]:
     """The links of the runs that make CI red on origin's `base`, which is already fetched."""
     runs = _field("actions/runs?branch=%s&event=push&per_page=100" % base, "workflow_runs", root)
     return gate.red_runs(runs, lib.tracked_files(root, "origin/" + base, ".github/workflows"))
+
+
+def push_checks(root: str, base: str, commit: str) -> List[Check]:
+    """The newest run of each workflow, and what else reports on the commit, without Suede's gate."""
+    runs = [run for run in _field("actions/runs?head_sha=%s&event=push&per_page=100" % commit, "workflow_runs", root)
+            if run["head_branch"] == base]
+    newest = {run["path"]: run for run in sorted(runs, key=lambda run: run["created_at"])}.values()
+    others = [run for run in _field("commits/%s/check-runs?per_page=100" % commit, "check_runs", root)
+              if run["app"]["slug"] != ACTIONS]
+    statuses = [status for status in _field("commits/%s/status?per_page=100" % commit, "statuses", root)
+                if status["context"] != GATE_CONTEXT]
+    return [_ended(run["name"], run["conclusion"], run["html_url"]) for run in list(newest) + others] \
+        + [_ended(status["context"], status["state"], status["target_url"]) for status in statuses]
+
+
+def _ended(name: str, result: Optional[str], link: Optional[str]) -> Check:
+    """`result` is the conclusion of a run, which has none until it ends, or the state of a status."""
+    word = (result or "").upper()
+    return Check(name, PASSED if word in GREEN else PENDING if word in UNFINISHED else FAILED, link or "", None, None)
+
+
+def runs_ci(root: str, base: str) -> bool:
+    return bool(_field("actions/runs?branch=%s&event=push&per_page=1" % base, "workflow_runs", root))
 
 
 def behind_by(root: str, base: str, head: str) -> int:

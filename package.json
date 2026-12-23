@@ -32,7 +32,8 @@
 		"lint": "prettier --check .",
 		"format": "prettier --write .",
 		"test": "vitest --run --dir src",
-		"prepack": "tsdown && node src/pack.ts"
+		"prepack": "tsdown && node src/pack.ts",
+		"put-out": "node scripts/put-out.ts"
 	},
 	"engines": {
 		"node": ">=22"

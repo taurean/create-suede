@@ -1,5 +1,7 @@
+import { execFile } from 'node:child_process';
 import { readFileSync, realpathSync } from 'node:fs';
 import { join } from 'node:path';
+import { promisify } from 'node:util';
 import { lookup, type Lookup } from './lookup.ts';
 import { findProjectRoot } from './project.ts';
 import { paint } from './style.ts';
@@ -13,8 +15,11 @@ import {
 import { compareSemver } from './versioning.ts';
 
 const PACKAGE_NAME = 'create-suede';
-const REGISTRY_URL = `https://registry.npmjs.org/-/package/${PACKAGE_NAME}/dist-tags`;
+const REGISTRY = 'https://registry.npmjs.org';
+const REGISTRY_URL = `${REGISTRY}/-/package/${PACKAGE_NAME}/dist-tags`;
 const REGISTRY_TIMEOUT_MS = 5000;
+/** What mise's setting `minimum_release_age` is unless someone changes it. */
+const MISE_WAIT_MS = 24 * 60 * 60 * 1000;
 
 export interface VersionReport {
 	installed: string;
@@ -120,24 +125,54 @@ function derive<T, U>(result: Lookup<T>, read: (value: T) => U): Lookup<U> {
 	}
 }
 
+/** The newest version on npm, and when it came out. */
+export interface Newest {
+	version: string;
+	published: Date;
+}
+
+async function askNpmForNewest(): Promise<Newest> {
+	const fields = ['view', PACKAGE_NAME, 'version', 'time', '--json'];
+	const once = [
+		`--registry=${REGISTRY}/`,
+		'--fetch-retries=0',
+		`--fetch-timeout=${REGISTRY_TIMEOUT_MS}`
+	];
+	const { stdout } = await promisify(execFile)('npm', [...fields, ...once], {
+		timeout: REGISTRY_TIMEOUT_MS
+	});
+	type Answer = { version: string; time: Record<string, string> };
+	// From version 12 on, npm puts the answer in a list.
+	const [answer] = [JSON.parse(stdout) as Answer | Answer[]].flat();
+	const { version, time } = answer as Answer;
+	return { version, published: new Date(time[version] ?? '') };
+}
+
 /**
- * What to say after `suede update` when npm has a newer version than the one that just ran.
- * Nothing when npm cannot be reached: the update itself did not need it.
+ * What `suede update` says first when npm has a newer version than the one that runs: how to get
+ * it, or from when on mise, which holds a new version back for a day, installs it.
  */
 export function updateNotice(
 	installed: string,
-	npmLatest: Lookup<string>,
-	command: string
+	newest: Newest,
+	binaryPath: string,
+	now = new Date()
 ): string | undefined {
-	if (!npmLatest.ok) return undefined;
-	const order = compareSemver(installed, npmLatest.value);
+	const order = compareSemver(installed, newest.version);
 	if (order === undefined || order >= 0) return undefined;
-	return `${PACKAGE_NAME} ${npmLatest.value} is out, and this was ${installed}. Run \`${command}\`, then \`suede update\` again.`;
+	const command = `${upgradeCommand(binaryPath)} && suede update`;
+	const installable = new Date(newest.published.getTime() + MISE_WAIT_MS);
+	const isHeldBack = command.startsWith('mise ') && installable > now;
+	const when = new Intl.DateTimeFormat('en-GB', { dateStyle: 'long', timeStyle: 'short' });
+	return isHeldBack
+		? `${PACKAGE_NAME} ${newest.version} is out, and mise installs it from ${when.format(installable)} on. This is ${installed}. Run this then:\n  ${command}\n`
+		: `${PACKAGE_NAME} ${newest.version} is out, and this is ${installed}. To get it, run:\n  ${command}\n`;
 }
 
+/** Nothing when npm does not answer: the update itself does not need it. */
 export async function newerVersionNotice(): Promise<string | undefined> {
-	const npmLatest = await lookup('registry.npmjs.org', fetchNpmLatest);
-	return updateNotice(installedVersion(), npmLatest, upgradeCommand(runningScript()));
+	const newest = await lookup('registry.npmjs.org', askNpmForNewest);
+	return newest.ok ? updateNotice(installedVersion(), newest.value, runningScript()) : undefined;
 }
 
 /** Prints the version report. Unreachable lookups are reported, never fatal. */

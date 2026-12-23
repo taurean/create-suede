@@ -15,9 +15,10 @@ import {
 	type Task,
 	type TaskState
 } from './projects.ts';
+import { runPublish } from './publish.ts';
 import { runPrune } from './remove-work.ts';
 import { runStart } from './start.ts';
-import { paint } from './style.ts';
+import { paint, plural } from './style.ts';
 
 const MOST_LINES = 5;
 const CLEAR_LINE_ABOVE = '\u001B[1A\u001B[2K';
@@ -71,11 +72,26 @@ function needs(context: Context, overview: Overview): Need[] {
 	];
 }
 
-function linesOf(found: Need[]): string[] {
-	if (found.length === 0) return ['Nothing needs you.'];
+/** The projects with merged work that `suede publish` would put out. */
+function publishes(context: Context, overview: Overview): Need[] {
+	return usable(overview).flatMap(({ name, unpublished }) => {
+		if (!unpublished) return [];
+		const { changes, unfinished } = unpublished;
+		return {
+			label: `Publish ${name}`,
+			hint: unfinished ? `${unfinished} is not out yet` : plural(changes, 'merged change'),
+			value: () => runPublish(context, [name])
+		};
+	});
+}
+
+function linesOf(context: Context, overview: Overview): string[] {
+	const [found, waiting] = [needs(context, overview), publishes(context, overview)];
+	const rows = (choices: Need[]) =>
+		choices.map(({ label, hint }) => `  ${label}  ${paint('dim', hint)}`);
 	return [
-		'This needs you:',
-		...found.map(({ label, hint }) => `  ${label}  ${paint('dim', hint)}`)
+		...(found.length > 0 ? ['This needs you:', ...rows(found)] : ['Nothing needs you.']),
+		...(waiting.length > 0 ? ['Not out yet:', ...rows(waiting)] : [])
 	];
 }
 
@@ -117,7 +133,7 @@ async function readWithPreview(context: Context): Promise<Overview> {
 	let preview: string[] = [];
 	try {
 		return await readOverviewInSteps(context, (known) => {
-			preview = [...linesOf(needs(context, known)), paint('dim', `Asking ${hostsOf(known)}…`)];
+			preview = [...linesOf(context, known), paint('dim', `Asking ${hostsOf(known)}…`)];
 			console.log(preview.join('\n'));
 		});
 	} finally {
@@ -135,13 +151,13 @@ export async function runToday(context: Context): Promise<void> {
 		console.log(`${overview.github}, so this is what this Mac knows.`);
 	}
 	if (!context.canAsk) {
-		console.log(linesOf(found).join('\n'));
+		console.log(linesOf(context, overview).join('\n'));
 		return;
 	}
 	const action = await choose<Action>(context, {
 		message: found.length > 0 ? 'This needs you:' : 'Nothing needs you. What next?',
 		missing: '',
-		options: [...found, ...actions(context, overview)]
+		options: [...found, ...publishes(context, overview), ...actions(context, overview)]
 	});
 	await action();
 }

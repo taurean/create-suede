@@ -24,7 +24,3 @@ export async function hasOrigin(cwd: string): Promise<boolean> {
 	const remotes = await run('git', ['remote'], cwd);
 	return remotes.split('\n').includes('origin');
 }
-
-export async function isDirty(path: string): Promise<boolean> {
-	return (await run('git', ['status', '--porcelain'], path)).trim() !== '';
-}

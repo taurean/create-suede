@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { readArguments } from '../args.ts';
 import { Cancelled } from '../ask.ts';
-import { COMMANDS, FROM_THE_PACKAGE, type Command } from '../commands.ts';
+import { COMMANDS, FROM_THE_PACKAGE, GONE_FLAGS, type Command } from '../commands.ts';
 import { Exit, type Context } from '../context.ts';
 import { commandHelp, everydayHelp, helpFor, isPassedOn, unknownCommand } from '../help.ts';
 import { isSetUp, requireCurrent, runLocked, waitingOutCtrlC } from '../locked-copy.ts';
@@ -14,6 +14,8 @@ import { readContext } from './read-context.ts';
 const EVERY_FLAG = new Set(Object.values(COMMANDS).flatMap(({ flags = {} }) => Object.keys(flags)));
 
 async function runOwn(context: Context, name: string, command: Command, argv: string[]) {
+	const gone = Object.entries(GONE_FLAGS[name] ?? {}).find(([flag]) => argv.includes(`--${flag}`));
+	if (gone) throw new Error(gone[1]);
 	const passedOn = command.passesOn && !['--help', '-h'].includes(argv[0] ?? '');
 	const { words, flags } = readArguments(
 		name,
@@ -29,8 +31,8 @@ async function runOwn(context: Context, name: string, command: Command, argv: st
 	if (command.personOnly && context.inClaudeSession) {
 		throw new Error(`suede ${name} is for the person only. ${command.personOnly}`);
 	}
-	// `new` also works for someone who has not set Suede up, and `release` uses nothing of it.
-	if (name !== 'release' && (name !== 'new' || isSetUp(context))) requireCurrent(context);
+	// `new` also works for someone who has not set Suede up, and `publish` finishes an update itself.
+	if (name !== 'publish' && (name !== 'new' || isSetUp(context))) requireCurrent(context);
 	await command.run(context, passedOn ? argv : words, flags);
 }
 
@@ -38,11 +40,12 @@ async function main(argv: string[]): Promise<void> {
 	const line = takeRoot(argv);
 	const [first, ...rest] = line.args;
 	if (first !== undefined && (Object.hasOwn(FROM_THE_PACKAGE, first) || first === 'lock')) {
+		if (first === 'update' && !rest.some((word) => word === '--help' || word === '-h')) {
+			const notice = await newerVersionNotice();
+			if (notice !== undefined) console.log(notice);
+		}
 		// It enters the root itself, once it has seen that the folder may be used as one.
 		process.exitCode = waitingOutCtrlC(() => runFromPackage(line));
-		if (first !== 'update' || process.exitCode !== 0) return;
-		const notice = await newerVersionNotice();
-		if (notice !== undefined) console.log(notice);
 		return;
 	}
 	if (line.root !== undefined) enterRoot(line.root, process.env);

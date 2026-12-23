@@ -1,166 +1,202 @@
-import { readFile, writeFile } from 'node:fs/promises';
-import { existsSync } from 'node:fs';
-import { join } from 'node:path';
-import * as prompts from '@clack/prompts';
-import { nextChronver, todayChronver } from './chronver.ts';
 import type { Flags } from './args.ts';
-import type { Context } from './context.ts';
-import { run } from './exec.ts';
-import { runGit } from './git-access.ts';
-import { hasOrigin, isDirty } from './git.ts';
-import { hostOf } from './host.ts';
-import { replaceVersionText } from './manifest.ts';
-import { findProjectRoot, NOT_A_PROJECT } from './project.ts';
-import { paint } from './style.ts';
+import { askYesOrNo, choose } from './ask.ts';
+import { nextChronver, todayChronver } from './chronver.ts';
+import { Exit, type Context } from './context.ts';
+import { askLocked, runLocked, waitingOutCtrlC } from './locked-copy.ts';
+import { pickProject, readOverview, type Project } from './projects.ts';
+import { whileWorking } from './style.ts';
 import {
 	bumpSemver,
-	resolveVersioning,
 	SEMVER_LEVELS,
 	type SemverLevel,
+	VERSIONING_CHOICES,
 	type Versioning
 } from './versioning.ts';
 
-const RELEASE_SUBJECT_PREFIX = 'chore(release):';
-
-interface PackageManifest {
-	version: string;
-	suede?: { versioning?: unknown };
+/** The newest release. */
+interface Tagged {
+	tag: string;
+	commit: string;
+	/** The publish command that its own `suede.json` names. */
+	command: string | null;
+	on_origin: boolean;
+	/** Why nothing in it may run or be pushed: it never merged. */
+	stray: string | null;
+	published: boolean;
 }
 
-async function readManifest(path: string): Promise<PackageManifest> {
-	return JSON.parse(await readFile(path, 'utf8')) as PackageManifest;
+/** What `notes --json` in `plugin/scripts/suede/notes.py` prints. */
+export interface NextRelease {
+	/** The base branch's last commit on origin. */
+	commit: string;
+	/** The newest release tag. */
+	last: string | null;
+	/** That tag, else the version in `package.json`. */
+	version: string | null;
+	/** The version in `package.json`, when it is ahead of the newest tag. */
+	ready: string | null;
+	tags: string[];
+	versioning: Versioning | null;
+	notes: string[];
+	/** The publish command that `suede.json` on the base branch names. */
+	command: string | null;
+	tagged: Tagged | null;
 }
 
-/** Occurrences of the project's own version field in each manifest. */
-const VERSION_FIELDS: Record<string, number> = { 'package.json': 1, 'package-lock.json': 2 };
+const LEVEL_HINTS: Record<SemverLevel, string> = {
+	patch: 'small fixes',
+	minor: 'something new',
+	major: 'breaking changes'
+};
 
-async function writeVersion(path: string, file: string, from: string, to: string): Promise<void> {
-	const source = await readFile(path, 'utf8');
-	const updated = replaceVersionText(source, from, to, VERSION_FIELDS[file] ?? 1);
-	if (file === 'package.json' && updated === source) {
-		throw new Error(`Couldn't find "version": "${from}" in package.json.`);
+function isLevel(word: string | undefined): word is SemverLevel {
+	return SEMVER_LEVELS.includes(word as SemverLevel);
+}
+
+/** Reads `[project] [patch|minor|major]`; one word that is a level is about the project someone is in. */
+function readWords([first, second]: string[]): { name?: string; level?: SemverLevel } {
+	if (second === undefined && isLevel(first)) return { level: first };
+	if (second !== undefined && !isLevel(second)) {
+		throw new Error(`Use one of ${SEMVER_LEVELS.join(', ')}, not "${second}".`);
 	}
-	await writeFile(path, updated);
+	return { name: first, level: second };
 }
 
-/** Fetches origin (with tags) when there is one; returns the ref that stands for main. */
-async function syncMain(cwd: string): Promise<string> {
-	if (!(await hasOrigin(cwd))) return 'main';
-	await runGit('fetch', ['--tags', 'origin', 'main'], { cwd });
-	return 'origin/main';
+/** `src/bin/suede.ts` refuses a Claude session only without `--root`. */
+export function refuseSuede({ suedeActs }: Context, command: 'release' | 'publish'): void {
+	if (!suedeActs) return;
+	throw new Error(
+		`suede ${command} is for the person only, and Suede acts here. Ask the person to run it in their own terminal.`
+	);
 }
 
-async function versionAt(cwd: string, ref: string): Promise<string> {
-	const source = await run('git', ['show', `${ref}:package.json`], cwd);
-	return (JSON.parse(source) as PackageManifest).version;
-}
-
-async function askSemverLevel(version: string): Promise<SemverLevel> {
-	const level = await prompts.select<SemverLevel>({
-		message: `Bump ${version}`,
-		options: SEMVER_LEVELS.map((value) => ({
-			value,
-			label: value,
-			hint: bumpSemver(version, value)
-		}))
+export async function readNext(
+	context: Context,
+	command: 'release' | 'publish',
+	words: string[]
+): Promise<{ project: Project; level: SemverLevel | undefined; next: NextRelease }> {
+	const { name, level } = readWords(words);
+	const project = await pickProject(context, await readOverview(context), name, {
+		command,
+		message: command === 'release' ? 'Release which project?' : 'Publish which project?'
 	});
-	if (prompts.isCancel(level)) {
-		prompts.cancel('Cancelled. Nothing was changed.');
-		process.exit(0);
-	}
-	return level;
+	const said = await whileWorking('Reading what has merged', () =>
+		askLocked(context, ['notes', project.name, '--json'])
+	);
+	const next = JSON.parse(said) as NextRelease;
+	const { tagged } = next;
+	// One that others put on origin, and that nothing here would run, may be from a branch of its own.
+	const isOut = tagged?.on_origin && (tagged.published || !tagged.command);
+	if (tagged?.stray && !isOut) throw new Error(tagged.stray);
+	return { project, level, next };
+}
+
+/** Asks how the project's versions work, and keeps the answer. */
+async function chooseVersioning(context: Context, { name }: Project): Promise<Versioning> {
+	const versioning = await choose(context, {
+		message: `How do ${name}'s versions work?`,
+		missing: `Suede cannot tell how ${name}'s versions work. Say it once in your own terminal: suede config ${name}`,
+		options: VERSIONING_CHOICES
+	});
+	await askLocked(context, ['versioning', name, versioning]);
+	return versioning;
 }
 
 async function chooseVersion(
-	versioning: Versioning,
-	current: string,
-	levelArgument: string | undefined,
-	taken: string[]
+	context: Context,
+	project: Project,
+	next: NextRelease,
+	command: string,
+	level: SemverLevel | undefined
 ): Promise<string> {
-	if (versioning === 'chronver') {
-		if (levelArgument) {
-			throw new Error(`This project uses chronver; "${levelArgument}" only applies to semver.`);
+	const { name } = project;
+	const plain = (version: string) => version.replace(/^v/, '');
+	// A project whose tags start with a `v` keeps that.
+	const prefix = next.last?.startsWith('v') ? 'v' : '';
+	if (next.ready) {
+		if (level) {
+			throw new Error(
+				`package.json of ${name} says ${next.ready} already, which is ahead of ${next.last ?? 'any release'}, so it takes no ${level}: suede ${command} ${name}`
+			);
 		}
-		return nextChronver(todayChronver(), taken);
+		return prefix + plain(next.ready);
 	}
-	if (levelArgument !== undefined && !SEMVER_LEVELS.includes(levelArgument as SemverLevel)) {
-		throw new Error(`Use one of ${SEMVER_LEVELS.join(', ')}, not "${levelArgument}".`);
+	const versioning = next.versioning ?? (await chooseVersioning(context, project));
+	if (versioning === 'chronver') {
+		if (level) throw new Error(`${name} has versions by date, so it takes no ${level}.`);
+		return prefix + nextChronver(todayChronver(), next.tags.map(plain));
 	}
-	const level = (levelArgument as SemverLevel | undefined) ?? (await askSemverLevel(current));
-	return bumpSemver(current, level);
-}
-
-async function cutRelease(cwd: string, levelArgument: string | undefined): Promise<void> {
-	const root = findProjectRoot(cwd);
-	if (!root) throw new Error(NOT_A_PROJECT);
-
-	const branch = (await run('git', ['rev-parse', '--abbrev-ref', 'HEAD'], root)).trim();
-	if (branch === 'main' || branch === 'HEAD') {
-		throw new Error('Run suede release on the branch you are about to merge, not on main.');
-	}
-	if (await isDirty(root)) throw new Error('Commit or stash your changes first.');
-	const lastSubject = (await run('git', ['log', '-1', '--format=%s'], root)).trim();
-	if (lastSubject.startsWith(RELEASE_SUBJECT_PREFIX)) {
-		throw new Error(`This branch is already cut: "${lastSubject}".`);
-	}
-
-	const manifest = await readManifest(join(root, 'package.json'));
-	const versioning = resolveVersioning(manifest.suede?.versioning, manifest.version);
-
-	const base = await syncMain(root);
-	const tags = (await run('git', ['tag', '--list'], root)).split('\n').filter(Boolean);
-	const taken = [...tags, await versionAt(root, base)];
-	const version = await chooseVersion(versioning, manifest.version, levelArgument, taken);
-	if (tags.includes(version)) throw new Error(`Tag ${version} already exists.`);
-
-	const files = Object.keys(VERSION_FIELDS).filter((file) => existsSync(join(root, file)));
-	for (const file of files) {
-		await writeVersion(join(root, file), file, manifest.version, version);
-	}
-	await run('git', ['add', '--', ...files], root);
-	await run('git', ['commit', '--quiet', '-m', `${RELEASE_SUBJECT_PREFIX} cut ${version}`], root);
-
-	prompts.log.success(`Cut ${paint('bold', version)} on ${paint('cyan', branch)}`);
-	prompts.log.message(
-		paint('dim', `Push the branch and merge the PR, then run suede release --tag.`)
+	const current = plain(next.version ?? '0.0.0');
+	const bumped = (by: SemverLevel) => prefix + bumpSemver(current, by);
+	return bumped(
+		level ??
+			(await choose(context, {
+				message: `How big is the change since ${next.version ?? 'the start'}?`,
+				missing: `suede ${command} needs patch, minor or major: suede ${command} ${name} patch`,
+				options: SEMVER_LEVELS.map((value) => ({
+					value,
+					label: `${value}  ${bumped(value)}`,
+					hint: LEVEL_HINTS[value]
+				}))
+			}))
 	);
 }
 
-async function tagRelease(cwd: string): Promise<void> {
-	const root = findProjectRoot(cwd);
-	if (!root) throw new Error(NOT_A_PROJECT);
-
-	const remote = await hasOrigin(root);
-	const base = await syncMain(root);
-	const version = await versionAt(root, base);
-	const tags = (await run('git', ['tag', '--list', version], root)).trim();
-	if (tags) throw new Error(`${version} is already tagged. Has main been released since?`);
-
-	const commit = (await run('git', ['rev-parse', base], root)).trim();
-	const subject = (await run('git', ['log', '-1', '--format=%s', commit], root)).trim();
-	await run('git', ['tag', '-a', version, '-m', version, commit], root);
-	if (remote) await runGit('push', ['origin', `refs/tags/${version}`], { cwd: root });
-
-	prompts.log.success(
-		`Tagged ${paint('bold', version)} on ${paint('cyan', commit.slice(0, 7))} ${paint('dim', subject)}`
-	);
-	if (!remote) prompts.log.message(paint('dim', 'No origin remote, so the tag stays local.'));
+/** Shows what has merged, and settles the version that it gets. */
+export async function settleVersion(
+	context: Context,
+	command: 'release' | 'publish',
+	project: Project,
+	next: NextRelease,
+	level: SemverLevel | undefined
+): Promise<string> {
+	if (next.notes.length === 0) {
+		throw new Error(`Nothing has merged in ${project.name} since ${next.last}.`);
+	}
+	console.log(`Merged in ${project.name}${next.last ? ` since ${next.last}` : ''}:`);
+	for (const note of next.notes) console.log(`- ${note}`);
+	return chooseVersion(context, project, next, command, level);
 }
 
-/** Suede has an account of its own on Tangled, and this would go there with the person's key. */
-async function refuseClaudeOnTangled(cwd: string): Promise<void> {
-	const root = findProjectRoot(cwd);
-	if (!root || !(await hasOrigin(root)) || (await hostOf(root)) !== 'Tangled') return;
-	throw new Error(
-		'Nothing was done: suede release would reach Tangled as the person, and Claude acts there as Suede, with /usr/local/suede/bin/suede. Ask the person to run this in their own terminal.'
-	);
+/** Runs what tags, and for a publish more, on this terminal. It says itself what became of it. */
+export function runAgreed(context: Context, args: string[]): void {
+	const code = waitingOutCtrlC(() => runLocked(context, args));
+	if (code !== 0) throw new Exit(code);
 }
 
-export async function runRelease(
-	{ cwd, inClaudeSession }: Context,
-	[level]: string[],
-	flags: Flags
-): Promise<void> {
-	if (inClaudeSession) await refuseClaudeOnTangled(cwd);
-	await (flags.tag ? tagRelease(cwd) : cutRelease(cwd, level));
+export async function runRelease(context: Context, words: string[], flags: Flags): Promise<void> {
+	refuseSuede(context, 'release');
+	const { project, level, next } = await readNext(context, 'release', words);
+	const { name } = project;
+	const { tagged } = next;
+	const isPushLeft = tagged !== null && !tagged.on_origin;
+	const version = isPushLeft
+		? tagged.tag
+		: await settleVersion(context, 'release', project, next, level);
+	const what = isPushLeft
+		? `${name} ${version} is tagged on this Mac, but the tag is not on origin. Push it?`
+		: `Tag ${name} ${version} and push the tag?`;
+	if (flags['dry-run']) {
+		console.log(
+			`Would ${isPushLeft ? 'push the tag' : 'tag'} ${name} ${version}. Nothing changed.`
+		);
+		return;
+	}
+	const yes =
+		flags.yes === true ||
+		(await askYesOrNo(context, {
+			message: what,
+			missing: `suede release asks before it tags. To say yes: suede release ${[name, ...(level ? [level] : [])].join(' ')} --yes`
+		}));
+	if (!yes) {
+		console.log(isPushLeft ? 'Nothing pushed.' : 'Nothing tagged.');
+		return;
+	}
+	runAgreed(context, [
+		'release',
+		name,
+		version,
+		'--commit',
+		isPushLeft ? tagged.commit : next.commit
+	]);
 }

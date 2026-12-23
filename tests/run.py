@@ -259,8 +259,10 @@ def run_tests(changed):
     started = time.perf_counter()
     names = affected_by(changed) if changed else sorted(
         map(os.path.basename, glob.glob(os.path.join(ROOT, "tests", "test*.py"))))
-    whole = run_files({name: [] for name in names}, at_once=os.cpu_count())
-    timed_again = {} if changed or whole["problems"] else time_again(whole)
+    with tempfile.TemporaryDirectory(prefix="suede-test-built-") as shared:
+        os.environ["SUEDE_TEST_BUILT"] = os.path.realpath(shared)  # for `copies.py`
+        whole = run_files({name: [] for name in names}, at_once=os.cpu_count())
+        timed_again = {} if changed or whole["problems"] else time_again(whole)
     seconds = time.perf_counter() - started
     write_report(whole, seconds)
     print_summary(whole, timed_again, seconds)

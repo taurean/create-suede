@@ -13,6 +13,11 @@ def numbers(version: str) -> Optional[Tuple[int, ...]]:
     return tuple(int(part or 0) for part in found.groups()) if found else None
 
 
+def plain(version: str) -> str:
+    """The version without the `v` that a tag may start with."""
+    return version[1:] if version.startswith("v") else version
+
+
 def newest(tags: Iterable[str]) -> Optional[str]:
     """The highest release among `tags`; a tag that is no plain version, such as a pre-release, is no release."""
     return max((tag for tag in tags if numbers(tag)), key=numbers, default=None)

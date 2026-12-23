@@ -21,6 +21,7 @@ suede test                # the quick tests
 suede pr                  # test, push and open the pull request
 suede merge               # merge it, close the issue, remove the worktree
 suede notes pantry        # what has merged since the last release
+suede publish pantry      # release it and put it out
 ```
 
 `suede help` lists every command, `suede help <command>` explains one, and `suede help claude` lists the ones Claude uses.
@@ -130,23 +131,35 @@ What differs on Tangled:
 
 ### Releases
 
-| Command                               | What it does                                           |
-| ------------------------------------- | ------------------------------------------------------ |
-| `suede notes [project]`               | One line for each change merged since the last release |
-| `suede release [patch\|minor\|major]` | Commits the version bump on this branch                |
-| `suede release --tag`                 | After the merge: tags main with its version            |
+| Command                                                             | What it does                                                                    |
+| ------------------------------------------------------------------- | ------------------------------------------------------------------------------- |
+| `suede notes [project]`                                             | One line for each change merged since the last release                          |
+| `suede release [project] [patch\|minor\|major] [--dry-run] [--yes]` | Tags what has merged and pushes the tag. `--dry-run` only says what it would do |
+| `suede publish [project] [patch\|minor\|major]`                     | The same, and then runs the project's own publish command                       |
 
-Versions follow the date (chronver: `2026.12.21`, then `2026.12.21.1`) or the size of the change (semver).
+Both work from any folder and any branch, and leave your checkout as it is. They show what has merged since the last release and ask one yes or no before anything is tagged. `--yes` answers it for `release`; `publish` always asks, in a terminal.
 
-`suede release` runs on the branch you're about to merge, with a clean tree. It reads the scheme from `suede.versioning` (or infers it from the version for older projects). Chronver uses today's date, adding `.N` when a tag or `main` already used it; semver asks for patch, minor or major unless you pass one. It rewrites only the version fields in `package.json` and `package-lock.json`, commits them as `chore(release): cut <version>`, and doesn't push. It refuses on `main` or when the branch's last commit is already a release commit.
+**The version** follows the date (chronver: `2026.12.21`, then `2026.12.21.1`) or the size of the change (semver), which it asks for unless you pass `patch`, `minor` or `major`. When `package.json` on the base branch is already ahead of the newest tag, that version is used.
 
-`suede release --tag` fetches `origin`, reads the version from `origin/main`'s `package.json`, creates an annotated tag on that commit, and pushes only the tag. It refuses when the tag already exists.
+**The tag** goes on origin's base branch, once CI has passed there. When `package.json` or `package-lock.json` there says another version, the tag is on one commit on top that only changes the version. That commit is not pushed to the branch, so `package.json` there stays behind and the newest tag says what the version is.
 
-Run `release` inside a project made from the template. It works without the rest of Suede.
+**To publish**, say how in `suede.json` on the base branch:
+
+```json
+{ "commands": { "publish": "pnpm --silent put-out" } }
+```
+
+It is one command, for whatever your project needs: a package, an app, a site. It runs on your terminal, so it can ask you things, in a temporary clone of the tag. `SUEDE_RELEASE` is the version, without a `v`. Nothing is installed in that clone. The release is out when the command exits 0.
+
+If it fails, run `suede publish` again: it goes on with the same version and runs the same command again. So write the command to look first at what is done already. Until a release is out, plain `suede` offers it, and so it does with merged changes that no release has.
+
+The command is the one in the tag. If that one is broken, merge the fix, run `suede release` for the next version, and then `suede publish`.
+
+Nothing is tagged when nothing has merged since the last release, when CI on the base branch is red, or when something else merged while you were answering. In a project with CI, the last commit on the base branch needs a run of its own. When a merge starts none, as with `[skip ci]`, Suede stops after five minutes, and you can release with the next merge that does. A tag on a commit that never merged is neither pushed nor run.
 
 ### What Claude may not do
 
-A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`, `move`, `remove`, `config` and `close` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. `close <task-id>` marks a worker's task closed, and with `--json` only says that it would. A command that would have to ask where nobody can answer exits 1 and names what is missing. `release` is refused there too for a project on Tangled, because it would push as you.
+A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`, `move`, `remove`, `config`, `close`, `release` and `publish` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. `close <task-id>` marks a worker's task closed, and with `--json` only says that it would. A command that would have to ask where nobody can answer exits 1 and names what is missing.
 
 Who acts is settled by one environment variable, `SUEDE_ACTS_AS=suede`. Suede's settings for Claude Code set it for every session, and the guard refuses a `suede` command that lacks it or tries to change it. You never set it: without it, you act. It works under `--root` too, which is how to try out both.
 
@@ -174,7 +187,7 @@ Prints this CLI's version, the latest `create-suede` on npm, and the template's 
 
 ## Suede on your machine
 
-`suede setup` puts the rest of Suede in place: the guard that every Claude Code session runs behind, the plugin with its agents and skills, the settings for both, and the instructions for the session you run them all from. Everything but `new` and `release` needs it. `suede doctor` checks that it is in place, and says for each failure what clears it. A default mode that you changed yourself is a note, not a failure.
+`suede setup` puts the rest of Suede in place: the guard that every Claude Code session runs behind, the plugin with its agents and skills, the settings for both, and the instructions for the session you run them all from. Everything but `new` needs it. `suede doctor` checks that it is in place, and says for each failure what clears it. A default mode that you changed yourself is a note, not a failure.
 
 It needs macOS, Apple's Command Line Tools (`xcode-select --install`) and [Claude Code](https://claude.com/product/claude-code).
 
@@ -233,7 +246,7 @@ Suede writes `suede.md` and adds lines that are missing from `.gitignore`. It ch
 npm install -g create-suede@latest && suede update
 ```
 
-`suede update` prints the installed and the new version and everything that will change, and asks for your password only when the guard or its settings change. It also backs up what changed in `@home`, so run it when you want a backup now. When npm has a newer version, it prints the command that gets it.
+`suede update` prints the installed and the new version and everything that will change, and asks for your password only when the guard or its settings change. It also backs up what changed in `@home`, so run it when you want a backup now. When npm has a newer version, it says so first, with the line that gets it. mise waits a day before it installs a new version; until then `suede update` says from when on it will.
 
 It changes nothing when the package is incomplete, when the new guard fails its check, or when a file changed after the list was shown. If a run is stopped half-way, Claude stays guarded or blocked, and the next `suede update` finishes it. It refuses a package older than the installed version, unless you add `--allow-older`.
 

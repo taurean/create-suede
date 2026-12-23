@@ -137,7 +137,7 @@ describe('which program runs a command', () => {
 
 	it('lists everyday commands, and those for Claude on a second page', () => {
 		const everyday = suede('help').stdout;
-		for (const command of ['start', 'prune', 'release', 'config', 'setup', 'doctor']) {
+		for (const command of ['start', 'prune', 'publish', 'config', 'setup', 'doctor']) {
 			expect(everyday).toMatch(new RegExp(`^  ${command} `, 'm'));
 		}
 		expect(everyday).not.toMatch(/dispatch/);
@@ -160,29 +160,36 @@ describe('which program runs a command', () => {
 		expect(commands.filter((name) => !named(name))).toEqual(['lock']);
 	});
 
-	it('suggests the closest command, and says what replaced one that is gone', () => {
-		const said = (...args: string[]) => {
-			const { stderr, status } = suede(...args);
-			expect(status).toBe(1);
-			return stderr.trim();
-		};
-		expect(said('strat')).toBe(
+	function refusal(...args: string[]): string {
+		const { stderr, status } = suede(...args);
+		expect(status).toBe(1);
+		return stderr.trim();
+	}
+
+	it('suggests the closest command', () => {
+		expect(refusal('strat')).toBe(
 			'unknown command "strat" for suede\n\nDid you mean this?\n  suede start'
 		);
-		expect(said('dispach')).toContain('  suede dispatch');
-		expect(said('frobnicate')).toBe(
+		expect(refusal('dispach')).toContain('  suede dispatch');
+		expect(refusal('frobnicate')).toBe(
 			'unknown command "frobnicate" for suede\n\nRun suede help to list the commands.'
 		);
-		expect(said('task', 'feat/search')).toContain('suede start');
-		expect(said('done')).toContain('suede prune');
-		expect(said('start', '--dry-run')).toBe('suede start has no --dry-run flag');
-		expect(said('start', '--foo')).toBe('unknown flag: --foo');
+	});
+
+	it('says what replaced a command or a flag that is gone, and which flags there are not', () => {
+		expect(refusal('task', 'feat/search')).toContain('suede start');
+		expect(refusal('done')).toContain('suede prune');
+		expect(refusal('release', '--tag')).toContain(
+			'suede release now tags what is on origin by itself'
+		);
+		expect(refusal('start', '--dry-run')).toBe('suede start has no --dry-run flag');
+		expect(refusal('start', '--foo')).toBe('unknown flag: --foo');
 	});
 
 	it('refuses what is for the person in a Claude session, even with every argument', () => {
 		const refused = Object.keys(COMMANDS).filter((name) => COMMANDS[name]?.personOnly);
 		expect(refused.sort()).toEqual(
-			'add clone config delegate go login move remove rogue-mode start'.split(' ')
+			'add clone config delegate go login move publish release remove rogue-mode start'.split(' ')
 		);
 		for (const mark of ['CLAUDECODE', 'SUEDE_ACTS_AS']) {
 			const { stdout, stderr, status } = suedeWith({ [mark]: 'suede' }, 'start', 'pantry', '12');

@@ -480,7 +480,7 @@ def put_in_place(package: Package, work: Work, chosen: dict) -> None:
         if not lib.ROOT:
             print("Your password is needed once, so that Claude cannot change the guard.", flush=True)
         if subprocess.call(lock_command(package_digest(package))) != 0:
-            fail("the lock step did not finish. Run `suede update` again.")
+            fail("the lock step did not finish. Run the same command again.")
         print(way_back(installed), flush=True)
     if work.install and subprocess.call([os.path.join(LOCK_ROOT, "bin", "suede"), "install"]) != 0:
         sys.exit(1)
@@ -525,7 +525,7 @@ def cmd_update(args) -> None:
     work = find_work(package, chosen, setting_up=not chosen["finished"])
     print("installed: %s\nnew:       %s" % (installed or locked_from() or "nothing yet", package.version))
     if not any(work) and chosen["finished"]:
-        print("nothing to do")
+        print("Suede %s is in place already." % package.version)
         return
     at_home = list(work.home) + (["briefs/"] if work.briefs else [])
     changes = (work.lock + work.install + ["%s: %s" % (lib.shown(lib.AT_HOME), name) for name in at_home]

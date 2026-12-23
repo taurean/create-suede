@@ -97,7 +97,8 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 		const tarball = readdirSync(scratch).find((name) => name.endsWith('.tgz'));
 		execFileSync('tar', ['-xzf', join(scratch, tarball ?? ''), '-C', scratch]);
 		packed = join(scratch, 'package');
-	});
+		// As long as each test here has, because the tag's timeout does not hold for this.
+	}, 60_000);
 
 	afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 
@@ -149,6 +150,8 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 		const elsewhere = join(scratch, 'elsewhere');
 		const env = {
 			...process.env,
+			// A test that runs in the process of a Claude session acts as the person too.
+			SUEDE_ACTS_AS: undefined,
 			PATH: `${programs}:${join(REPOSITORY, 'tests/stand-ins')}:${process.env.PATH}`,
 			STAND_IN_GH: github,
 			HOME: elsewhere,
@@ -171,7 +174,7 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 		expect(setup.status, setup.output).toBe(0);
 		const doctor = suede('doctor');
 		expect(doctor.status, doctor.output).toBe(0);
-		expect(suede('update').output).toContain('nothing to do');
+		expect(suede('update').output).toContain('is in place already');
 
 		const settings = join(disk, 'Library/Application Support/ClaudeCode/managed-settings.json');
 		expect(guard('Bash', { command: 'git push origin main' })).toBe(2);
@@ -188,6 +191,19 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 				.split('\n')
 		).toEqual(filesUnder(atHome));
 		expect(existsSync(elsewhere)).toBe(false);
+
+		// An update that stopped before the lock, as when the Mac password is not given.
+		const source = join(lockedCopy, 'SOURCE');
+		const current = readFileSync(source, 'utf8');
+		writeFileSync(source, 'create-suede 0.0.1\n');
+		const inTerminal = ['--keys', 'enter', '--', 'node', join(packed, 'dist/suede.mjs')];
+		const publish = [...inTerminal, '--root', disk, 'publish', 'pantry'];
+		const { stdout } = spawnSync(join(REPOSITORY, 'tests/stand-ins/terminal'), publish, {
+			env,
+			encoding: 'utf8'
+		});
+		expect(stdout).toMatch(/An update of Suede comes first[^]*Locked the guard[^]*pantry/);
+		expect(readFileSync(source, 'utf8')).toBe(current);
 	});
 
 	it('is not packed while a file git does not track would ship, and the file is named', () => {
