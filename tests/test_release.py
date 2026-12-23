@@ -34,7 +34,8 @@ class ReleaseCase(Mac):
         return json.loads(said)
 
     def release(self, version, agreed_on=None, command="release"):
-        return self.suede(command, "pantry", version, "--commit", agreed_on or self.next()["commit"])
+        shown = agreed_on or git(self.origin, "rev-parse", "main")
+        return self.suede(command, "pantry", version, "--commit", shown)
 
     def publish(self, version, agreed_on=None):
         return self.release(version, agreed_on, "publish")

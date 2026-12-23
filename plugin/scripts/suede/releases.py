@@ -29,9 +29,9 @@ def git(checkout: str, *args: str, text: Optional[str] = None, env: Optional[Dic
 
 def file_at(checkout: str, commit: str, path: str) -> Optional[str]:
     """The text of a file, or None when the commit has no such file."""
-    if not git(checkout, "ls-tree", commit, "--", path):
-        return None
-    return git(checkout, "show", "%s:%s" % (commit, path))
+    # `<object> blob <size>`, the text and a line end; or `<name> missing`.
+    header, _, text = git(checkout, "cat-file", "--batch", text="%s:%s\n" % (commit, path)).partition("\n")
+    return text[:-1] if " blob " in header else None
 
 
 def commit_of(checkout: str, tag: str) -> str:
@@ -61,13 +61,14 @@ def publish_command(checkout: str, commit: str) -> Optional[str]:
 
 def with_version(checkout: str, commit: str, version: str) -> Dict[str, str]:
     """The files that differ from those of `commit` once they give `version`, with their text."""
-    old = versions.manifest(file_at(checkout, commit, "package.json")).version
+    texts = {path: file_at(checkout, commit, path) for path in VERSION_FIELDS}
+    old = versions.manifest(texts["package.json"]).version
     if not old:
         return {}
     field = re.compile(r'("version"\s*:\s*)"%s"' % re.escape(old))
     changed = {}
     for path, count in VERSION_FIELDS.items():
-        text = file_at(checkout, commit, path)
+        text = texts[path]
         updated = text and field.sub(r'\g<1>"%s"' % versions.plain(version), text, count=count)
         if updated and updated != text:
             changed[path] = updated

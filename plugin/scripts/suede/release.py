@@ -107,33 +107,39 @@ def tag_it(project: Place, version: str, agreed: str, publishes: bool = False) -
     one the tag is on, or for a new release the last one on the base branch."""
     origin, known = read_origin(project), releases.tags(project.checkout)
     if version not in known:
-        refuse_to_tag(project, version, agreed, origin, known, publishes)
+        changes = refuse_to_tag(project, version, agreed, origin, known, publishes)
         wait_for_green(project, agreed)
-        make_tag(project, version, agreed)
-    elif releases.commit_of(project.checkout, version) != agreed:
+        commit = make_tag(project, version, agreed, changes)
+        push_tag(project, version)
+        return commit
+    if releases.commit_of(project.checkout, version) != agreed:
         cli.fail("%s already has the tag %s, on another commit than you were shown. Nothing was tagged."
                  % (project.name, version))
-    elif not publishes and version in origin.tags:
+    if not publishes and version in origin.tags:
         cli.fail("%s already has the tag %s. Nothing was tagged." % (project.name, version))
     reason = stray(project, version, origin)
     if reason:
         cli.fail(reason)
     if version not in origin.tags:
         push_tag(project, version)
-    return releases.commit_of(project.checkout, version)
+    return agreed
 
 
-def refuse_to_tag(project: Place, version: str, agreed: str, origin: Origin, known: List[str], publishes: bool) -> None:
+def refuse_to_tag(project: Place, version: str, agreed: str, origin: Origin, known: List[str],
+                  publishes: bool) -> List[str]:
+    """Returns what the release would hold."""
     last = versions.newest(known)
     if not versions.numbers(version) or last and versions.numbers(version) <= versions.numbers(last):
         cli.fail("%s is no version after %s. Nothing was tagged." % (version, last or "none"))
     if origin.commit != agreed:
         cli.fail("Something else merged in %s just now, so nothing was tagged. Run the same command again for the new "
                  "notes." % project.name)
-    if not releases.changes_since(project.checkout, agreed, last):
+    changes = releases.changes_since(project.checkout, agreed, last)
+    if not changes:
         cli.fail("Nothing has merged in %s since %s. Nothing was tagged." % (project.name, last))
     if publishes and not releases.publish_command(project.checkout, agreed):
         cli.fail("%s has no publish command on %s. Nothing was tagged." % (project.name, project.base))
+    return changes
 
 
 def wait_for_green(project: Place, commit: str) -> None:
@@ -158,8 +164,8 @@ def wait_for_green(project: Place, commit: str) -> None:
         time.sleep(cli.CI_ASKED_SECONDS)
 
 
-def make_tag(project: Place, version: str, base_commit: str) -> None:
-    changes = releases.changes_since(project.checkout, base_commit, versions.newest(releases.tags(project.checkout)))
+def make_tag(project: Place, version: str, base_commit: str, changes: List[str]) -> str:
+    """Returns the commit that has the tag now."""
     try:
         commit = release_commit(project.checkout, version, base_commit)
     except releases.GitFailed as failure:
@@ -174,7 +180,7 @@ def make_tag(project: Place, version: str, base_commit: str) -> None:
         code, _output, errors = lib.read(["git", "tag", "-a", version, "-F", body.name, "--cleanup=whitespace", commit],
                                          cwd=project.checkout, timeout=SIGNING_SECONDS if signs else 600)
     if code == 0:
-        return
+        return commit
     if not signs:
         cli.fail("nothing was tagged: `git tag` failed: %s" % lib.tail(errors))
     cli.fail("nothing was tagged, because the tag was not signed%s\nRun the same command again and approve the signature, "
