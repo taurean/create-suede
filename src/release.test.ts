@@ -24,8 +24,8 @@ describe('releasing and publishing', { tags: ['slow'] }, () => {
 	it('tags nothing without a publish command, and gives two releases of one day a tag and a package.json each', () => {
 		const pantry = mac.project('pantry', { 'package.json': '{"version":"2026.12.9"}\n' });
 		const today = todayChronver();
-		const publish = () => mac.inTerminal(mac.home, 'enter', 'publish', 'pantry').said;
-		expect(publish().replaceAll('\n', '')).toContain(
+		const publish = mac.inTerminal(mac.home, 'enter', 'publish', 'pantry').said;
+		expect(publish.replaceAll('\n', '')).toContain(
 			'pantry has no publish command, so nothing was tagged. Add "publish": "<command>" to "commands" in its suede.json, and merge that.'
 		);
 		expect(git(pantry, 'tag')).toBe('');
@@ -35,7 +35,9 @@ describe('releasing and publishing', { tags: ['slow'] }, () => {
 		git(pantry, 'commit', '--quiet', '--allow-empty', '-m', 'Mine');
 		git(pantry, 'tag', '9999.1.1');
 		git(pantry, 'switch', '--quiet', 'main');
-		expect(publish()).toContain('The tag 9999.1.1 of pantry is on a commit that never merged');
+		expect(mac.suede(mac.home, 'release', 'pantry', '--dry-run').said).toContain(
+			'The tag 9999.1.1 of pantry is on a commit that never merged'
+		);
 		git(pantry, 'tag', '--delete', '9999.1.1');
 
 		merge(pantry, 'Add recipe search');
@@ -61,21 +63,12 @@ describe('releasing and publishing', { tags: ['slow'] }, () => {
 	it('publishes with the command that the project names, once the person said yes to it', () => {
 		// As an update does, it takes away the copy that this runs from.
 		const command = `test -e "$HOME/online" || exit 7; echo "$SUEDE_RELEASE" >"$HOME/kiln"; rm -r '${mac.root}/usr/local/suede/plugin'`;
-		const kiln = mac.project('kiln', {
-			'suede.json': JSON.stringify({ project: 'kiln', commands: { publish: command } })
-		});
+		const kiln = mac.project('kiln');
 		git(kiln, 'tag', '1.0.0');
 		git(kiln, 'push', '--quiet', '--tags');
-		mac.suede(kiln, 'notes');
+		write(join(kiln, 'suede.json'), JSON.stringify({ commands: { publish: command } }));
 		merge(kiln, 'Fire at 1200 degrees');
 		const publish = (keys: string) => mac.inTerminal(mac.home, keys, 'publish', 'kiln');
-
-		// 1.0.0 has the command and never came to its end here, so that goes first.
-		expect(publish('escape').said).toContain('kiln 1.0.0 is tagged, but not published yet.');
-		write(
-			join(mac.home, '.suede', 'projects.json'),
-			JSON.stringify({ kiln: { checkout: kiln, published: '1.0.0' } })
-		);
 
 		const refused = publish('down,enter,enter');
 		expect(refused.said).toContain('Merged in kiln since 1.0.0:\n- Fire at 1200 degrees');
@@ -90,6 +83,7 @@ describe('releasing and publishing', { tags: ['slow'] }, () => {
 
 		write(join(mac.home, 'online'), '');
 		const published = publish('left,enter');
+		expect(published.said).toContain('kiln 1.1.0 is tagged, but not published yet.');
 		expect(published.said).toContain('✓ kiln 1.1.0 is published.');
 		expect(readFileSync(join(mac.home, 'kiln'), 'utf8')).toBe('1.1.0\n');
 		expect(existsSync(join(mac.root, 'usr/local/suede/plugin'))).toBe(false);
