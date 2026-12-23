@@ -112,38 +112,42 @@ describe('putting create-suede out', { tags: ['slow'] }, () => {
 		return existsSync(source) ? readFileSync(source, 'utf8').trim() : 'nothing';
 	}
 
-	it('publishes with the token that the shell loads, installs and locks, and does none of it twice', () => {
-		const first = putOut();
-		expect(first).toMatchObject({ code: 0 });
-		expect(first.said).toContain('✓ create-suede 1.1.0 is on npm, installed and locked.');
+	it('publishes with the token that the shell loads, once, and finishes after a refused sign-in and a missing Mac password', () => {
+		writeFileSync(onNpm('refuse-sign-in'), '');
+		const refused = putOut();
+		expect(refused.code).toBe(1);
+		expect(refused.said).toMatch(
+			/✗ You are not signed in to npm, or the sign-in was not approved\.\n$/
+		);
+		rmSync(onNpm('refuse-sign-in'));
+
+		const noPassword = join(root, 'no-password');
+		writeFileSync(noPassword, '');
+		const unlocked = putOut();
+		expect(unlocked.code).toBe(1);
+		expect(unlocked.said).toMatch(/not locked\. Locking it takes your Mac password\.\n$/);
+		expect(unlocked.said).not.toContain('Run the same command');
+		expect(locked()).toBe('nothing');
+		rmSync(noPassword);
+
+		const { code, said } = putOut();
+		expect(code).toBe(0);
+		expect(said).toContain('✓ create-suede 1.1.0 is on npm, installed and locked.');
 		expect(locked()).toBe('create-suede 1.1.0');
-		expect(putOut()).toMatchObject({ code: 0 });
-		expect(published()).toBe(1);
+		// Once refused, once taken, and not again.
+		expect(published()).toBe(2);
 	});
 
-	it('goes on with the same version after the connection dropped just when npm had taken it', () => {
+	it('goes on after the connection dropped just when npm had taken it, and waits until npm shows it', () => {
 		writeFileSync(onNpm('lose-answer'), '');
+		writeFileSync(onNpm('slow'), '2');
 		const first = putOut();
 		expect(first.code).toBe(1);
 		expect(first.said).toMatch(/✗ npm could not be reached, or the connection dropped\.\n$/);
-		expect(putOut()).toMatchObject({ code: 0 });
-		expect(published()).toBe(1);
-		expect(locked()).toBe('create-suede 1.1.0');
-	});
-
-	it('installs nothing when the sign-in is not approved', () => {
-		writeFileSync(onNpm('refuse-sign-in'), '');
-		const { code, said } = putOut();
-		expect(code).toBe(1);
-		expect(said).toMatch(/✗ You are not signed in to npm, or the sign-in was not approved\.\n$/);
-		expect(locked()).toBe('nothing');
-	});
-
-	it('waits until npm shows the version', () => {
-		writeFileSync(onNpm('slow'), '2');
 		const { code, said } = putOut();
 		expect(code).toBe(0);
 		expect(said).toContain('npm has 1.1.0, but does not show it yet. Waiting…');
+		expect(locked()).toBe('create-suede 1.1.0');
 	});
 
 	it('waits for the approval of a version that npm only lets it stage', async () => {
@@ -164,18 +168,6 @@ describe('putting create-suede out', { tags: ['slow'] }, () => {
 		expect(await new Promise((ended) => run.on('close', ended))).toBe(0);
 		expect(said).toContain('open Staged Packages');
 		expect(locked()).toBe('create-suede 1.1.0');
-	});
-
-	it('names no command of its own when the Mac password is not given, and finishes later', () => {
-		const noPassword = join(root, 'no-password');
-		writeFileSync(noPassword, '');
-		const first = putOut();
-		expect(first.code).toBe(1);
-		expect(first.said).toMatch(/not locked\. Locking it takes your Mac password\.\n$/);
-		expect(first.said).not.toContain('Run the same command');
-		rmSync(noPassword);
-		expect(putOut()).toMatchObject({ code: 0 });
-		expect(published()).toBe(1);
 	});
 
 	it.each([

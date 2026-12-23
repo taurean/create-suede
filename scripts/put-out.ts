@@ -229,9 +229,9 @@ async function update(version: string, { suede: [program = '', ...args] }: Manag
 
 function refuseWithoutThePerson(): void {
 	if (standIn) {
-		if (onPath('npm') === standIn) return;
+		if (standIn.endsWith('/tests/stand-ins/npm') && onPath('npm') === standIn) return;
 		throw new Stopped(
-			`SUEDE_STAND_IN_FOR_NPM names ${standIn}, which is not the first npm on your PATH.`
+			`SUEDE_STAND_IN_FOR_NPM names ${standIn}, which is no stand-in, or not the first npm on your PATH.`
 		);
 	}
 	if (env.CLAUDECODE || env.CLAUDE_CODE_SESSION_ID || env.SUEDE_ACTS_AS) {
