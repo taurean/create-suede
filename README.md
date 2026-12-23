@@ -66,7 +66,7 @@ fatal: could not read Username for 'https://github.com': terminal prompts disabl
 | Command                          | What it does                                                                                        |
 | -------------------------------- | --------------------------------------------------------------------------------------------------- |
 | `suede list [--json]`            | Each project's version, open issues and work in progress                                            |
-| `suede new [name] [--host …]`    | Creates a project from the template, on `tangled` or `github`                                       |
+| `suede new [name] [--host …]`    | Creates a project from the template, on `tangled` or `github`. `--owner` picks the Tangled account  |
 | `suede clone [url]`              | Downloads a project to `~/Developer/<name>`, from Tangled or GitHub                                 |
 | `suede add [folder]`             | Puts a project you already have on your list                                                        |
 | `suede move [project] [target]`  | Moves a project from GitHub to Tangled. `--back` returns it                                         |
@@ -74,7 +74,7 @@ fatal: could not read Username for 'https://github.com': terminal prompts disabl
 | `suede config [setting] [value]` | Changes the terminal, the backup, signed commits, session reviews, or how a project's versions work |
 | `suede remove [project]`         | Takes a project off your list. Its files stay                                                       |
 
-`suede new` asks for the name, a one-line purpose, how versions work and where its repository goes: Tangled first, then GitHub, private or public, or nowhere yet. `--host tangled` or `--host github` settles the first half. Then it copies the template's latest tag to `~/Developer/<name>`, installs, commits, adds the git hooks, and puts the project on your list. `pnpm create suede` does the same; without Suede set up on the Mac it leaves out the last two.
+`suede new` asks for the name, a one-line purpose, how versions work and where its repository goes: Tangled first, then GitHub, private or public, or nowhere yet. Each choice on Tangled names the account that will own the repository, such as `Tangled, private, as ada.example`, and every account you are signed in to has its own. `--host tangled` or `--host github` leaves only that host's choices, and `--owner ada.example` only that account's on Tangled. Where nobody can answer, `--host tangled` with several accounts stops and asks for `--owner`. Then it copies the template's latest tag to `~/Developer/<name>`, installs, commits, adds the git hooks, and puts the project on your list. `pnpm create suede` does the same; without Suede set up on the Mac it leaves out the last two.
 
 A private project is never made public: when Tangled cannot keep a repository private, `new` stops before it makes one. When a private repository is made and its CI does not start to run for it, the project is kept, and `new` says how to finish. Tangled is on offer once you are signed in to it, with `suede login <handle>`.
 
@@ -110,7 +110,7 @@ You act as yourself on both, with your own login: `gh auth login`, and `suede lo
 
 **Signing in to Tangled.** `suede login ada.example` opens your browser, where you approve the sign-in on your account's own server. The page calls Suede "Tangled CLI", which is the name that Tangled gives every program of this kind. Suede never sees a password. Deny it, close the page for 5 minutes, press Ctrl-C or approve it as another account, and the login you had stays as it was.
 
-- **You may sign in to several accounts**, such as an organisation's. In a repository that one of them owns, that one acts; everywhere else, the one you signed in to last.
+- **You may sign in to several accounts**, such as an organisation's. In a repository that one of them owns, that one acts; everywhere else, the one you signed in to last. `suede new` never picks one for you: it asks which account owns the new repository, or takes `--owner <handle>`.
 - **A login ends 14 days after you signed in**, however much you use it. `suede doctor` says when. No command opens a browser by itself: without a login it stops, and names the command to run.
 - **The logins are in `~/.suede/tangled-logins`**, for this Mac's user alone. Claude cannot read them, and cannot run `suede login`.
 
