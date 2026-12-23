@@ -1,0 +1,16 @@
+[user]
+	name = Someone
+	email = someone@example.com
+# The repositories are thrown away, as in tests/__init__.py: git need not flush them to disk, tidy them up or copy its
+# sample hooks in.
+[core]
+	fsync = none
+[maintenance]
+	auto = false
+[gc]
+	auto = 0
+[receive]
+	autogc = false
+[init]
+	defaultBranch = main
+	templateDir =

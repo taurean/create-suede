@@ -21,6 +21,8 @@ import { installedVersion } from './version.ts';
 
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
 const STAND_INS = join(PACKAGE, 'tests', 'stand-ins');
+/** The settings of git for the scratch home folder, and for what a test asks git itself. */
+const GIT_SETTINGS = join(PACKAGE, 'src', 'scratch.gitconfig');
 
 /** Apple's `/usr/bin/git` looks the real one up again, and slowly, for each home folder that is new to it. */
 const GIT = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
@@ -34,7 +36,8 @@ interface Ran {
 }
 
 export function git(folder: string, ...args: string[]): string {
-	return execFileSync('git', args, { cwd: folder, encoding: 'utf8' }).trim();
+	const env = { ...process.env, GIT_CONFIG_GLOBAL: GIT_SETTINGS };
+	return execFileSync('git', args, { cwd: folder, encoding: 'utf8', env }).trim();
 }
 
 /** The address of each remote, by its name. */
@@ -99,10 +102,7 @@ export class ScratchMachine {
 		write(join(lock, 'SOURCE'), `create-suede ${installedVersion()}\n`);
 		write(join(this.root, '.suede-root'), '');
 		write(join(this.home, 'Developer', '@home', 'projects.json'), '{}\n');
-		write(
-			join(this.home, '.gitconfig'),
-			'[user]\n\tname = Someone\n\temail = someone@example.com\n[init]\n\tdefaultBranch = main\n'
-		);
+		cpSync(GIT_SETTINGS, join(this.home, '.gitconfig'));
 		for (const folder of [this.github, this.programs]) mkdirSync(folder);
 		// The locked copy writes no bytecode. Without any, each start of it compiles all of Suede and, because Apple's
 		// Python keeps bytecode in the home folder, of the standard library too.

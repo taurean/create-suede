@@ -1,4 +1,4 @@
-import { chmodSync, existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { git, remotes, ScratchMachine, write } from './scratch-machine.ts';
@@ -33,7 +33,7 @@ describe('moving a project to a repository of an organisation', { tags: ['slow']
 		git(pantry, 'tag', '1.0.0');
 		// The hook that `suede init` puts there.
 		const hook = join(pantry, '.git', 'hooks', 'pre-push');
-		writeFileSync(hook, readFileSync('templates/pre-push', 'utf8'));
+		write(hook, readFileSync('templates/pre-push', 'utf8'));
 		chmodSync(hook, 0o755);
 		git(
 			pantry,
