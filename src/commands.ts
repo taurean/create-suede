@@ -241,7 +241,7 @@ export const DOCTOR = 'Find problems and how to fix them';
 export const FOR_CLAUDE: Record<string, string> = {
 	dispatch: 'Start a worker session in its own worktree',
 	status: 'List the open tasks of workers',
-	wait: 'Wait until a worker opens its pull request or ends',
+	wait: "Wait until CI has answered on a worker's pull request, or another goal's pull request has merged",
 	estimate: 'Estimate a task from earlier ones',
 	show: "Print a pull request's description and diff",
 	results: "Print a pull request's review, hands-on test and CI",

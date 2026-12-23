@@ -4,7 +4,7 @@ import shutil
 import unittest
 from unittest import mock
 
-from suede import checks, cli, gate, lib
+from suede import checks, cli, gate, ledger, lib
 from tests.mac import Mac, add_task, commit, git, write
 
 SECRET = "secret.txt"  # git ignores it in pantry
@@ -206,6 +206,14 @@ class MergeTest(FinishTest):
         said, code = self.merge("--without-review")
         self.assertEqual(code, 0, said)
         self.assertIn("Not out yet: `suede publish pantry` releases and publishes what has merged.\n", said)
+
+    def test_the_merge_of_a_branch_of_your_own_is_recorded_under_its_name(self):
+        git(self.task, "push", "-q", "origin", "HEAD:refs/heads/faster-search")
+        self.number = self.open_pr(branch="faster-search", body="Search\n")
+        said, code = self.merge("--without-review")
+        self.assertEqual(code, 0, said)
+        self.assertEqual([event["task"] for event in ledger.read_events() if event["event"] == "merged"],
+                         ["faster-search"])
 
     def test_a_merge_leaves_a_worktree_that_holds_anything_uncommitted(self):
         write(self.task, "notes.md", "mine")

@@ -35,6 +35,7 @@ class KeptIdTest(RecordTest):
         for kind in ("pr_opened", "review_verdict", "merged"):
             event = self.newest(kind)
             self.assertEqual((event["pr_id"], event["pr_shown"], event["url"]), (7, "#7", PR_URL), kind)
+            self.assertEqual(event["task"], "list", kind)
         opened = lib.read_state("tasks")["demo-list-1"]
         self.assertEqual((opened["pr_id"], opened["pr_shown"], opened["pr_url"]), (7, "#7", PR_URL))
 
@@ -53,10 +54,10 @@ class KeptIdTest(RecordTest):
 
 
 class EarlierRecordTest(RecordTest):
-    """The same goal, once as 0.14 recorded it and once with ids."""
+    """The same goal, once as 0.14 recorded it and once with ids and the task of the merge."""
 
     def shown(self, with_ids):
-        slug = dict(project="demo", task="list")
+        slug, merged = dict(project="demo", task="list"), dict(project="demo", **({"task": "list"} if with_ids else {}))
         named = {"pr_id": 7, "pr_shown": "#7"} if with_ids else {}
         path = lib.state_path("ledger", "events.jsonl")
         with open(path, "w") as handle:
@@ -64,7 +65,7 @@ class EarlierRecordTest(RecordTest):
                     (0, "task_dispatched", dict(slug, role="build", tier="R1", size="S", task_id="a")),
                     (5, "pr_opened", dict(slug, tier="R1", url=PR_URL, **named)),
                     (9, "review_verdict", dict(slug, result="pass", url=PR_URL, findings=0, notes=1, **named)),
-                    (12, "merged", dict(slug, tier="R1", url=PR_URL, automatic=True, **named)),
+                    (12, "merged", dict(merged, tier="R1", url=PR_URL, automatic=True, **named)),
                     (20, "task_dispatched", dict(project="demo", task="repair", role="build", tier="R1", size="S",
                                                  task_id="b", fixes=7, **({"fixes_shown": "#7"} if with_ids else {})))):
                 handle.write(json.dumps(dict(fields, event=kind, ts=1797000000 + minute * 60)) + "\n")

@@ -157,7 +157,8 @@ and `IMPOSSIBLE.md` ship in the npm package.
 - Publishing to npm is done by the human, never by an agent. It cannot be
   undone: a published version number can never be used again. Never run `put-out`
   without the stand-in: `tests/stand-ins/npm --help` says how to use it.
-- Merges to `main` are done by the human.
+- An R0 pull request merges to `main` only with the owner's yes. R1 and R2 pull
+  requests may merge with `suede automerge`, once CI and a fresh review pass.
 
 ## Verifying a change
 

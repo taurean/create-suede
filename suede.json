@@ -53,6 +53,10 @@
 		"plugin/scripts/suede/lib.py",
 		"plugin/scripts/suede/gate.py",
 		"plugin/scripts/suede/night.py",
+		"plugin/scripts/suede/passes.py",
+		"plugin/scripts/suede/rogue.py",
+		"plugin/scripts/suede/tangled_login.py",
+		"plugin/scripts/suede/tangled_session.py",
 		"plugin/hooks/**",
 		"bin/**",
 		"plugin/scripts/suede/attestation.py",
@@ -69,6 +73,8 @@
 		"tngl.sh",
 		"plc.directory"
 	],
-	"ci_trusted": false,
+	"ci_trusted": true,
+	"deploys_on_merge": false,
+	"standard_automerge_since": "2026-12-23",
 	"cloud": false
 }
