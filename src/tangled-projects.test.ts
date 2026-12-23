@@ -10,28 +10,36 @@ const ANSWERS = 'text:Tell the tide,enter,enter';
 /** A terminal breaks a long line anywhere. */
 const withoutSpaces = (text: string) => text.replaceAll(/\s+/g, '');
 
+/** Makes a repository with one release the template of `suede new`. */
+function addTemplate(mac: ScratchMachine): void {
+	const template = mac.project('template', {
+		'package.json': MANIFEST,
+		'suede.json': '{\n\t"project": "suede"\n}\n',
+		'.github/workflows/suede-ci.yml': 'on: push\n',
+		'.github/workflows/deploy.yml': 'on: push\n'
+	});
+	git(template, 'tag', '2026.12.1');
+	git(template, 'push', '--quiet', '--tags');
+	mac.list({});
+	mac.template = join(mac.root, 'origins', 'template.git');
+}
+
+/** The file of each repository that the stand-in for Tangled holds. */
+function heldBy(mac: ScratchMachine): string[] {
+	const folder = join(mac.tangled, 'repositories');
+	return existsSync(folder) ? readdirSync(folder).sort() : [];
+}
+
 describe('projects on Tangled', { tags: ['slow'] }, () => {
 	let mac: ScratchMachine;
 	let tide: string;
 	const inDeveloper = (...path: string[]) => join(mac.home, 'Developer', ...path);
-	const made = () => {
-		const folder = join(mac.tangled, 'repositories');
-		return existsSync(folder) ? readdirSync(folder) : [];
-	};
+	const made = () => heldBy(mac);
 	const repository = () => join(mac.tangled, 'repositories', 'ada.example.tide.json');
 
 	beforeAll(() => {
 		mac = new ScratchMachine();
-		const template = mac.project('template', {
-			'package.json': MANIFEST,
-			'suede.json': '{\n\t"project": "suede"\n}\n',
-			'.github/workflows/suede-ci.yml': 'on: push\n',
-			'.github/workflows/deploy.yml': 'on: push\n'
-		});
-		git(template, 'tag', '2026.12.1');
-		git(template, 'push', '--quiet', '--tags');
-		mac.list({});
-		mac.template = join(mac.root, 'origins', 'template.git');
+		addTemplate(mac);
 		mac.variables = { STAND_IN_OBJECT_FORMAT: 'sha256' };
 		tide = inDeveloper('tide');
 	});
