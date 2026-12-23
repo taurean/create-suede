@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import statistics
 import subprocess
@@ -31,6 +32,7 @@ STATUS_EXCERPT_CHARS = 100
 DRIFT_REVIEW_EVERY = 10
 GOAL_WARNING_MINUTES = 30
 CI_ASKED_SECONDS = 20
+MERGE_ASKED_SECONDS = 30
 CI_STARTS_MINUTES = 5
 FINISHED = ("merged", "closed", "reviewed", "tested", "continued")
 PROJECTS_FILE = "projects.json"
@@ -1011,6 +1013,42 @@ def cmd_wait(args) -> None:
           else "%s is still running after %d minutes") % (args.task_id, args.timeout))
 
 
+def cmd_wait_merged(args) -> None:
+    """Waits for another goal's pull request. Only the host knows of a merge that was made on its own page."""
+    root, deadline = repo_here(args), time.time() + args.timeout * 60
+    pr, shown = None, host.shown(args.merged)
+    while True:
+        unreached = None
+        try:
+            if pr:
+                state = host.state_of(pr.url, pr.id)
+            else:
+                pr = host.pull_request(root, host.resolved(root, args.merged)) \
+                    or fail("no PR %s in %s" % (shown, lib.project_name(root)))
+                state, shown = pr.state, pr.shown
+        except host.Offline as failure:
+            state, unreached = None, failure
+        except host.Failure as failure:
+            fail("cannot read PR %s: %s" % (shown, failure))
+        if state == host.MERGED:
+            print("%s merged: %s" % (shown, pr.url))
+            return
+        if state == host.CLOSED:
+            print("%s was closed without merging: %s" % (shown, pr.url))
+            return
+        left = deadline - time.time()
+        if left <= 0:
+            break
+        time.sleep(min(MERGE_ASKED_SECONDS, left))
+    if unreached:
+        why = "%s, so whether %s merged is not known after %d minutes" % (unreached, shown, args.timeout)
+    else:
+        why = "%s is still open after %d minutes: %s" % (shown, args.timeout, pr.url)
+    where = "--project %s" % args.project if args.project else "--repo %s" % shlex.quote(root)
+    fail("%s\nTo go on waiting, run it again: suede wait --merged %s %s --timeout %d"
+         % (why, shlex.quote(str(args.merged)), where, args.timeout))
+
+
 def branch_line(root: str, pr: host.PullRequest) -> List[gate.Step]:
     """The PR branch's own commits on its head's first-parent line, newest first, with what git says about each.
 
@@ -1737,7 +1775,7 @@ def merge(args, automatic: bool) -> Tuple[str, host.PullRequest]:
             update_task(key, status="merged", merged=int(time.time()))
     end_builders(project, task, lib.main_checkout(root))
     ci = ci_interval(checks_run)
-    lib.log_event("merged", url=pr.url, project=project, tier=tier, automatic=automatic, base_sha=base_sha,
+    lib.log_event("merged", url=pr.url, project=project, task=task, tier=tier, automatic=automatic, base_sha=base_sha,
                   night=tonight and tonight["id"], ci_started=ci and ci[0], ci_seconds=ci and ci[1] - ci[0],
                   **ledger.reference(pr))
     how = "automatically, " + tier if automatic else "on your say-so"
@@ -2421,8 +2459,14 @@ def build_parser() -> argparse.ArgumentParser:
     estimate.add_argument("--tier", required=True, type=tier_argument, choices=gate.TIERS)
     estimate.add_argument("--size", required=True, choices=["S", "M", "L"])
 
-    wait = add("wait", cmd_wait, "block until CI has answered on the PR a worker opened, or the worker ends")
-    wait.add_argument("task_id")
+    wait = add("wait", lambda args: (cmd_wait if args.merged is None else cmd_wait_merged)(args),
+               "block until CI has answered on the PR a worker opened, or the worker ends; or, with --merged, until a "
+               "separate goal's PR has merged or closed")
+    wait.add_argument("task_id", nargs="?", help="the worker to wait for, as `suede dispatch` printed it")
+    wait.add_argument("--merged", type=host_id, metavar="PR",
+                      help="wait in place of a worker for this PR to merge or close, when your goal depends on it. Only "
+                           "for the PR of a separate goal, never a way to merge one goal in parts")
+    add_repo_choice(wait)
     wait.add_argument("--timeout", type=int, default=120, help="minutes")
 
     show = add("show", cmd_show, "print a PR's description and diff")
@@ -2569,6 +2613,9 @@ def main(argv: Optional[List[str]] = None) -> None:
     rogue.refuse_inside(" ".join(filter(None, (args.command, getattr(args, "action", None)))))
     if args.command == "work" and bool(args.repo) == bool(args.project):
         parser.error("work takes <repo> <task> or --project <name> <task>")
+    if args.command == "wait" and (bool(args.task_id) == (args.merged is not None)
+                                   or args.task_id and named_repo(args)):
+        parser.error("suede wait takes <task-id>, or --merged <pr> with --project <name> or --repo <path>")
     at_night = night.is_night_session(claude_session())
     if args.command in ("setup", "update", "lock") and not at_night:
         installation.refuse_in_a_claude_session(args.command)
