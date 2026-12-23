@@ -87,6 +87,8 @@ export interface Overview {
 	backup: boolean;
 	/** Whether Claude's commits are signed as the person's own. */
 	signs_commits: boolean;
+	/** Whether Claude looks at how each finished task went. */
+	session_review: boolean;
 }
 
 export async function readOverview(

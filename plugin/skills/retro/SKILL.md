@@ -8,6 +8,7 @@ The goal is fewer interruptions for the user and fewer repeated mistakes, withou
 ## Steps
 
 1. Run `suede ledger --days 14`. It prints prompts per session, the most frequent prompts and denials, tokens by project, estimated versus actual time per task, and per PR and per tier the minutes each stage took, review rounds with their findings, and follow-up fixes.
+   When `briefs/session-reviews/` exists, read its files too. Each is about one task, and the retro stays the check for patterns across tasks. Do not repeat a proposal from there, whatever its answer was.
 2. For each pattern that appears three or more times, or cost real time once, decide which kind it is:
 
 | Pattern | Likely change |

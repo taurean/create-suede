@@ -144,6 +144,15 @@ describe('projects and what needs you', { tags: ['slow'] }, () => {
 		expect(git(lantern, 'status', '--porcelain')).toBe('');
 	});
 
+	it('shows in the menu of settings that session reviews are off, and turns them on', () => {
+		const listed = mac.listed();
+		mac.list({ ...listed, 'create-suede': pantry });
+		const { said } = mac.inTerminal(pantry, 'down,down,down,enter,enter', 'config');
+		mac.list(listed);
+		expect(said).toMatch(/Review how each finished task went\s+off/);
+		expect(said).toContain('Session review is on');
+	});
+
 	it('takes Escape at the startup file question as a no for now, once start has made the work', () => {
 		mac.loadsFunction = false;
 		mac.onGitHub('pantry', ({ issues }) => {

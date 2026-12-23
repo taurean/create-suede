@@ -5,7 +5,7 @@ import subprocess
 import unittest
 from unittest import mock
 
-from suede import cli, lib, project_settings
+from suede import cli, lib, project_settings, session_review_setting
 from tests.mac import Mac, add_task, commit, git, write
 
 SHELL_FUNCTION = os.path.join(lib.SOURCE_ROOT, "machine", "suede.sh")
@@ -82,12 +82,26 @@ class ProjectListTest(Mac):
     def test_claude_cannot_change_the_list_or_a_setting(self):
         with mock.patch.dict(os.environ, {"CLAUDECODE": "1"}):
             for command in (["remove", "pantry"], ["add", self.pantry], ["terminal", "on"],
-                            ["versioning", "pantry", "chronver"]):
+                            ["versioning", "pantry", "chronver"], ["session-review-setting", "on"]):
                 said, code = self.suede(*command)
                 self.assertEqual(code, 1, said)
                 self.assertIn("is for the person only", said)
         self.assertEqual(list(cli.read_projects()), ["pantry"])
         self.assertEqual(project_settings.versioning("pantry", self.pantry), "")
+        self.assertIsNone(session_review_setting.on_since())
+
+    def test_session_review_is_off_until_the_person_turns_it_on_and_needs_create_suede_on_the_list(self):
+        def shown():
+            return json.loads(self.suede("list", "--json", "--local")[0])["session_review"]
+        self.assertFalse(shown())
+        said, code = self.suede("session-review-setting", "on")
+        self.assertEqual((code, shown()), (1, False))
+        self.assertIn("no project called create-suede is on your list", said)
+        self.register(**{"create-suede": self.pantry})
+        self.assertEqual(self.suede("session-review-setting", "on")[1], 0)
+        self.assertTrue(shown())
+        self.assertEqual(self.suede("session-review-setting", "off")[1], 0)
+        self.assertFalse(shown())
 
 
 class TerminalTest(Mac):

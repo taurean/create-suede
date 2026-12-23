@@ -55,6 +55,13 @@ const SETTINGS: Record<string, Setting> = {
 			setUpAgain(context, '--sign-commits');
 		}
 	},
+	'session-review': {
+		label: 'Review how each finished task went',
+		now: ({ session_review }) => onOrOff(session_review),
+		turn: async (context, to) => {
+			console.log((await askLocked(context, ['session-review-setting', to])).trim());
+		}
+	},
 	versions: {
 		label: "How a project's versions work",
 		change: async (context, project) => {

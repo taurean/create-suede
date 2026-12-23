@@ -62,16 +62,16 @@ fatal: could not read Username for 'https://github.com': terminal prompts disabl
 
 ### Projects
 
-| Command                          | What it does                                                                       |
-| -------------------------------- | ---------------------------------------------------------------------------------- |
-| `suede list [--json]`            | Each project's version, open issues and work in progress                           |
-| `suede new [name] [--host …]`    | Creates a project from the template, on `tangled` or `github`                      |
-| `suede clone [url]`              | Downloads a project to `~/Developer/<name>`, from Tangled or GitHub                |
-| `suede add [folder]`             | Puts a project you already have on your list                                       |
-| `suede move [project] [target]`  | Moves a project from GitHub to Tangled. `--back` returns it                        |
-| `suede login <handle>`           | Signs you in to Tangled, in your browser                                           |
-| `suede config [setting] [value]` | Changes the terminal, the backup, signed commits, or how a project's versions work |
-| `suede remove [project]`         | Takes a project off your list. Its files stay                                      |
+| Command                          | What it does                                                                                        |
+| -------------------------------- | --------------------------------------------------------------------------------------------------- |
+| `suede list [--json]`            | Each project's version, open issues and work in progress                                            |
+| `suede new [name] [--host …]`    | Creates a project from the template, on `tangled` or `github`                                       |
+| `suede clone [url]`              | Downloads a project to `~/Developer/<name>`, from Tangled or GitHub                                 |
+| `suede add [folder]`             | Puts a project you already have on your list                                                        |
+| `suede move [project] [target]`  | Moves a project from GitHub to Tangled. `--back` returns it                                         |
+| `suede login <handle>`           | Signs you in to Tangled, in your browser                                                            |
+| `suede config [setting] [value]` | Changes the terminal, the backup, signed commits, session reviews, or how a project's versions work |
+| `suede remove [project]`         | Takes a project off your list. Its files stay                                                       |
 
 `suede new` asks for the name, a one-line purpose, how versions work and where its repository goes: Tangled first, then GitHub, private or public, or nowhere yet. `--host tangled` or `--host github` settles the first half. Then it copies the template's latest tag to `~/Developer/<name>`, installs, commits, adds the git hooks, and puts the project on your list. `pnpm create suede` does the same; without Suede set up on the Mac it leaves out the last two.
 
@@ -123,6 +123,10 @@ What differs on Tangled:
 - **CI is `.tangled/workflows/suede-ci.yml`.** All of a run has 5 minutes unless its spindle allows more. Your `.suede/setup.sh` runs there as it does on GitHub, with a Node there already when the project has a `package.json`; let it install what else your commands need. CI has no secret and no login, so it does not read the pull request's description. `suede merge` and `suede automerge` do, and refuse one out of its format, or a raised limit that `## Ask` does not state. In a private repository CI cannot fetch the base branch either: there the secret scan reads the whole history, and the merge looks for added stub and hack markers.
 - **Suede looks for commits that went around it.** On GitHub the workflow `suede-gate.yml` does that. On Tangled, `merge`, `automerge`, `dispatch` and `night` name each commit that landed on the base branch without a merge by Suede on this Mac, and file one issue for it.
 - **Cloud sessions do not work**, because they get their repository from GitHub.
+
+### Session reviews
+
+`suede config session-review on` has Claude look at how each finished task went that it did for you: what went well, what went wrong, and what change to Suede would prevent it. It is off by default, and `off` turns it off again. For each problem worth fixing you get a short card, and only your yes files an issue, always on create-suede. So it needs a project called `create-suede` on your list. Those issues are public: one about a task in any other project does not name the project. Tasks that started before you turned it on are not reviewed. Setup and update keep your choice, and `suede doctor` shows a note while it is on.
 
 ### Releases
 

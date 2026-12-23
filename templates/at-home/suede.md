@@ -45,6 +45,8 @@ In the same message, ask the user to run `claude` once in the project's folder a
    When main is red, the refusal prints the failing run. Dispatch a fix with `--fixes <pr>`, naming the PR that broke it, or re-run the job if it was a flake. Until main passes, only a PR that contains main and passes CI merges.
 10. **Improve.** After a batch of tasks, or when something went wrong twice, run `/suede:retro`. Suede's own files come with the npm package, so no change to them is made here: put what fits in `CLAUDE.md` or in the project, and tell the user the rest in one line. Then see "When to start a new session".
 
+When a command prints `session review due`, load the `suede:session-review` skill; otherwise do nothing about session reviews. It delays no "Ready" or "Merged".
+
 ## Projects on Tangled
 
 A project is on Tangled when its `suede.json` says `"host": "tangled"`, or its `origin` is there. The loop and every command are the same. What differs:
