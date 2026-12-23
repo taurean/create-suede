@@ -56,6 +56,7 @@ runs the scoped tests outside it.
 - `src/bin/create-suede.ts` and `src/bin/suede.ts` are the two entry points.
   Everything else in `src/` is a flat set of modules, with tests beside them as
   `*.test.ts`.
+- `scripts/` holds what only this repository runs. It is not published.
 - `dist/` is build output. It is published with Suede's own files
   (`package.json#files`). `src/pack.ts` runs last in `prepack`: it stops when a
   file that git does not track would ship, and writes `dist/suede-files.json`,
@@ -129,6 +130,7 @@ and `IMPOSSIBLE.md` ship in the npm package.
   `tests/stand-ins/terminal --help` runs one in a simulated terminal and prints
   each screen; `tests/stand-ins/gh` stands in for GitHub and
   `tests/stand-ins/tangled-services` for Tangled, with `tests/stand-ins/ssh` for its keys.
+  `tests/stand-ins/npm` and `tests/stand-ins/mise` stand in for npm's website and for mise.
 - To see a change to `setup`, `update`, `lock`, `install` or `doctor` work, run
   `npm pack`, install the tarball with `npm install -g --prefix <scratch>`, and
   run its `suede --root <scratch folder> setup --no-backup`. For the backup, put
@@ -141,15 +143,20 @@ and `IMPOSSIBLE.md` ship in the npm package.
 ## Versions and publishing
 
 - Versions follow [semver](https://semver.org), because other projects depend
-  on this tool and a version has to say whether an upgrade is safe. The version
-  lives in `package.json#version`.
-- The version changes when a release is cut, not on every branch.
-  `suede release [patch|minor|major]` makes the bump commit, and
-  `suede release --tag` tags the head of `origin/main` (the merge commit) with
-  the bare version string, annotated, and pushes the tag to `origin` when there
-  is one.
+  on this tool and a version has to say whether an upgrade is safe. The newest
+  tag holds the version. `package.json` on `main` stays behind it: a release does
+  not change it, and neither does a branch.
+- `suede publish create-suede` does a whole release: it tags `origin/main`, with
+  the version in one commit on top, and runs `commands.publish` of `suede.json`
+  in a clone of the tag.
+- That command is the script `put-out` in `package.json`, in `scripts/put-out.ts`.
+  It packs the clone, publishes to npm, waits until npm shows the version,
+  installs it with whatever installed `suede` here, and runs its `suede update`.
+  It looks first at what is done, so that a second run goes on. The clone has no
+  dependencies yet, so the script uses only what Node.js brings.
 - Publishing to npm is done by the human, never by an agent. It cannot be
-  undone: a published version number can never be used again.
+  undone: a published version number can never be used again. Never run `put-out`
+  without the stand-in: `tests/stand-ins/npm --help` says how to use it.
 - Merges to `main` are done by the human.
 
 ## Verifying a change
