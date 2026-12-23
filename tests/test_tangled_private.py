@@ -4,8 +4,8 @@ import os
 import unittest
 from unittest import mock
 
-from suede import gate, git_access, host, lib, tangled_client
-from tests.tangled import ADA, SUEDE, commit, stand_in
+from suede import git_access, host, tangled_client
+from tests.tangled import ADA, SUEDE, commit, layout_with_a_pull_request
 from tests.test_checks_and_gate import GOOD_BODY
 from tests.test_tangled_commands import CommandTest
 
@@ -14,12 +14,31 @@ WAY_IN = ("ada.example/pantry is private or does not exist. If it is private, it
           "in at %s/settings/access" % URL)
 
 
-class PrivateTest(CommandTest):
+class PrivateCommandTest(CommandTest):
     """`pantry` is private, and Suede's account is its collaborator."""
 
     def setUp(self):
         super().setUp()
         self.change(visibility="private", declared=True, leased=True)
+
+    def assert_the_person_asked_nothing(self):
+        self.assertFalse([each for each in self.requests() if each.startswith(ADA + " ")])
+
+
+class PrivateMergeTest(PrivateCommandTest):
+    layout = staticmethod(layout_with_a_pull_request)
+
+    def test_the_merge_of_a_reviewed_pull_request_closes_its_issue(self):
+        self.everyone.files_issue(SUEDE, "Broken", "It is.")
+        self.change_ticket("1", body=self.ticket("1")["body"] + "\nCloses #2\n")
+        os.chdir(self.repo)
+        self.verdict()
+        self.assertIn("merged %s/pulls/1" % URL, self.suede("merge", "--pr", "1"))
+        self.assertEqual([self.ticket(key)["state"] for key in ("1", "2")], ["completed", "closed"])
+        self.assert_the_person_asked_nothing()
+
+
+class PrivateTest(PrivateCommandTest):
 
     def test_an_issue_a_pull_request_red_ci_with_its_log_and_a_fix(self):
         body = self.written("issue.md", "It is.\n")
@@ -38,23 +57,6 @@ class PrivateTest(CommandTest):
         self.change(commits={fixed: "success"})
         self.assertIn("CI: passing", self.suede("results", "--pr", "2"))
         self.assert_the_person_asked_nothing()
-
-    def test_the_merge_of_a_reviewed_pull_request_closes_its_issue(self):
-        self.everyone.files_issue(SUEDE, "Broken", "It is.")
-        self.dispatched(issue="at://did:plc:ada-pantry/%s/1" % stand_in.TICKET)
-        self.pr()
-        head = self.ticket("2")["rounds"][-1]["head"]
-        self.change(commits={head: "success"})
-        os.chdir(self.repo)
-        self.everyone.comments(SUEDE, "2", gate.REVIEW_MARKER % ("pass", head))
-        lib.log_event("review_verdict", result="pass", url=URL + "/pulls/2", project="pantry", task="list", sha=head,
-                      attestation="a", session="s", findings=0, notes=0)
-        self.assertIn("merged %s/pulls/2" % URL, self.suede("merge", "--pr", "2"))
-        self.assertEqual([self.ticket(key)["state"] for key in ("1", "2")], ["closed", "completed"])
-        self.assert_the_person_asked_nothing()
-
-    def assert_the_person_asked_nothing(self):
-        self.assertFalse([each for each in self.requests() if each.startswith(ADA + " ")])
 
     def test_after_a_week_without_suede_the_issues_are_still_there(self):
         self.everyone.files_issue(ADA, "Broken", "It is.")
