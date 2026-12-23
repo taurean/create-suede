@@ -28,6 +28,7 @@ The folder stands for Tangled, and is made when it is new:
     keys             `numbers`, or `records` for record keys that are not numbers
     visibility       `public` or `private`
     leased           whether the index may read it while it is private
+    own_endpoint     whether its DID document names the knot as https://<knot>/repo/<id>, and not as https://<knot>
     spindle          what runs its CI, or null for none
     declared         whether the CI knows it although it is private
     collaborators    the DIDs that may push besides the owner
@@ -515,6 +516,7 @@ class Services:
         made = {"did": did, "owner": who, "name": body["name"], "branch": body.get("defaultBranch", "main"), "knot": host,
                 # A knot that does not know the word for it makes a public one.
                 "visibility": "private" if body.get("private") and self.holds_private(host) else "public",
+                "own_endpoint": False,
                 "spindle": body.get("spindle"), "keys": "numbers", "collaborators": [], "labels": {}, "ci": "success",
                 "commits": {}, "workflows": ["suede-ci.yml"], "pipelines": [], "clock": 0, "records": {}}
         subprocess.run(["git", "init", "--quiet", "--bare", "--template=", "--initial-branch=" + made["branch"],
@@ -661,7 +663,7 @@ class Services:
         found = next((each for each in self.repositories() if each["did"] == did), None)
         if not found:
             raise Refused(404, "NotFound", "DID not registered: " + did)
-        address = "https://" + found["knot"]
+        address = "https://" + found["knot"] + ("/repo/" + found["name"] if found["own_endpoint"] else "")
         return {"id": did, "alsoKnownAs": [], "service": [
             {"id": "#atproto_pds", "type": "AtprotoPersonalDataServer", "serviceEndpoint": address},
             {"id": "#tangled_knot", "type": "TangledKnot", "serviceEndpoint": address}]}
