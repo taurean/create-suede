@@ -1,7 +1,7 @@
 import { renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { remotes, ScratchMachine, write } from './scratch-machine.ts';
+import { git, remotes, ScratchMachine, write } from './scratch-machine.ts';
 
 describe('moving a private project', { tags: ['slow'] }, () => {
 	let mac: ScratchMachine;
@@ -52,6 +52,48 @@ describe('moving a private project', { tags: ['slow'] }, () => {
 		expect(said).toMatch(/To +https:\S+pickles +private, there already and empty\n/);
 		expect(said).toContain('What is open there is not known, and is not copied.');
 		expect(said).toContain('suede move needs your yes: add --yes');
+		expectUntouched();
+	});
+
+	it('gets to the plan for a new repository beside another private one whose endpoint has a path', () => {
+		mac.askTangled('create', 'ada.example/diary', 'private');
+		mac.onTangled('ada.example/diary', (repository) => (repository.own_endpoint = true));
+		const { said } = mac.suede(cellar, 'move', 'ada.example/cellar');
+		expect(said).toMatch(/To +https:\S+ada\.example\/cellar +private, and new\n/);
+		expect(said).toContain('suede move needs your yes: add --yes');
+		expectUntouched();
+	});
+
+	it('stops when git does not reach the repository with the ssh key, and goes on once it does', () => {
+		mac.askTangled('create', 'studio.example/vault', 'private');
+		mac.onTangled('studio.example/vault', (repository) => (repository.own_endpoint = true));
+		const before = mac.onTangled('studio.example/vault', (repository) => repository);
+		const move = () => mac.suede(cellar, 'move', 'cellar', 'studio.example/vault');
+		const { code, said } = move();
+		expect(said).toContain(
+			"Tangled shows studio.example/vault to you, but git does not reach it with your ssh key, so the key is probably on an account that may not read it. Nothing was changed. Let that account in under Settings → Access, at https://tangled.org/studio.example/vault/settings/access, or add this Mac's key to @studio.example at https://tangled.org/settings/keys/new. Then run this again:\n  suede move cellar studio.example/vault\n"
+		);
+		expect(said).not.toMatch(/git clone|Git said/);
+		expect(code).toBe(1);
+		expect(mac.onTangled('studio.example/vault', (repository) => repository)).toEqual(before);
+		expect(git(cellar, 'status', '--porcelain')).toBe('');
+		expectUntouched();
+
+		mac.askTangled('let-in', 'ada.example', 'studio.example/vault');
+		const again = move();
+		expect(again.said).toMatch(/To +https:\S+vault +private, there already and empty\n/);
+		expect(again.said).toContain('suede move needs your yes: add --yes');
+	});
+
+	it('sends to the Access page alone when someone else owns the repository that git does not reach', () => {
+		mac.askTangled('create', 'bob.example/shelf', 'private');
+		mac.askTangled('let-in', 'studio.example', 'bob.example/shelf');
+		const { code, said } = mac.suede(cellar, 'move', 'bob.example/shelf', '--yes');
+		expect(said).toContain(
+			'Its owner lets that account in under Settings → Access, at https://tangled.org/bob.example/shelf/settings/access. Then run this again:\n  suede move cellar bob.example/shelf\n'
+		);
+		expect(said).not.toContain('settings/keys');
+		expect(code).toBe(1);
 		expectUntouched();
 	});
 

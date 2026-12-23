@@ -90,7 +90,7 @@ suede move pantry studio.example/larder   # an organisation's repository, under 
 suede move pantry --back                  # GitHub again
 ```
 
-The target is an empty repository, one that has an earlier state of your `main`, or a new one. A new one goes under any account you are signed in to with `suede login`; an organisation is an account there like yours. A project that is private on GitHub, or of which that is not known, goes to a private repository only: a new one is made private, and a public one is refused.
+The target is an empty repository, one that has an earlier state of your `main`, or a new one. A new one goes under any account you are signed in to with `suede login`; an organisation is an account there like yours. A project that is private on GitHub, or of which that is not known, goes to a private repository only: a new one is made private, and a public one is refused. A target that exists already has to let in the account that your ssh key is on, because git goes there with that key; otherwise `move` stops before it changes anything and says where to let it in.
 
 1. `move` shows the target and who can see it, what it pushes, and the pull requests and issues that stay on GitHub, and asks once. `--yes` answers that. Your `main` must be checked out and up to date with GitHub, with no Claude at work in the project.
 2. It pushes `main`, with Suede's setup files as one commit on top, and every tag. That is your own push, with your key. It never forces one, and pushes nothing to GitHub.
