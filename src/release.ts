@@ -62,6 +62,14 @@ function readWords([first, second]: string[]): { name?: string; level?: SemverLe
 	return { name: first, level: second };
 }
 
+/** `src/bin/suede.ts` refuses a Claude session only without `--root`. */
+export function refuseSuede({ suedeActs }: Context, command: 'release' | 'publish'): void {
+	if (!suedeActs) return;
+	throw new Error(
+		`suede ${command} is for the person only, and Suede acts here. Ask the person to run it in their own terminal.`
+	);
+}
+
 export async function readNext(
 	context: Context,
 	command: 'release' | 'publish',
@@ -157,6 +165,7 @@ export function runAgreed(context: Context, args: string[]): void {
 }
 
 export async function runRelease(context: Context, words: string[], flags: Flags): Promise<void> {
+	refuseSuede(context, 'release');
 	const { project, level, next } = await readNext(context, 'release', words);
 	const { name } = project;
 	const { tagged } = next;

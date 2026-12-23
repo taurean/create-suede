@@ -9,6 +9,8 @@ export interface Context {
 	canAsk: boolean;
 	/** Whether Claude runs this. With `--root`, a session counts as a person who tries Suede out. */
 	inClaudeSession: boolean;
+	/** Whether Suede acts and not the person, as in every Claude session; also with `--root`. */
+	suedeActs: boolean;
 	/** The git address of the template that `suede new` copies. */
 	template: string;
 }

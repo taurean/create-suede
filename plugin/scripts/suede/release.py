@@ -11,7 +11,7 @@ import tempfile
 import time
 from typing import Dict, List, NamedTuple, Optional
 
-from . import cli, git_access, host, lib, project_settings, projects, releases, versions
+from . import cli, git_access, host, identity, lib, project_settings, projects, releases, versions
 
 SIGNING_SECONDS = 60
 STOPPED = 128 + signal.SIGINT
@@ -92,11 +92,19 @@ def stray(project: Place, tag: str, origin: Origin) -> Optional[str]:
             % (tag, project.name, project.base, project.checkout, tag, there))
 
 
+def for_the_person(command: str) -> None:
+    """With `--root` a Claude session counts as the person, unless it says that Suede acts."""
+    cli.person_only(command)
+    if identity.is_suede():
+        cli.fail("`suede %s` is for the person only, and Suede acts here. Nothing was changed. Ask them to run it in "
+                 "their own terminal." % command)
+
+
 # Tagging
 
 
 def cmd_release(args) -> None:
-    cli.person_only("release")
+    for_the_person("release")
     project = place(args.project)
     tag_it(project, args.version, args.commit)
     print("\u2713 Tagged %s %s" % (project.name, args.version))
@@ -220,7 +228,7 @@ def push_tag(project: Place, version: str) -> None:
 
 
 def cmd_publish(args) -> None:
-    cli.person_only("publish")
+    for_the_person("publish")
     if not lib.ROOT and not cli.at_a_terminal():
         cli.fail("publish works only at a terminal, where a person can answer. Nothing was run.")
     project = place(args.project)

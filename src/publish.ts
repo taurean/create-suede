@@ -1,7 +1,7 @@
 import { askYesOrNo, requireSomeoneToAsk } from './ask.ts';
 import { Exit, type Context } from './context.ts';
 import { isCurrent, waitingOutCtrlC } from './locked-copy.ts';
-import { readNext, runAgreed, settleVersion } from './release.ts';
+import { readNext, refuseSuede, runAgreed, settleVersion } from './release.ts';
 import { runFromPackage } from './routing.ts';
 
 const NO_TERMINAL =
@@ -20,6 +20,7 @@ function finishUpdate({ root }: Context): void {
 
 /** Releases what has merged and runs the project's own publish command, or goes on with a release that is not out yet. */
 export async function runPublish(context: Context, words: string[]): Promise<void> {
+	refuseSuede(context, 'publish');
 	requireSomeoneToAsk(context, NO_TERMINAL);
 	finishUpdate(context);
 	const { project, level, next } = await readNext(context, 'publish', words);

@@ -1,6 +1,7 @@
+import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { todayChronver } from './chronver.ts';
 import { git, ScratchMachine, write } from './scratch-machine.ts';
 
@@ -18,6 +19,9 @@ describe('releasing and publishing', { tags: ['slow'] }, () => {
 
 	beforeAll(() => {
 		mac = new ScratchMachine();
+	});
+	afterEach(() => {
+		mac.variables = {};
 	});
 	afterAll(() => mac.remove());
 
@@ -58,6 +62,38 @@ describe('releasing and publishing', { tags: ['slow'] }, () => {
 			);
 		}
 		expect(atOrigin('pantry', 'show', 'main:package.json')).toBe('{"version":"2026.12.9"}');
+	});
+
+	it('does neither for a Claude session, through the package or the locked copy', () => {
+		const ran = join(mac.home, 'claude-published');
+		const oven = mac.project('oven', {
+			'suede.json': JSON.stringify({ commands: { publish: `touch '${ran}'` } })
+		});
+		const commit = git(oven, 'rev-parse', 'HEAD');
+		const refusal = (command: string) =>
+			new RegExp(
+				`suede ${command}.? is for the person only, and Suede acts here\\. .* in their own terminal\\.`
+			);
+
+		mac.variables = { CLAUDECODE: '1', SUEDE_ACTS_AS: 'suede' };
+		for (const command of ['release', 'publish']) {
+			const { status, stdout, stderr } = spawnSync(
+				join(mac.root, 'usr/local/suede/bin/suede'),
+				[command, 'oven', '0.1.0', '--commit', commit],
+				{ cwd: oven, encoding: 'utf8', env: mac.environment }
+			);
+			expect({ status, stdout }).toEqual({ status: 1, stdout: '' });
+			expect(stderr).toMatch(refusal(command));
+		}
+		const released = mac.suede(oven, 'release', 'oven', 'patch', '--yes');
+		const published = mac.inTerminal(oven, 'left,enter', 'publish', 'oven', 'patch');
+		expect(released.code).toBe(1);
+		expect(released.said).toMatch(refusal('release'));
+		expect(published.said).toContain('── exit code 1');
+		expect(published.said.replaceAll('\n', '')).toMatch(refusal('publish'));
+		expect(released.said + published.said).not.toContain('Merged in oven');
+
+		expect([git(oven, 'tag'), atOrigin('oven', 'tag'), existsSync(ran)]).toEqual(['', '', false]);
 	});
 
 	it('publishes with the command that the project names, once the person said yes to it', () => {

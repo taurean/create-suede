@@ -136,6 +136,7 @@ export class ScratchMachine {
 			moveFile: undefined,
 			canAsk: false,
 			inClaudeSession: false,
+			suedeActs: false,
 			template: this.template
 		};
 	}
