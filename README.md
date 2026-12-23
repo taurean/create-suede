@@ -155,7 +155,7 @@ If it fails, run `suede publish` again: it goes on with the same version and run
 
 The command is the one in the tag. If that one is broken, merge the fix, run `suede release` for the next version, and then `suede publish`.
 
-Nothing is tagged when nothing has merged since the last release, when CI on the base branch is red, or when something else merged while you were answering. A tag on a commit that never merged is neither pushed nor run.
+Nothing is tagged when nothing has merged since the last release, when CI on the base branch is red, or when something else merged while you were answering. In a project with CI, the last commit on the base branch needs a run of its own. When a merge starts none, as with `[skip ci]`, Suede stops after five minutes, and you can release with the next merge that does. A tag on a commit that never merged is neither pushed nor run.
 
 ### What Claude may not do
 
