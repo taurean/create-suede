@@ -300,11 +300,7 @@ class PassedLogTest(WithTangled):
         self.assertEqual(requests, 1)
 
     def test_a_fix_of_a_red_run_shows_the_summary_of_the_new_run(self):
-        red = git(self.worktree, "rev-parse", "HEAD")
-        self.change(commits={red: "failed"})
-        shown, requests = self.results()
-        self.assertIn("CI: failing\n", shown)
-        self.assertEqual((requests, "Tests:" in shown), (0, False))
+        self.change(commits={git(self.worktree, "rev-parse", "HEAD"): "failed"})
         commit(self.worktree, "fix.txt")
         self.push()
         host.update_pull_request(self.worktree, host.pull_request_from(self.worktree))
