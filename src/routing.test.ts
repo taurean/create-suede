@@ -137,7 +137,7 @@ describe('which program runs a command', () => {
 
 	it('lists everyday commands, and those for Claude on a second page', () => {
 		const everyday = suede('help').stdout;
-		for (const command of ['start', 'prune', 'release', 'config', 'setup', 'doctor']) {
+		for (const command of ['start', 'prune', 'publish', 'config', 'setup', 'doctor']) {
 			expect(everyday).toMatch(new RegExp(`^  ${command} `, 'm'));
 		}
 		expect(everyday).not.toMatch(/dispatch/);
@@ -175,6 +175,9 @@ describe('which program runs a command', () => {
 		);
 		expect(said('task', 'feat/search')).toContain('suede start');
 		expect(said('done')).toContain('suede prune');
+		expect(said('release', '--tag')).toContain(
+			'suede release now tags what is on origin by itself'
+		);
 		expect(said('start', '--dry-run')).toBe('suede start has no --dry-run flag');
 		expect(said('start', '--foo')).toBe('unknown flag: --foo');
 	});
@@ -182,7 +185,7 @@ describe('which program runs a command', () => {
 	it('refuses what is for the person in a Claude session, even with every argument', () => {
 		const refused = Object.keys(COMMANDS).filter((name) => COMMANDS[name]?.personOnly);
 		expect(refused.sort()).toEqual(
-			'add clone config delegate go login move remove rogue-mode start'.split(' ')
+			'add clone config delegate go login move publish release remove rogue-mode start'.split(' ')
 		);
 		for (const mark of ['CLAUDECODE', 'SUEDE_ACTS_AS']) {
 			const { stdout, stderr, status } = suedeWith({ [mark]: 'suede' }, 'start', 'pantry', '12');

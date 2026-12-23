@@ -183,6 +183,16 @@ def red_runs(root: str, base: str) -> List[str]:
     return _of(root).red_runs(root, base)
 
 
+def push_checks(root: str, base: str, commit: str) -> List[Check]:
+    """The CI checks that ran, or run, for the commit because it was pushed to `base`; empty when there are none yet."""
+    return _of(root).push_checks(root, base, commit)
+
+
+def runs_ci(root: str, base: str) -> bool:
+    """Whether CI ever ran for a push to `base`, so that it can be expected for the next one."""
+    return _of(root).runs_ci(root, base)
+
+
 def behind_by(root: str, base: str, head: str) -> int:
     """How many commits origin's `base` has that `head` lacks."""
     return _of(root).behind_by(root, base, head)

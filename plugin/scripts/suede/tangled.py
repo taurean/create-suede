@@ -778,13 +778,17 @@ def _checks_in(root: str, pipelines: List[dict], head: str, uri: str) -> List[Ch
     def read() -> List[Check]:
         ours = [run for run in pipelines if run["commit"] == head and run["trigger"]["$type"] == PULL_REQUEST_EVENT
                 and run["trigger"].get("pull", uri) == uri]
-        if not ours:
-            return []
-        newest = max(ours, key=lambda run: _timestamp(run["createdAt"]))
-        return [Check(workflow["id"], BUCKETS.get(workflow["status"], workflow["status"]), _link(root, newest, workflow),
-                      _time(workflow.get("startedAt")), _time(workflow.get("finishedAt")))
-                for workflow in newest["workflows"]]
+        return _newest_checks(root, ours)
     return _read(read)
+
+
+def _newest_checks(root: str, pipelines: List[dict]) -> List[Check]:
+    if not pipelines:
+        return []
+    newest = max(pipelines, key=lambda run: _timestamp(run["createdAt"]))
+    return [Check(workflow["id"], BUCKETS.get(workflow["status"], workflow["status"]), _link(root, newest, workflow),
+                  _time(workflow.get("startedAt")), _time(workflow.get("finishedAt")))
+            for workflow in newest["workflows"]]
 
 
 def checks(root: str, pr: PullRequest) -> List[Check]:
@@ -864,6 +868,17 @@ def red_runs(root: str, base: str) -> List[str]:
          "conclusion": CONCLUSIONS.get(workflow["status"]), "html_url": _link(root, run, workflow)}
         for run in pipelines if run["trigger"].get("ref") == "refs/heads/" + base for workflow in run["workflows"]])
     return gate.red_runs(runs, lib.tracked_files(root, "origin/" + base, WORKFLOW_FOLDER))
+
+
+def push_checks(root: str, base: str, commit: str) -> List[Check]:
+    pipelines = _pipelines(root, PUSH_EVENT, [commit])
+    return _read(lambda: _newest_checks(root, [run for run in pipelines if run["commit"] == commit
+                                               and run["trigger"].get("ref") == "refs/heads/" + base]))
+
+
+def runs_ci(root: str, base: str) -> bool:
+    pipelines = _pipelines(root, PUSH_EVENT)
+    return _read(lambda: any(run["trigger"].get("ref") == "refs/heads/" + base for run in pipelines))
 
 
 def behind_by(root: str, base: str, head: str) -> int:

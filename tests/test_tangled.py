@@ -233,6 +233,14 @@ class CheckTest(WithTangled):
         self.change(commits={self.base_head(): "failed"})
         self.assertEqual(len(host.red_runs(self.repo, BASE)), 1)
 
+    def test_what_ran_for_a_push_to_the_base_is_known_by_its_commit(self):
+        head = self.base_head()
+        self.change(commits={head: "running"})
+        self.assertEqual([(check.name, check.bucket) for check in host.push_checks(self.repo, BASE, head)],
+                         [("suede-ci.yml", "pending")])
+        self.assertEqual(host.push_checks(self.repo, BASE, "0" * 40), [])
+        self.assertEqual((host.runs_ci(self.repo, BASE), host.runs_ci(self.repo, "next")), (True, False))
+
 
 class FailedLogTest(WithTangled):
     """`suede results --log` of a run whose last step is `Suede checks`, which failed unless a test says otherwise."""
