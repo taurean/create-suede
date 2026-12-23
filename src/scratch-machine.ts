@@ -237,6 +237,11 @@ export class ScratchMachine {
 		writeFileSync(accounts, JSON.stringify(known));
 	}
 
+	/** Has Ada's ssh key on these accounts on Tangled, and on no other. */
+	putKeyOn(...handles: string[]): void {
+		this.askTangled('put-key', join(this.root, 'ada-key.pub'), ...handles);
+	}
+
 	/** Suede otherwise waits some seconds before it asks CI again about a private repository. */
 	asksCiAgainAtOnce(): void {
 		const path = join(this.root, 'usr/local/suede/plugin/scripts/suede/tangled_client.py');

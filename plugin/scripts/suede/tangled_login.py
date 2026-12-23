@@ -70,6 +70,11 @@ def asked_about_key(handle: str, key: str) -> Tuple[Optional[bool], str]:
     return _greeted(handle, shlex.split(identity.ssh_command(key)))
 
 
+def is_on_account(handle: str, ssh: str) -> Optional[bool]:
+    """The same of the key that `ssh` offers, which is a command for the shell, as git takes it."""
+    return _greeted(handle, ["sh", "-c", ssh + ' "$@"', "ssh"])[0]
+
+
 def _greeted(handle: str, ssh: List[str]) -> Tuple[Optional[bool], str]:
     try:
         said = run_program(ssh + [

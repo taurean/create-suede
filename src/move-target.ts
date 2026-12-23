@@ -2,6 +2,7 @@
 import { askText, choose } from './ask.ts';
 import type { Context } from './context.ts';
 import { run } from './exec.ts';
+import { findKey, type NewPlace } from './key-access.ts';
 import type { Project } from './projects.ts';
 import * as tangled from './tangled-remote.ts';
 
@@ -12,9 +13,9 @@ export interface Target {
 	address: string;
 	/** The person's login that owns it, or undefined when it is someone else's, such as an organisation's. */
 	owner: tangled.Login | undefined;
-	/** The handles of the person's other logins. */
-	otherLogins: string[];
 	isNew: boolean;
+	/** Of a new one: where it goes, and which account the person's ssh key is on. */
+	access: { place: NewPlace; key: tangled.KeyHolder } | undefined;
 	visibility: string;
 	hasSpindle: boolean;
 	/** Each ref that it has, with its commit. */
@@ -53,6 +54,16 @@ async function askPath(
 	);
 }
 
+/** Asks about the key before git goes there, because git does not say what to do about one that is refused. */
+async function findAccess(
+	context: Context,
+	{ name, checkout }: Project,
+	{ owner, path }: { owner: tangled.Login; path: string }
+) {
+	const place = { owner, path, checkout, again: `suede move ${name} ${path}` };
+	return { place, key: await findKey(context, place) };
+}
+
 /**
  * Finds the repository, or sees that it can be made. Changes nothing. `whyPrivate` says why the project counts as
  * private, and is undefined for a public one.
@@ -74,9 +85,9 @@ export async function findTarget(
 	const found = await tangled.lookUp(context, repository);
 	const path = found?.path ?? repository;
 	const address = tangled.addressOf(path);
-	const refs = await tangled.refsAt(address);
 	const owner = logins.find(({ handle }) => handle === path.split('/')[0]);
-	const otherLogins = logins.filter((login) => login !== owner).map(({ handle }) => handle);
+	const access = !found && owner ? await findAccess(context, project, { owner, path }) : undefined;
+	const refs = await tangled.refsAt(address);
 	if (found) {
 		if (whyPrivate !== undefined && found.visibility !== 'private') {
 			throw new Error(
@@ -92,7 +103,7 @@ export async function findTarget(
 				`Tangled shows ${path} to you, but git does not reach it with your ssh key, so the key is probably on an account that may not read it. Nothing was changed. ${next} Then run this again:\n  suede move ${project.name} ${path}`
 			);
 		}
-		return { ...found, address, owner, otherLogins, isNew: false, refs };
+		return { ...found, address, owner, isNew: false, access, refs };
 	}
 	if (refs) {
 		const { handle } = owner ?? logins[0];
@@ -108,7 +119,7 @@ export async function findTarget(
 	}
 	const url = tangled.pageOf(path);
 	const visibility = whyPrivate === undefined ? 'public' : 'private';
-	const known = { path, url, address, owner, otherLogins };
+	const known = { path, url, address, owner, access };
 	return { ...known, isNew: true, visibility, hasSpindle: true, refs: new Map() };
 }
 

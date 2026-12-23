@@ -9,6 +9,7 @@ import { askYesOrNo, Cancelled } from './ask.ts';
 import type { Context } from './context.ts';
 import { run } from './exec.ts';
 import { RemoteFailure, runGit } from './git-access.ts';
+import { agreeOnAccess, giveAccess } from './key-access.ts';
 import { askLocked } from './locked-copy.ts';
 import { filesChangedBy, isSetup, land, makeSetup, requireNoEditSince } from './move-setup.ts';
 import {
@@ -18,7 +19,7 @@ import {
 	tagsOf,
 	type Target
 } from './move-target.ts';
-import { sayLetIn, sayNoCi } from './new-repository.ts';
+import { sayNoCi } from './new-repository.ts';
 import { pickProject, readOverview, type Overview, type Project } from './projects.ts';
 import { openOn, pageOf, type Open } from './remote.ts';
 import { paint, plural, sayDone, tildify, whileWorking } from './style.ts';
@@ -180,6 +181,7 @@ async function describePush({ project, target, commit, tags }: Plan): Promise<st
 
 async function describe(plan: Plan): Promise<string> {
 	const { project, target, suede, page, whyPrivate, invites } = plan;
+	const key = target.access?.key;
 	const state = target.isNew
 		? 'and new'
 		: target.refs.size === 0
@@ -192,9 +194,9 @@ async function describe(plan: Plan): Promise<string> {
 		`  To        ${target.url}  ${target.visibility}, ${state}`,
 		...(await describePush(plan)),
 		`  Suede     ${suede.handle} ${invites ? 'becomes a collaborator' : 'may push there already'}`,
-		...(target.isNew && target.otherLogins.length > 0
+		...(key?.state === 'another'
 			? [
-					`  You       ${target.otherLogins.join(' and ')} may become a collaborator too, if your ssh key is not ${target.owner?.handle}'s`
+					`  You       ${key.account.handle}, which has your ssh key, becomes one too if you say yes to that`
 				]
 			: []),
 		...(target.hasSpindle
@@ -268,9 +270,9 @@ interface Pushed {
 async function push(context: Context, plan: Plan): Promise<Pushed> {
 	const { project, target, suede, commit, tags } = plan;
 	const { checkout, base } = project;
-	const { path, address, owner, visibility } = target;
+	const { path, address, owner, visibility, access } = target;
 	let hasCi = true;
-	if (target.isNew && owner) {
+	if (owner && access) {
 		const made = await whileWorking('Making the repository', () =>
 			tangled.createRepository(
 				context,
@@ -280,12 +282,12 @@ async function push(context: Context, plan: Plan): Promise<Pushed> {
 			)
 		);
 		sayDone(`Made ${made.url}`);
-		sayLetIn(made);
+		await giveAccess(context, access.place, access.key);
 		if (made.ciTrouble !== null) {
 			sayNoCi(project.name, made.ciTrouble);
 			hasCi = false;
 		}
-		await requireSameHashes(project, path, made.objectFormat);
+		await requireSameHashes(project, path, await tangled.objectFormatOfNew(made));
 	}
 	if (plan.invites && owner) {
 		await whileWorking('Adding Suede', () => tangled.invite(context, path, suede.did));
@@ -434,6 +436,8 @@ async function move(context: Context, project: Project, suede: Suede, { wanted, 
 			});
 			if (!agreed) throw new Cancelled();
 		}
+		const { access } = plan.target;
+		if (access) await agreeOnAccess(context, access.place, access.key);
 		pushed = await push(context, plan).catch((error: Error) => {
 			throw new Error(
 				`${error.message}\n\n${name} is still on GitHub, and works as before. To finish the move:\n  suede move ${name} ${plan.target.path}`,
