@@ -3,7 +3,7 @@ import type { Flags } from './args.ts';
 import { askText, choose } from './ask.ts';
 import { bootstrapSteps, type Home } from './bootstrap.ts';
 import type { Context } from './context.ts';
-import type { Visibility } from './host.ts';
+import { agreeOnAccess, findKey, giveAccess, type NewPlace } from './key-access.ts';
 import { isUsable } from './locked-copy.ts';
 import { moveTo } from './move.ts';
 import { findMissingTools, REQUIRED_TOOLS } from './preflight.ts';
@@ -27,14 +27,35 @@ function validateDestination(name: string): string | undefined {
 	return existsSync(projectDir) ? `${tildify(projectDir)} already exists.` : undefined;
 }
 
-async function makeOnTangled(
+/** Sees that the repository can be made and that git can push to it, which may take a yes. Makes nothing. */
+async function prepareOnTangled(context: Context, owner: tangled.Login, name: string) {
+	const path = `${owner.handle}/${name}`;
+	const place: NewPlace = { owner, path, again: `suede new ${name} --owner ${owner.handle}` };
+	const key = await findKey(context, place);
+	await whileWorking('Asking Tangled whether the name is free', () =>
+		tangled.requireFree(context, owner, name)
+	);
+	await agreeOnAccess(context, place, key);
+	return { place, key };
+}
+
+/** Lets git in, and returns how the repository hashes. */
+async function openToGit(
 	context: Context,
-	owner: tangled.Login,
-	name: string,
-	visibility: Visibility
-) {
-	await tangled.requireFree(context, owner, name);
-	return tangled.createRepository(context, owner, name, visibility);
+	made: tangled.NewRepository,
+	{ place, key }: Awaited<ReturnType<typeof prepareOnTangled>>
+): Promise<string> {
+	try {
+		await giveAccess(context, place, key);
+		return await whileWorking('Asking Tangled how the repository hashes', () =>
+			tangled.objectFormatOfNew(made)
+		);
+	} catch (error) {
+		throw new Error(
+			`${(error as Error).message}\n\nNo project was made. To start over, delete the empty repository at:\n  ${tangled.settingsOf(made.path)}\nThen run this again:\n  ${place.again}`,
+			{ cause: error }
+		);
+	}
 }
 
 export async function runNew(context: Context, [given]: string[], flags: Flags): Promise<void> {
@@ -67,20 +88,23 @@ export async function runNew(context: Context, [given]: string[], flags: Flags):
 		options: VERSIONING_CHOICES
 	});
 	const place = await askPlace(context, offers, MISSING);
+	const onTangled =
+		place?.host === 'Tangled'
+			? { ...place, ...(await prepareOnTangled(context, place.owner, name)) }
+			: undefined;
 
 	const projectDir = projectDirFor(name);
 	const { tag, commit } = await whileWorking('Finding the latest suede release', () =>
 		resolveLatestTag(context.template)
 	);
 	const made =
-		place?.host === 'Tangled'
-			? await whileWorking('Creating the repository on Tangled', () =>
-					makeOnTangled(context, place.owner, name, place.visibility)
-				)
-			: undefined;
+		onTangled &&
+		(await whileWorking('Creating the repository on Tangled', () =>
+			tangled.createRepository(context, onTangled.owner, name, onTangled.visibility)
+		));
 	const home: Home = {
 		host: place?.host === 'GitHub' ? 'github' : 'tangled',
-		objectFormat: made?.objectFormat
+		objectFormat: made && (await openToGit(context, made, onTangled))
 	};
 	const version = defaultVersion(versioning);
 	const fields = { name, version, versioning, description, suedeTag: tag };

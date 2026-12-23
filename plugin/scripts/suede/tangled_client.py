@@ -449,11 +449,12 @@ class Client:
                 raise failure
             time.sleep(seconds)
 
-    def let_in(self, repository: Repository, did: str) -> None:
-        """Makes the account a collaborator, who may read and push."""
-        self.signed("POST", repository.knot, repository.did, "com.atproto.repo.createRecord", body={
+    def let_in(self, repository: Repository, did: str) -> Written:
+        """Makes the account a collaborator, who may read and push. `remove` takes that back."""
+        said = self.signed("POST", repository.knot, repository.did, "com.atproto.repo.createRecord", body={
             "repo": repository.did, "collection": COLLABORATOR, "rkey": did, "record": {
                 "$type": COLLABORATOR, "createdAt": timestamp()}})
+        return readable(lambda: Written(said["uri"], said["cid"]), repository.knot)
 
     def spaces(self, knot: str) -> List[str]:
         """The DIDs of the private repositories on a knot that this account may see."""

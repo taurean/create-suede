@@ -12,6 +12,9 @@ The folder stands for Tangled, and is made when it is new:
 
   offline            while there is a file of this name, Tangled cannot be reached
   offline-after-push the same from the next push over ssh on, once that push has landed
+  offline-after-invitation   the same from the next new collaborator on
+  useless-invitations        while there is one, git lets no collaborator in, only owners
+  no-removals        while there is one, no collaborator can be removed
   no-private-repos   while there is one, every knot is from before private repositories, as knot.old.example always is
   ci-refuses         how many more times the CI refuses to register a private repository
   requests           every request that was made, one per line: the DID of who made it or `-`, the verb, the host and the
@@ -46,6 +49,7 @@ organisation, which people sign in to as to their own. All are on the server pds
   tangled-services sign-in <handle> <folder>   puts a login of the account into a folder of logins, as a sign-in does
   tangled-services create <handle>/<name> [private]   a repository that the CI of spindle.example runs for
   tangled-services let-in <handle> <owner>/<name>     makes an account a collaborator
+  tangled-services put-key <file> [<handle> ...]      has the public key in the file on these accounts and on no other
   tangled-services expire <handle>   its access tokens end now, as they do after some minutes
   tangled-services end <handle>      its sessions end, as they do some days after a sign-in
   tangled-services page <address>    writes sign-in.html for the address of a sign-in, and prints where it is
@@ -559,8 +563,8 @@ class Services:
             if not found:
                 raise Refused(400, "RecordNotFound", "couldn't locate record: " + uri)
             return {"uri": uri, "cid": found["cid"], "value": found["value"]}
-        if collection == COLLABORATOR and who != repository["owner"]:
-            raise Refused(403, "Forbidden", "only the owner can add collaborators")
+        if collection == COLLABORATOR:
+            return self.collaborate(repository, who, what, uri, given)
         if collection not in (TICKET, COMMENT) or found and found["author"] != who:
             must_write(repository, who)
         if what == "createRecord" and found:
@@ -574,14 +578,29 @@ class Services:
         if "x-tngl-editor" in given["record"]:
             raise Refused(400, "InvalidRequest", "x-tngl-editor is the knot's to write")
         value = dict(given["record"], **{"x-tngl-editor": who})
-        if collection == COLLABORATOR:
-            repository["collaborators"].append(given["rkey"])
-        elif collection == LABEL:
+        if collection == LABEL:
             repository["labels"][given["rkey"]] = value["name"]
         else:
             held[name] = dict(found or {"author": who}, cid=cid(value), value=value)
         self.keep(repository)
         return {"uri": uri, "cid": cid(value), "x-tngl-change": digest([uri, value])[:40]}
+
+    def collaborate(self, repository, who, what, uri, given):
+        """The version of a collaborator's record comes from its address alone, because tests change the list by hand."""
+        if who != repository["owner"]:
+            raise Refused(403, "Forbidden", "only the owner can change collaborators")
+        version, others = cid(uri), [did for did in repository["collaborators"] if did != given["rkey"]]
+        if what == "deleteRecord":
+            if os.path.exists(self.path("no-removals")):
+                raise Refused(500, "InternalServerError", "the collaborator could not be removed")
+            if others == repository["collaborators"] or given["swapRecord"] != version:
+                raise Refused(409, "InvalidSwap", "%s is at another version" % uri)
+            self.keep(dict(repository, collaborators=others))
+            return {}
+        self.keep(dict(repository, collaborators=others + [given["rkey"]]))
+        if os.path.exists(self.path("offline-after-invitation")):
+            os.rename(self.path("offline-after-invitation"), self.path("offline"))
+        return {"uri": uri, "cid": version}
 
     # Rounds and CI
 
@@ -836,6 +855,13 @@ def main(words):
     elif (does, len(rest)) == ("let-in", 2):
         found = services.called(rest[1])
         services.keep(dict(found, collaborators=found["collaborators"] + [services.did(rest[0])]))
+    elif does == "put-key" and rest:
+        with open(rest[0]) as handle:
+            key = handle.read()
+        for each in services.accounts.values():
+            others = [held for held in each["keys"] if held.split()[:2] != key.split()[:2]]
+            each["keys"] = others + ([key] if each["handle"] in rest[1:] else [])
+        save(services.path("accounts.json"), services.accounts)
     else:
         sys.exit(__doc__)
 

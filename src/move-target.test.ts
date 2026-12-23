@@ -80,8 +80,8 @@ describe('whether a repository has room for a project', { tags: ['slow'] }, () =
 			{
 				...{ path: `studio.example/${basename(address)}`, url: '', address, owner: undefined },
 				...{
-					otherLogins: [],
 					isNew: false,
+					access: undefined,
 					visibility: 'public',
 					hasSpindle: true,
 					refs: (await refsAt(address)) as Map<string, string>

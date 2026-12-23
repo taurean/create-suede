@@ -2,16 +2,18 @@
 import json
 import os
 import shutil
+import subprocess
 import unittest
 from unittest import mock
 
-from suede import git_access, identity, tangled_client, tangled_session
-from tests.tangled import ADA, SUEDE, WithTangled, git, stand_in
+from suede import git_access, identity, tangled_client, tangled_login, tangled_session
+from suede.host_types import Offline
+from tests.tangled import ADA, STUDIO, SUEDE, WithTangled, git, stand_in
 
 SETTINGS = "https://tangled.org/ada.example/diary/settings/pipelines"
 
 
-class OnTangledTest(WithTangled):
+class AsThePerson(WithTangled):
     def setUp(self):
         super().setUp()
         self.patch(mock.patch.object(tangled_client, "DECLARED_AFTER", (0, 0)))
@@ -31,10 +33,12 @@ class OnTangledTest(WithTangled):
         stand_in.sign_in(self.folder, handle, os.path.join(self.base, "state", identity.SESSIONS, tangled_session.PERSON))
         stand_in.change_sessions(self.folder, handle, key="a key")
 
+
+class OnTangledTest(AsThePerson):
     def test_a_private_repository_is_private_and_has_ci_from_the_start(self):
         said = self.ask("create", "ada.example/diary", "--visibility", "private")
         self.assertEqual(said, {"path": "ada.example/diary", "url": "https://tangled.org/ada.example/diary",
-                                "ci_trouble": None, "let_in": []})
+                                "ci_trouble": None})
         made = self.made("diary")
         self.assertEqual((made["visibility"], made["declared"], made["leased"]), ("private", True, True))
         self.assertEqual(self.ask("look-up", "ada.example/diary"), {
@@ -73,21 +77,6 @@ class OnTangledTest(WithTangled):
         self.assertIsNotNone(self.made("diary"))
         self.assertIn("Run `suede login bob.example`",
                       self.refuses("create", "bob.example/diary", "--visibility", "private"))
-
-    def test_a_key_of_another_account_of_theirs_can_push_to_what_an_organisation_owns(self):
-        """git goes there with the person's ssh key, which is Ada's here."""
-        self.signs_in_to("studio.example")
-
-        def as_ada_may(folder):
-            owner = "studio.example" if "studio" in git(folder, "remote", "get-url", "origin") else "ada.example"
-            made = stand_in.Services(self.folder).called(owner + "/diary")
-            if ADA not in [made["owner"]] + made["collaborators"]:
-                raise git_access.Failure("no such repository", git_access.MISSING)
-        with mock.patch.object(git_access, "check_push", as_ada_may):
-            self.assertEqual(self.ask("create", "ada.example/diary", "--visibility", "private")["let_in"], [])
-            self.assertEqual(self.ask("create", "studio.example/diary", "--visibility", "private")["let_in"],
-                             ["ada.example"])
-        self.assertEqual(self.made("diary")["collaborators"], [], "an account that needs nothing got something")
 
     def test_a_login_that_ended_is_not_offered_and_without_any_it_says_what_to_run(self):
         self.signs_in_to("studio.example")
@@ -139,6 +128,100 @@ class OnTangledTest(WithTangled):
     def test_it_is_the_persons(self):
         self.assertIn("is for the person only", self.refused("on-tangled", "logins"))
         self.assertEqual(self.requests(), [])
+
+
+class KeyTest(AsThePerson):
+    """git goes to Tangled with the person's ssh key, which is Ada's unless a test says otherwise. `studio.example` is an
+    organisation that she is signed in to as well, and `diary` is its new private repository."""
+
+    def setUp(self):
+        super().setUp()
+        self.signs_in_to("studio.example")
+        self.key_on, self.asked, self.commands = {"ada.example"}, [], []
+        self.patch(mock.patch.object(tangled_login, "run_program", self.greets))
+        self.patch(mock.patch.object(git_access, "check_push", self.takes_the_key_as_adas))
+        stand_in.Services(self.folder).make(STUDIO, "diary", private=True)
+
+    def greets(self, command):
+        """What `ssh -T <handle>@tangled.org` says."""
+        handle = command[-1].partition("@")[0]
+        self.asked.append(handle)
+        self.commands.append(command)
+        if self.key_on is None:
+            raise subprocess.TimeoutExpired(command, 20)
+        said = "Hi @%s!" % handle if handle in self.key_on else "Permission denied (publickey)."
+        return subprocess.CompletedProcess(command, 0, said)
+
+    def takes_the_key_as_adas(self, _folder, address):
+        made = self.studios(address.rpartition("/")[2])
+        if ADA not in made["collaborators"]:
+            raise git_access.Failure("no such repository", git_access.MISSING)
+
+    def studios(self, name="diary"):
+        return stand_in.Services(self.folder).called("studio.example/" + name)
+
+    def let_in_ada(self):
+        return self.ask("let-in", "studio.example/diary", ADA)
+
+    def test_a_key_that_the_owner_has_is_asked_about_nowhere_else(self):
+        self.key_on = {"ada.example", "studio.example"}
+        self.assertEqual(self.ask("key-holder", "studio.example"), {"state": "owner"})
+        self.assertEqual(self.asked, ["studio.example"])
+
+    def test_the_other_account_that_has_it_is_named_though_its_login_is_the_oldest_and_has_ended(self):
+        self.signs_in_to("bob.example")
+        self.ends_login("ada.example")
+        self.refuses("login", "ada.example")
+        self.assertEqual(self.ask("key-holder", "studio.example"),
+                         {"state": "another", "account": {"handle": "ada.example", "did": ADA}})
+        self.assertEqual(self.asked, ["studio.example", "bob.example", "ada.example"])
+
+    def test_a_key_that_every_account_refuses_is_nobodys_and_without_an_answer_it_is_not_known(self):
+        self.key_on = set()
+        self.assertEqual(self.ask("key-holder", "studio.example"), {"state": "nobody"})
+        self.key_on, self.asked = None, []
+        self.assertEqual(self.ask("key-holder", "studio.example"), {"state": "unknown"})
+        self.assertEqual(self.asked, ["studio.example"])
+
+    def test_the_key_is_the_one_that_git_uses_in_the_project_and_never_suedes(self):
+        git(self.repo, "config", "core.sshCommand", "ssh -i ~/work")
+        with mock.patch.dict(os.environ):
+            os.environ.pop("GIT_SSH_COMMAND", None)
+            self.ask("key-holder", "ada.example", "--from", self.repo)
+            self.ask("key-holder", "ada.example")
+        in_project, without_one = [" ".join(command) for command in self.commands]
+        self.assertIn("ssh -i ~/work -o BatchMode=yes", in_project)
+        self.assertNotIn("~/work", without_one)
+        self.assertNotIn("suede-key", in_project + without_one)
+
+    def test_the_account_that_makes_the_push_work_stays_and_one_that_does_not_is_removed(self):
+        self.assertEqual(self.let_in_ada(), {"state": "added"})
+        self.assertEqual(self.studios()["collaborators"], [ADA])
+        with mock.patch.object(git_access, "check_push", side_effect=git_access.Failure("no", git_access.REFUSED)):
+            self.assertEqual(self.let_in_ada(), {"state": "removed"})
+        self.assertEqual(self.studios()["collaborators"], [])
+
+    def test_one_that_cannot_be_removed_is_said_to_be_there_still_with_the_reason(self):
+        with mock.patch.object(git_access, "check_push", side_effect=git_access.Failure("no", git_access.REFUSED)), \
+                mock.patch.object(tangled_client.Client, "remove", side_effect=Offline("the knot did not answer")):
+            self.assertEqual(self.let_in_ada(), {"state": "stuck", "why": "the knot did not answer"})
+        self.assertEqual(self.studios()["collaborators"], [ADA])
+
+    def test_it_stays_when_nobody_can_tell_whether_it_helped(self):
+        with mock.patch.object(git_access, "check_push", side_effect=git_access.Failure("no", git_access.UNKNOWN_HOST)):
+            self.assertEqual(self.let_in_ada(), {"state": "added"})
+        self.assertEqual(self.studios()["collaborators"], [ADA])
+
+    def test_a_key_of_two_accounts_that_git_counts_as_the_others_is_found_out_and_changes_nothing(self):
+        self.key_on = {"ada.example", "studio.example"}
+        self.assertEqual(self.ask("key-taken-as", "studio.example/diary"), {"handle": "ada.example", "did": ADA})
+        self.assertEqual(self.studios()["collaborators"], [])
+
+    def test_a_push_that_is_refused_for_a_passing_reason_names_nobody_and_is_not_tried_again(self):
+        self.key_on = {"studio.example"}
+        with mock.patch.object(git_access, "check_push", side_effect=git_access.Failure("no", git_access.REFUSED)) as push:
+            self.assertIsNone(self.ask("key-taken-as", "studio.example/diary"))
+        self.assertEqual((push.call_count, self.studios()["collaborators"]), (1, []))
 
 
 if __name__ == "__main__":

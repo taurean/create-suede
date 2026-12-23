@@ -20,8 +20,9 @@ import type { Context } from './context.ts';
 import { installedVersion } from './version.ts';
 
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
-const SUEDE = join(PACKAGE, 'src', 'bin', 'suede.ts');
 const STAND_INS = join(PACKAGE, 'tests', 'stand-ins');
+/** The settings of git for the scratch home folder, and for what a test asks git itself. */
+const GIT_SETTINGS = join(PACKAGE, 'src', 'scratch.gitconfig');
 
 /** Apple's `/usr/bin/git` looks the real one up again, and slowly, for each home folder that is new to it. */
 const GIT = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
@@ -35,7 +36,8 @@ interface Ran {
 }
 
 export function git(folder: string, ...args: string[]): string {
-	return execFileSync('git', args, { cwd: folder, encoding: 'utf8' }).trim();
+	const env = { ...process.env, GIT_CONFIG_GLOBAL: GIT_SETTINGS };
+	return execFileSync('git', args, { cwd: folder, encoding: 'utf8', env }).trim();
 }
 
 /** The address of each remote, by its name. */
@@ -51,6 +53,12 @@ export function write(path: string, text: string): void {
 
 /** Names the folder of a machine that is built once for a whole run of the tests, for each other one to copy. */
 export const BUILT_MACHINE = 'SUEDE_TEST_MACHINE';
+/** Names the program `suede` that is bundled once for a whole run of the tests. */
+export const BUILT_PROGRAM = 'SUEDE_TEST_PROGRAM';
+
+function bundled(): string {
+	return process.env[BUILT_PROGRAM] as string;
+}
 
 export class ScratchMachine {
 	readonly root = realpathSync(mkdtempSync(join(tmpdir(), 'suede-machine-')));
@@ -94,10 +102,7 @@ export class ScratchMachine {
 		write(join(lock, 'SOURCE'), `create-suede ${installedVersion()}\n`);
 		write(join(this.root, '.suede-root'), '');
 		write(join(this.home, 'Developer', '@home', 'projects.json'), '{}\n');
-		write(
-			join(this.home, '.gitconfig'),
-			'[user]\n\tname = Someone\n\temail = someone@example.com\n[init]\n\tdefaultBranch = main\n'
-		);
+		cpSync(GIT_SETTINGS, join(this.home, '.gitconfig'));
 		for (const folder of [this.github, this.programs]) mkdirSync(folder);
 		// The locked copy writes no bytecode. Without any, each start of it compiles all of Suede and, because Apple's
 		// Python keeps bytecode in the home folder, of the standard library too.
@@ -237,6 +242,11 @@ export class ScratchMachine {
 		writeFileSync(accounts, JSON.stringify(known));
 	}
 
+	/** Has Ada's ssh key on these accounts on Tangled, and on no other. */
+	putKeyOn(...handles: string[]): void {
+		this.askTangled('put-key', join(this.root, 'ada-key.pub'), ...handles);
+	}
+
 	/** Suede otherwise waits some seconds before it asks CI again about a private repository. */
 	asksCiAgainAtOnce(): void {
 		const path = join(this.root, 'usr/local/suede/plugin/scripts/suede/tangled_client.py');
@@ -279,7 +289,7 @@ export class ScratchMachine {
 		const runs = commands.map(async (args) => {
 			const { stdout, stderr } = await promisify(execFile)(
 				process.execPath,
-				[SUEDE, '--root', this.root, ...args],
+				[bundled(), '--root', this.root, ...args],
 				{ cwd: folder, env: this.environment }
 			);
 			return stdout + stderr;
@@ -289,12 +299,12 @@ export class ScratchMachine {
 
 	/** Runs `suede` where nobody can answer a question. */
 	suede(folder: string, ...args: string[]): Ran {
-		return this.run(folder, process.execPath, [SUEDE, '--root', this.root, ...args]);
+		return this.run(folder, process.execPath, [bundled(), '--root', this.root, ...args]);
 	}
 
 	/** Runs `suede` in a simulated terminal, and presses `keys`. */
 	inTerminal(folder: string, keys: string, ...args: string[]): Ran {
-		const command = [process.execPath, SUEDE, '--root', this.root, ...args];
+		const command = [process.execPath, bundled(), '--root', this.root, ...args];
 		return this.run(folder, join(STAND_INS, 'terminal'), ['--keys', keys, '--', ...command]);
 	}
 

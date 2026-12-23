@@ -97,8 +97,7 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 		const tarball = readdirSync(scratch).find((name) => name.endsWith('.tgz'));
 		execFileSync('tar', ['-xzf', join(scratch, tarball ?? ''), '-C', scratch]);
 		packed = join(scratch, 'package');
-		// As long as each test here has, because the tag's timeout does not hold for this.
-	}, 60_000);
+	});
 
 	afterAll(() => rmSync(scratch, { recursive: true, force: true }));
 

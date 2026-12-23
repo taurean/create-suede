@@ -43,13 +43,21 @@ export interface NewRepository {
 	path: string;
 	address: string;
 	url: string;
-	/** How it hashes, which the history that is pushed to it has to do too. */
-	objectFormat: string;
 	/** Why no CI runs for it yet, and what has it run; or null when it does. */
 	ciTrouble: string | null;
-	/** The person's other accounts that became collaborators, because their ssh key is not the owner's. */
-	letIn: string[];
 }
+
+/** Which account the person's ssh key is on. */
+export type KeyHolder =
+	| { state: 'owner' }
+	| { state: 'another'; account: Login }
+	/** None that they are signed in as. */
+	| { state: 'nobody' }
+	/** Tangled gave no clear answer. */
+	| { state: 'unknown' };
+
+/** What came of letting an account in. One that git did not need is removed again, or is `stuck` there. */
+export type LetIn = { state: 'added' } | { state: 'removed' } | { state: 'stuck'; why: string };
 
 async function ask<T>(context: Context, ...args: string[]): Promise<T> {
 	return JSON.parse(await askLocked(context, ['on-tangled', ...args])) as T;
@@ -140,7 +148,7 @@ export async function objectFormatOf(address: string): Promise<string> {
 	}
 }
 
-/** Makes an empty repository of the login's, with something to run its CI. */
+/** Makes an empty repository of the login's, with something to run its CI. Git may not be let in there yet. */
 export async function createRepository(
 	context: Context,
 	{ handle }: Login,
@@ -149,19 +157,48 @@ export async function createRepository(
 ): Promise<NewRepository> {
 	const path = `${handle}/${name}`;
 	const how = ['create', path, '--visibility', visibility];
-	const made = await ask<{ url: string; ci_trouble: string | null; let_in: string[] }>(
-		context,
-		...how
-	);
-	const { url, ci_trouble: ciTrouble, let_in: letIn } = made;
-	const address = addressOf(path);
-	const objectFormat = await objectFormatOf(address).catch((error: Error) => {
-		const trouble = ciTrouble === null ? '' : `\n${ciTrouble}`;
-		throw new Error(`Made ${url}, which is still empty. ${error.message}${trouble}`, {
-			cause: error
-		});
+	const made = await ask<{ url: string; ci_trouble: string | null }>(context, ...how);
+	return { path, address: addressOf(path), url: made.url, ciTrouble: made.ci_trouble };
+}
+
+/** How a repository that was just made hashes, which the history that is pushed to it has to do too. */
+export async function objectFormatOfNew({ address, url }: NewRepository): Promise<string> {
+	return objectFormatOf(address).catch((error: Error) => {
+		throw new Error(`Made ${url}, which is still empty. ${error.message}`, { cause: error });
 	});
-	return { path, address, url, objectFormat, ciTrouble, letIn };
+}
+
+/** The project whose git settings may name an ssh command of its own. */
+function from(checkout: string | undefined): string[] {
+	return checkout === undefined ? [] : ['--from', checkout];
+}
+
+/** Asks about the owner first, and about the person's other accounts only when the key is not on that one. */
+export async function keyHolder(
+	context: Context,
+	{ did }: Login,
+	checkout?: string
+): Promise<KeyHolder> {
+	return ask(context, 'key-holder', did, ...from(checkout));
+}
+
+/** The other account that has the key too, when git may not push to the owner's new repository; else null. */
+export async function keyTakenAs(
+	context: Context,
+	path: string,
+	checkout?: string
+): Promise<Login | null> {
+	return ask(context, 'key-taken-as', path, ...from(checkout));
+}
+
+/** Lets an account of the person's push, and takes that back when git still may not. */
+export async function letIn(
+	context: Context,
+	path: string,
+	{ did }: Login,
+	checkout?: string
+): Promise<LetIn> {
+	return ask(context, 'let-in', path, did, ...from(checkout));
 }
 
 /** Adds the repository to the project as `origin`, and pushes `main`. */

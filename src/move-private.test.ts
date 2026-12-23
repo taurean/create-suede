@@ -90,7 +90,7 @@ describe('moving a private project', { tags: ['slow'] }, () => {
 	it('goes to a new private repository of an organisation too, where Ada pushes with her own key, and says how to have CI run when that fails', () => {
 		mac.asksCiAgainAtOnce();
 		write(join(mac.tangled, 'ci-refuses'), '9');
-		const { code, said } = mac.inTerminal(cellar, 'enter,left,enter', 'move');
+		const { code, said } = mac.inTerminal(cellar, 'enter,left,enter,left,enter', 'move');
 		rmSync(join(mac.tangled, 'ci-refuses'));
 		expect(said).toMatch(
 			/● studio\.example\/cellar\n│ {2}○ ada\.example\/cellar\n│ {2}○ Another repository/
@@ -100,7 +100,10 @@ describe('moving a private project', { tags: ['slow'] }, () => {
 			/From +https:\/\/github\.com\/someone\/cellar\n +To +https:\/\/tangled\.org\/studio\.example\/cellar +private, and new\n/
 		);
 		expect(plan).toMatch(
-			/You +ada\.example may become a collaborator too, if your ssh key is not\s+studio\.example's/
+			/You +ada\.example, which has your ssh key, becomes one too if you say yes to that\n/
+		);
+		expect(said).toContain(
+			'Let ada.example read and push to studio.example/cellar? Your ssh key is on that'
 		);
 		expect(said).toContain('✓ Added ada.example as a collaborator, so that you can push with your');
 		expect(said).toMatch(/No CI runs for cellar yet: spindle\.tangled\.network does not see/);

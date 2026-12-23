@@ -221,13 +221,17 @@ describe('whose account on Tangled a new project goes to', { tags: ['slow'] }, (
 			/● Tangled, private, as studio\.example\n│ {2}○ Tangled, public, as studio\.example +anyone can see it\n│ {2}○ Tangled, private, as ada\.example\n│ {2}○ Tangled, public, as ada\.example +anyone can see it\n│ {2}○ GitHub, private\n│ {2}○ GitHub, public +anyone can see it\n│ {2}○ None +add a remote later/
 		);
 		expect(said).toContain('✓ Created https://tangled.org/ada.example/tide');
+		expect(said).not.toContain('read and push to');
+		expect(mac.onTangled('ada.example/tide', ({ collaborators }) => collaborators)).toEqual([
+			'did:plc:suede'
+		]);
 		expect([code, movedTo, made()]).toEqual([0, tide, ['ada.example.tide.json']]);
 		expect(visibilityOf('ada.example/tide')).toBe('private');
 	});
 
 	it('may be one whose name for it another account has too, but not one that has it itself', () => {
 		rmSync(tide, { recursive: true });
-		const publicly = pick('down,enter', 'tide');
+		const publicly = pick('down,enter,left,enter', 'tide');
 		expect(publicly.said).toContain('✓ Created https://tangled.org/studio.example/tide');
 		expect([publicly.code, visibilityOf('studio.example/tide')]).toEqual([0, 'public']);
 

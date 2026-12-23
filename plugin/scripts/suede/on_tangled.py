@@ -1,7 +1,9 @@
 """What `suede new` and `suede move` do on Tangled as the person, whose logins only the locked copy uses. The npm package
 runs `suede on-tangled <what>` and reads the JSON that it prints."""
+import contextlib
 import json
-from typing import List, Optional
+import tempfile
+from typing import Iterator, List, Optional, Tuple
 
 from . import cli, git_access, identity, tangled, tangled_client, tangled_login, tangled_session
 from .host_types import Failure, NoAccess, SignedOut
@@ -18,7 +20,7 @@ def logins(_args) -> dict:
     for login in tangled_session.logins():
         try:
             tangled.acting_did(login.did)
-            found.append({"handle": login.handle, "did": login.did})
+            found.append(_shown(login))
         except SignedOut as failure:
             ended = ended or failure
     if not found:
@@ -28,11 +30,22 @@ def logins(_args) -> dict:
 
 def login_of(args) -> dict:
     """The login of the account that the person named, which holds."""
-    held = next((each for each in tangled_session.logins() if args.owner in (each.did, each.handle)), None)
-    if not held:
-        raise _not_signed_in_as(args.owner)
+    held, _ = _owner_and_others(args.owner)
     tangled.acting_did(held.did)
-    return {"handle": held.handle, "did": held.did}
+    return _shown(held)
+
+
+def _owner_and_others(owner: str) -> Tuple[tangled_session.Login, List[tangled_session.Login]]:
+    """The person's login as the owner, and the rest of theirs."""
+    found = tangled_session.logins()
+    held = next((each for each in found if owner in (each.did, each.handle)), None)
+    if not held:
+        raise _not_signed_in_as(owner)
+    return held, [each for each in found if each is not held]
+
+
+def _shown(login: tangled_session.Login) -> dict:
+    return {"handle": login.handle, "did": login.did}
 
 
 def _not_signed_in_as(owner: str) -> SignedOut:
@@ -49,8 +62,7 @@ def look_up(args) -> Optional[dict]:
 
 
 def create(args) -> dict:
-    """`ci_trouble` says why no CI runs for a private repository yet, and what has it run. `let_in` names the person's
-    other accounts that became collaborators."""
+    """`ci_trouble` says why no CI runs for a private repository yet, and what has it run."""
     owner, _, name = args.repository.partition("/")
     client = tangled_client.Client(tangled_session.acting(owner))
     if owner not in (client.session.did, client.session.held()["handle"]):
@@ -63,26 +75,81 @@ def create(args) -> dict:
             client.declare(held)
         except Failure as failure:
             trouble = "%s. To have CI run, choose the spindle again at %s" % (failure, tangled.ci_settings(args.repository))
-    return {"path": args.repository, "url": "%s/%s" % (tangled.WEB, args.repository), "ci_trouble": trouble,
-            "let_in": _let_the_key_in(client, held, args.repository)}
+    return {"path": args.repository, "url": "%s/%s" % (tangled.WEB, args.repository), "ci_trouble": trouble}
 
 
-def _let_the_key_in(client: tangled_client.Client, held: tangled_client.Repository, path: str) -> List[str]:
-    """Git goes there with the person's ssh key, which may be on another account of theirs than the organisation's that
-    owns the repository. Makes those collaborators one by one, until git may push."""
-    let_in: List[str] = []
-    others = [login for login in tangled_session.logins() if login.did != client.session.did and not login.has_ended]
-    with tangled_login.project_at("git@tangled.org:" + path) as folder:
-        for login in others:
-            try:
-                git_access.check_push(folder)
-                break
-            except git_access.Failure as failure:
-                if failure.cause not in (git_access.REFUSED, git_access.MISSING):
-                    break  # the push that follows says it
-            client.let_in(held, login.did)
-            let_in.append(login.handle)
-    return let_in
+# The person's ssh key, which may be on another account of theirs than the owner's
+
+
+def key_holder(args) -> dict:
+    """Which account the key is on, as `state`: the `owner`, `another` of the person's, which `account` names, `nobody`
+    that they are signed in as, or `unknown`. A login that has ended counts, because the key shows whose the account is."""
+    owner, others = _owner_and_others(args.owner)
+    with _folder_to_ask_from(args) as folder:
+        ssh = _persons_ssh(folder)
+        is_owners = tangled_login.is_on_account(owner.handle, ssh)
+        if is_owners is False:
+            return _other_holder(others, ssh)
+    return {"state": "owner" if is_owners else "unknown"}
+
+
+def key_taken_as(args) -> Optional[dict]:
+    """For a new repository whose owner has the key: the account of the person's that has it too, when git may not push
+    and so may count the key as that one's. Without one it is None, and the push that follows says what is wrong."""
+    _, others = _owner_and_others(args.repository.split("/")[0])
+    if not others:
+        return None
+    with _folder_to_ask_from(args) as folder:
+        return _other_holder(others, _persons_ssh(folder)).get("account") \
+            if _push_is_refused(folder, args.repository) else None
+
+
+def let_in(args) -> dict:
+    """Makes an account that has the key a collaborator, and takes that back when git still may not push. `state` is
+    `added`, `removed`, or `stuck` when it could not be removed, for the reason in `why`. When git was not reached the
+    account stays, because it is not known whether that helped."""
+    client, repository = tangled.reached(args.repository)
+    written = client.let_in(repository.held, args.did)
+    with _folder_to_ask_from(args) as folder:
+        if not _push_is_refused(folder, args.repository):
+            return {"state": "added"}
+    try:
+        client.remove(repository.held, written)
+    except Failure as failure:
+        return {"state": "stuck", "why": str(failure)}
+    return {"state": "removed"}
+
+
+@contextlib.contextmanager
+def _folder_to_ask_from(args) -> Iterator[str]:
+    """The project, whose git settings may name an ssh command of its own, or an empty folder when there is none yet."""
+    if args.checkout:
+        yield args.checkout
+        return
+    with tempfile.TemporaryDirectory(prefix="suede-key-") as folder:
+        yield folder
+
+
+def _persons_ssh(folder: str) -> str:
+    return git_access.environment(folder)["GIT_SSH_COMMAND"]
+
+
+def _other_holder(others: List[tangled_session.Login], ssh: str) -> dict:
+    is_known = True
+    for login in others:
+        is_on = tangled_login.is_on_account(login.handle, ssh)
+        if is_on:
+            return {"state": "another", "account": _shown(login)}
+        is_known = is_known and is_on is False
+    return {"state": "nobody" if is_known else "unknown"}
+
+
+def _push_is_refused(folder: str, path: str) -> bool:
+    try:
+        git_access.check_push(folder, "git@tangled.org:" + path)
+    except git_access.Failure as failure:
+        return failure.cause in (git_access.REFUSED, git_access.MISSING)
+    return False
 
 
 def invite(args) -> dict:
@@ -131,16 +198,19 @@ def register(add) -> None:
     steps = add("on-tangled", cmd_on_tangled, "a step of `suede new` and `suede move`: ask or change Tangled").add_subparsers(
         dest="what", required=True)
     for name, does in (("logins", logins), ("login", login_of), ("look-up", look_up), ("create", create),
-                       ("invite", invite), ("pipeline", pipeline)):
+                       ("invite", invite), ("pipeline", pipeline), ("key-holder", key_holder),
+                       ("key-taken-as", key_taken_as), ("let-in", let_in)):
         step = steps.add_parser(name)
         step.set_defaults(does=does)
-        if does is login_of:
+        if does in (login_of, key_holder):
             step.add_argument("owner", help="Its handle or DID")
         elif does is not logins:
             step.add_argument("repository", help="<owner>/<name>, or its DID")
         if does is create:
             step.add_argument("--visibility", choices=("private", "public"), required=True)
-        if does is invite:
+        if does in (invite, let_in):
             step.add_argument("did")
+        if does in (key_holder, key_taken_as, let_in):
+            step.add_argument("--from", dest="checkout", metavar="CHECKOUT")
         if does is pipeline:
             step.add_argument("commit")
