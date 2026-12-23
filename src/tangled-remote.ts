@@ -58,6 +58,11 @@ export async function logins(context: Context): Promise<[Login, ...Login[]]> {
 	return (await ask<{ logins: [Login, ...Login[]] }>(context, 'logins')).logins;
 }
 
+/** The login of this account, which holds; or an error that says how to get it. */
+export async function loginOf(context: Context, handle: string): Promise<Login> {
+	return ask(context, 'login', handle);
+}
+
 /** `ada.example/demo`, or a DID, in an address or a page's link; undefined where neither is in it. */
 export function repositoryIn(text: string): string | undefined {
 	return isAddress(text) ? REPOSITORY.exec(text)?.[1] : undefined;
@@ -107,10 +112,19 @@ export async function refsAt(address: string): Promise<Map<string, string> | und
 	return new Map(pairs.map(([commit, ref]) => [ref, commit]));
 }
 
-/** Stops when git cannot connect, or when there is a repository of this name. */
-export async function requireFree({ handle }: Login, name: string): Promise<void> {
-	const address = addressOf(`${handle}/${name}`);
-	if (await refsAt(address)) throw new Error(`You already have ${handle}/${name} on Tangled`);
+/**
+ * Stops when git cannot connect, or when there is a repository of this name. The person's ssh key may be on another
+ * account of theirs, and git then does not show it a private one, so the login is asked too.
+ */
+export async function requireFree(
+	context: Context,
+	{ handle }: Login,
+	name: string
+): Promise<void> {
+	const path = `${handle}/${name}`;
+	if ((await refsAt(addressOf(path))) ?? (await lookUp(context, path))) {
+		throw new Error(`You already have ${path} on Tangled`);
+	}
 }
 
 /** Git itself says how an empty repository hashes, to whoever clones it. `tangled` does so only after a push. */
