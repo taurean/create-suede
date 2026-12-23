@@ -1,4 +1,4 @@
-/** For the tests: a folder that stands in for a Mac with Suede set up, and stand-ins for GitHub and Tangled. */
+/** For the tests: a folder that stands in for a Mac with Suede set up, and stand-ins for GitHub, Tangled and npm. */
 import { execFile, execFileSync, spawnSync } from 'node:child_process';
 import {
 	chmodSync,
@@ -53,6 +53,7 @@ export class ScratchMachine {
 	readonly home = join(this.root, 'home');
 	readonly github = join(this.root, 'github');
 	readonly tangled = join(this.root, 'tangled');
+	readonly npm = join(this.root, 'npm-registry');
 	/** Programs that stand in for the real ones, before the rest of PATH. */
 	readonly programs = join(this.root, 'programs');
 	/** The calls of the program `tangled`, which Suede does not use. There is no such file without one. */
@@ -97,6 +98,8 @@ export class ScratchMachine {
 			STAND_IN_GH: this.github,
 			STAND_IN_TANGLED: this.tangled,
 			SUEDE_STAND_IN_FOR_TANGLED: join(STAND_INS, 'tangled-services'),
+			STAND_IN_NPM: this.npm,
+			SUEDE_STAND_IN_FOR_NPM: join(STAND_INS, 'npm'),
 			GIT_CONFIG_COUNT: '1',
 			GIT_CONFIG_KEY_0: `url.${this.tangled}/knot/.insteadOf`,
 			GIT_CONFIG_VALUE_0: 'git@tangled.org:',

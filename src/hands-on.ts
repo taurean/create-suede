@@ -1,23 +1,36 @@
 /**
  * Sets a scratch Mac up for trying Suede by hand, with the package as npm would install it, both
- * accounts signed in to a Tangled that is a stand-in, and projects to try things on:
+ * accounts signed in to a Tangled that is a stand-in, and projects to try things on, with this one
+ * among them:
  *
  *   node src/hands-on.ts
  *
- * It prints where everything is and how to use it. Nothing of it reaches GitHub, Tangled or the
+ * It prints where everything is and how to use it. Nothing of it reaches GitHub, Tangled, npm or the
  * person's own files.
  */
 import { execFileSync } from 'node:child_process';
-import { chmodSync, mkdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { join } from 'node:path';
+import {
+	chmodSync,
+	cpSync,
+	existsSync,
+	mkdirSync,
+	rmSync,
+	symlinkSync,
+	writeFileSync
+} from 'node:fs';
+import { delimiter, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { git, ScratchMachine, write } from './scratch-machine.ts';
+import { installedVersion } from './version.ts';
 
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
 const WHO = ['-c', 'user.name=Someone', '-c', 'user.email=someone@example.com'];
 
 const mac = new ScratchMachine();
-const program = join(mac.root, 'package', 'dist', 'suede.mjs');
+const installed = join(mac.home, '.local/share/mise/installs/npm-create-suede/latest/node_modules');
+const program = join(installed, 'create-suede', 'dist', 'suede.mjs');
+/** While there is such a file, no origin takes a tag. */
+const refusesTags = join(mac.root, 'refuses-tags');
 
 /** A script in the scratch folder that runs `line` with the stand-ins in place. */
 function script(name: string, line: string): void {
@@ -31,17 +44,25 @@ function script(name: string, line: string): void {
 	chmodSync(path, 0o755);
 }
 
+/** Puts the present version on the stand-in for npm, and has the stand-in for mise install it. */
 function installPackage(): void {
-	const cache = { ...process.env, npm_config_cache: join(mac.root, 'npm') };
-	execFileSync('npm', ['pack', '--silent', '--pack-destination', mac.root], {
+	const version = installedVersion();
+	const tarball = join(mac.npm, 'tarballs', `create-suede-${version}.tgz`);
+	mkdirSync(join(mac.npm, 'tarballs'), { recursive: true });
+	execFileSync('npm', ['pack', '--silent', '--pack-destination', join(mac.npm, 'tarballs')], {
 		cwd: PACKAGE,
-		env: cache,
+		env: { ...process.env, npm_config_cache: join(mac.root, 'npm') },
 		stdio: ['ignore', 'ignore', 'inherit']
 	});
-	execFileSync('sh', ['-c', 'tar -xzf create-suede-*.tgz && rm create-suede-*.tgz'], {
-		cwd: mac.root
+	const released = { time: '2026-12-01T09:00:00.000Z', tarball, looks: 0, staged: false };
+	write(join(mac.npm, 'packages', 'create-suede.json'), JSON.stringify({ [version]: released }));
+	symlinkSync(join(PACKAGE, 'node_modules'), join(mac.npm, 'dependencies'));
+	execFileSync('mise', ['install', `npm:create-suede@${version}`], {
+		env: mac.environment,
+		stdio: ['ignore', 'ignore', 'inherit']
 	});
-	symlinkSync(join(PACKAGE, 'node_modules'), join(mac.root, 'package', 'node_modules'));
+	const path = [join(installed, '.bin'), mac.environment.PATH].join(delimiter);
+	mac.variables = { ...mac.variables, PATH: path };
 }
 
 function setUp(): void {
@@ -90,6 +111,60 @@ function addProjects(): void {
 	}
 }
 
+/** Merges a change for each of `subjects`, and gives the project an origin that can refuse tags. */
+function merge(checkout: string, name: string, ...subjects: string[]): void {
+	for (const subject of subjects)
+		git(checkout, 'commit', '--quiet', '--allow-empty', '-m', subject);
+	git(checkout, 'push', '--quiet', '--tags', 'origin', 'main');
+	const hook = join(mac.root, 'origins', `${name}.git`, 'hooks', 'update');
+	write(
+		hook,
+		`#!/bin/sh\ncase "$1" in refs/tags/*) [ ! -e '${refusesTags}' ] || { echo "Tags are protected here." >&2; exit 1; } ;; esac\n`
+	);
+	chmodSync(hook, 0o755);
+	mac.onGitHub(name, () => undefined);
+}
+
+/** This package as a project of its own, and one whose publish command only writes a line. */
+function addProjectsToPublish(): void {
+	const version = installedVersion();
+	const own = mac.project('create-suede');
+	const files = git(PACKAGE, 'ls-files', '--cached', '--others', '--exclude-standard').split('\n');
+	for (const file of files) {
+		const from = join(PACKAGE, file);
+		if (existsSync(from)) cpSync(from, join(own, file), { recursive: true });
+	}
+	git(own, 'add', '--all');
+	git(own, 'commit', '--quiet', '-m', `Everything up to ${version}`);
+	git(own, 'tag', version);
+	merge(
+		own,
+		'create-suede',
+		'Show the notes of a release (#101)',
+		'Say why a branch stays (#102)',
+		'Wait for CI only where it runs (#103)'
+	);
+	const publish = `echo "$SUEDE_RELEASE" >>'${join(mac.root, 'kiln-is-out')}'`;
+	const kiln = mac.project('kiln', {
+		'package.json': '{\n\t"name": "kiln",\n\t"version": "1.0.0"\n}\n',
+		'suede.json': JSON.stringify({ project: 'kiln', commands: { publish } }, null, '\t') + '\n'
+	});
+	git(kiln, 'tag', '1.0.0');
+	merge(kiln, 'kiln', 'Fire at 1200 degrees (#1)', 'Cool down slowly (#2)');
+	// The dependencies of this checkout, and any version of pnpm, because fetching either takes a network.
+	const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
+	mac.program(
+		'pnpm',
+		`if [ "$1" = install ]; then exec ln -s '${join(PACKAGE, 'node_modules')}' node_modules; fi
+export npm_config_manage_package_manager_versions=false pnpm_config_verify_deps_before_run=false
+exec '${pnpm}' "$@"`
+	);
+	write(
+		join(mac.home, '.zshrc'),
+		'# Loads a token as a password manager does.\nnpm() { NPM_TOKEN=scratch command npm "$@"; }\n'
+	);
+}
+
 function addRepositories(): void {
 	for (const name of ['larder', 'attic', 'dusty']) mac.makeForStudio(name);
 	for (const name of ['vault', 'chest']) mac.makeForStudio(name, { isPrivate: true });
@@ -111,6 +186,7 @@ setUp();
 mac.signInToTangled();
 addTemplate();
 addProjects();
+addProjectsToPublish();
 addRepositories();
 const suede = `'${process.execPath}' '${program}' --root '${mac.root}'`;
 const [offline, afterPush, noPrivate, ciRefuses] = [
@@ -131,7 +207,34 @@ script('let-suede-in', 'exec tangled-services let-in suede.example "studio.examp
 script('drop-network', `touch ${afterPush}`);
 script('refuse-private', `touch ${noPrivate}`);
 script('refuse-ci', `echo "\${1:-9}" >${ciRefuses}`);
-script('restore', `rm -f ${offline} ${afterPush} ${noPrivate} ${ciRefuses}`);
+const onNpm = (name: string) => `'${join(mac.npm, name)}'`;
+const locked = `'${join(mac.root, 'usr', 'local')}'`;
+const setCi = (state: string, projects: string) =>
+	`python3 - ${state} ${projects} <<'END'
+import json, sys
+for name in sys.argv[2:]:
+    path = "${mac.github}/projects/%s.json" % name
+    data = json.load(open(path))
+    data["checks"] = sys.argv[1]
+    json.dump(data, open(path, "w"))
+END`;
+script('npm-refuses-sign-in', `touch ${onNpm('refuse-sign-in')}`);
+script('npm-loses-answer', `touch ${onNpm('lose-answer')}`);
+script('npm-is-slow', `echo "\${1:-20}" >${onNpm('slow')}`);
+script('npm-is-offline', `touch ${onNpm('offline')}`);
+script('npm-only-stages', `touch ${onNpm('stage-only')}`);
+script('npm-approve', 'exec npm on-the-website approve "$1"');
+script('dismiss-password', `chmod 555 ${locked}`);
+script('refuse-tags', `touch '${refusesTags}'`);
+script('ci-runs', setCi('PENDING', '"$1"'));
+script('ci-is-red', setCi('FAILURE', '"$1"'));
+script(
+	'restore',
+	`rm -f ${offline} ${afterPush} ${noPrivate} ${ciRefuses} '${refusesTags}' \\
+	${['refuse-sign-in', 'lose-answer', 'slow', 'offline', 'stage-only'].map(onNpm).join(' ')}
+chmod 755 ${locked}
+${setCi('SUCCESS', 'create-suede kiln')}`
+);
 script('choose-spindle', change('data["declared"] = True'));
 script('ci-says', change('data["commits"][sys.argv[3]] = sys.argv[2]'));
 
@@ -146,6 +249,16 @@ What goes wrong on Tangled, until ./restore ends all of it:
   ./drop-network                    it cannot be reached any more once the next push has landed
   ./refuse-private                  its servers cannot hold private repositories
   ./refuse-ci [times]               its CI refuses to register a private repository, 9 times unless you say otherwise
+
+What goes wrong with a release, until ./restore ends all of it:
+  ./npm-refuses-sign-in             you do not approve the sign-in to npm
+  ./npm-loses-answer                npm takes the next version, and the connection drops before it says so
+  ./npm-is-slow [looks]             npm shows a new version only after 20 looks unless you say otherwise, 5 a second
+  ./npm-is-offline                  npm cannot be reached
+  ./npm-only-stages                 npm holds a new version until you ./npm-approve <version>
+  ./dismiss-password                you do not give your Mac password, so the lock step fails
+  ./refuse-tags                     no origin takes a tag
+  ./ci-runs <project>, ./ci-is-red <project>    CI on main of create-suede or kiln
 
 What people do on Tangled:
   ./sign-in <handle>                you sign in to one more account, such as studio.example, without a browser
@@ -166,6 +279,8 @@ Projects, all on GitHub, in ${join(mac.home, 'Developer')}:
   pantry    public, 2 pull requests, 19 issues, a tag, an edited README.md and an untracked .DS_Store
   shed      public, a tag, nothing open
   cellar    private, a tag, nothing open
+  create-suede    this package, ${installedVersion()} tagged, on npm and installed with mise; 3 changes since; its real publish command
+  kiln      1.0.0 tagged, 2 changes since; its publish command writes the version to ${join(mac.root, 'kiln-is-out')}
 
 Repositories on Tangled of the organisation studio.example, in which you may push:
   larder    public, empty, and Suede may push

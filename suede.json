@@ -7,7 +7,8 @@
 		"test_scoped": "python3 .suede/test-scoped.py {files}",
 		"test_all": "pnpm test && python3 tests/run.py",
 		"list_tests": "python3 tests/run.py --list {tree}",
-		"build": "pnpm build"
+		"build": "pnpm build",
+		"publish": "pnpm --silent put-out"
 	},
 	"budgets": {
 		"test_all_seconds": 120,
@@ -29,6 +30,7 @@
 		"pnpm-lock.yaml",
 		"pnpm-workspace.yaml",
 		".npmrc",
+		"scripts/**",
 		"tsdown.config.ts",
 		"CLAUDE.md",
 		"src/remove-work.ts",

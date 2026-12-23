@@ -1,0 +1,35 @@
+#!/bin/sh
+# A stand-in for `mise`, which installs create-suede from the stand-in for `npm` beside it. Like mise, it keeps each
+# version in a folder of its own and moves the link `latest`:
+#
+#   mise install npm:create-suede@<version>
+#   mise exec npm:create-suede@<version> -- <command>
+#
+# It lies in $HOME/.local/share/mise. A `suede` that it installed acts on the scratch Mac that HOME lies in.
+set -eu
+
+case "${1-}" in
+--help | -h | '')
+	sed -n '2,/^set/s/^# \{0,1\}//p' "$0"
+	exit ;;
+esac
+verb=$1 tool=${2-}
+version=${tool#npm:create-suede@}
+if [ "$version" = "$tool" ] || { [ "$verb" != install ] && [ "$verb" != exec ]; }; then
+	echo "stand-in mise: nobody makes the call \`mise $*\`" >&2
+	exit 1
+fi
+installs="$HOME/.local/share/mise/installs/npm-create-suede"
+if [ ! -d "$installs/$version" ]; then
+	"$(dirname "$0")/npm" install "--prefix=$installs/$version" "create-suede@$version" >/dev/null || {
+		echo "mise ERROR Failed to install npm:create-suede@$version" >&2
+		exit 1
+	}
+	ln -sfn "$version" "$installs/latest"
+	echo "mise npm:create-suede@$version ✓ installed"
+elif [ "$verb" = install ]; then
+	echo "mise all tools are installed"
+fi
+[ "$verb" = exec ] || exit 0
+shift 3
+PATH="$installs/$version/node_modules/.bin:$PATH" exec "$@"
