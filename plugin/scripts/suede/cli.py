@@ -1737,7 +1737,7 @@ def merge(args, automatic: bool) -> Tuple[str, host.PullRequest]:
             update_task(key, status="merged", merged=int(time.time()))
     end_builders(project, task, lib.main_checkout(root))
     ci = ci_interval(checks_run)
-    lib.log_event("merged", url=pr.url, project=project, tier=tier, automatic=automatic, base_sha=base_sha,
+    lib.log_event("merged", url=pr.url, project=project, task=task, tier=tier, automatic=automatic, base_sha=base_sha,
                   night=tonight and tonight["id"], ci_started=ci and ci[0], ci_seconds=ci and ci[1] - ci[0],
                   **ledger.reference(pr))
     how = "automatically, " + tier if automatic else "on your say-so"
