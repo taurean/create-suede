@@ -8,6 +8,7 @@ import {
 	mkdtempSync,
 	readFileSync,
 	realpathSync,
+	renameSync,
 	rmSync,
 	writeFileSync
 } from 'node:fs';
@@ -48,6 +49,9 @@ export function write(path: string, text: string): void {
 	writeFileSync(path, text);
 }
 
+/** Names the folder of a machine that is built once for a whole run of the tests, for each other one to copy. */
+export const BUILT_MACHINE = 'SUEDE_TEST_MACHINE';
+
 export class ScratchMachine {
 	readonly root = realpathSync(mkdtempSync(join(tmpdir(), 'suede-machine-')));
 	readonly home = join(this.root, 'home');
@@ -66,6 +70,23 @@ export class ScratchMachine {
 	variables: Record<string, string> = {};
 
 	constructor() {
+		const built = process.env[BUILT_MACHINE];
+		if (built === undefined) this.build();
+		else this.copy(built);
+		// No Claude session is open, and a test never starts the real program.
+		this.program('claude', "echo '[]'");
+		this.program('tangled', `echo "$@" >>'${this.tangledCalls}'\nexit 1`);
+	}
+
+	/** Takes what another machine has just built. Its bytecode counts only while the times of the files stay. */
+	private copy(built: string): void {
+		cpSync(built, this.root, { recursive: true, preserveTimestamps: true, verbatimSymlinks: true });
+		// Apple's Python keeps it in the home folder, by the full path of each file.
+		const kept = join(this.home, 'Library', 'Caches', 'com.apple.python');
+		if (existsSync(join(kept, built))) renameSync(join(kept, built), join(kept, this.root));
+	}
+
+	private build(): void {
 		const lock = join(this.root, 'usr', 'local', 'suede');
 		for (const folder of ['bin', 'plugin', 'machine', 'policy', 'templates']) {
 			cpSync(join(PACKAGE, folder), join(lock, folder), { recursive: true });
@@ -84,9 +105,6 @@ export class ScratchMachine {
 			env: { HOME: this.home, PYTHONPATH: join(lock, 'plugin', 'scripts') },
 			stdio: ['ignore', 'ignore', 'pipe']
 		});
-		// No Claude session is open, and a test never starts the real program.
-		this.program('claude', "echo '[]'");
-		this.program('tangled', `echo "$@" >>'${this.tangledCalls}'\nexit 1`);
 	}
 
 	get environment(): NodeJS.ProcessEnv {
