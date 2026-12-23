@@ -197,6 +197,29 @@ class PatienceTest(ScratchRepo):
         with open(alive) as handle, self.assertRaises(ProcessLookupError):
             os.kill(int(handle.read()), 0)
 
+    def helper_of_a_stalled_fetch(self, on_stop):
+        """Its process id, once the fetch was given up. `on_stop` is what it does when it is told to stop."""
+        started = os.path.join(os.path.dirname(self.repo), "started")
+        self.upload_pack('sh -c \'trap "%s" TERM; echo $$ > "%s"; for _ in $(seq 3000); do sleep 0.01; done\' &\n'
+                         'while [ ! -s "%s" ]; do sleep 0.01; done\n'
+                         'git upload-pack "$@" | head -c 100\nexec sleep 30\n' % (on_stop, started, started))
+        with mock.patch.multiple(git_access, STALL_SECONDS=0.05, ANSWER_SECONDS=5), \
+                self.assertRaises(git_access.Failure):
+            git_access.run(["fetch", "origin", "main"], self.repo)
+        with open(started) as handle:
+            return int(handle.read())
+
+    def test_a_helper_that_tidies_up_after_git_has_ended_is_waited_for(self):
+        tidied = os.path.join(os.path.dirname(self.repo), "tidied")
+        helper = self.helper_of_a_stalled_fetch("sleep 0.05; touch %s; exit" % tidied)
+        self.assertTrue(os.path.exists(tidied), "the fetch was over before its helper had tidied up")
+        self.assertRaises(ProcessLookupError, os.kill, helper, 0)
+
+    def test_a_helper_that_does_not_stop_when_told_to_is_killed(self):
+        with mock.patch.object(git_access, "STOPPING_SECONDS", 0.05):
+            helper = self.helper_of_a_stalled_fetch("")
+        self.assertRaises(ProcessLookupError, os.kill, helper, 0)
+
     def test_a_hook_that_is_silent_for_longer_does_not_stop_the_push(self):
         hook = os.path.join(self.repo, ".git", "hooks", "pre-push")
         running, ends = hook + ".running", hook + ".ends"

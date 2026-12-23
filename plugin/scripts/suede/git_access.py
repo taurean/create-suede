@@ -7,7 +7,7 @@ import shlex
 import signal
 import subprocess
 import tempfile
-from time import monotonic
+from time import monotonic, sleep
 from typing import Dict, List, Optional, Tuple
 
 from . import host_choice, host_types, identity, lib
@@ -22,6 +22,8 @@ STALL_SECONDS = 60
 HOOK_SECONDS = 600
 TICK = 0.02
 STOPPING_SECONDS = 2
+# What is killed ends at once, but answers until it is reaped, and in some containers nothing reaps an orphan.
+KILLED_SECONDS = 10
 SCHEME = re.compile(r"(\w+)://")
 WEB_HOST = re.compile(r"https?://([^/@]+@)?([^/:]+)(:\d+)?/")
 # Tangled's own knots answer ssh under its name.
@@ -241,7 +243,7 @@ class _Attempt:
         finally:
             if process.poll() is None:
                 _stop(process)
-            self.code = process.returncode
+            self.code = process.wait()
 
     def watch(self, process: subprocess.Popen, stall: float) -> Optional[float]:
         seen, since = 0, monotonic()
@@ -287,10 +289,22 @@ class _Attempt:
 
 
 def _stop(process: subprocess.Popen) -> None:
-    """Git gets a moment to remove its lock files."""
-    os.killpg(process.pid, signal.SIGTERM)
+    """Returns once git and all that it started have ended. They get a moment to tidy up, git its lock files."""
+    for order, seconds in ((signal.SIGTERM, STOPPING_SECONDS), (signal.SIGKILL, KILLED_SECONDS)):
+        _signal_group(process, order)
+        since = monotonic()
+        while monotonic() - since < seconds:
+            if not _signal_group(process, 0):
+                return
+            sleep(TICK)
+
+
+def _signal_group(process: subprocess.Popen, number: int) -> bool:
+    """Whether any of git's process group was left to get it."""
+    # Until git is reaped, it counts as one of the group.
+    process.poll()
     try:
-        process.wait(STOPPING_SECONDS)
-    except subprocess.TimeoutExpired:
-        os.killpg(process.pid, signal.SIGKILL)
-        process.wait()
+        os.killpg(process.pid, number)
+        return True
+    except (ProcessLookupError, PermissionError):  # macOS refuses when all that is left has ended
+        return False
