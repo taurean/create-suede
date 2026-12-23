@@ -150,6 +150,8 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 		const elsewhere = join(scratch, 'elsewhere');
 		const env = {
 			...process.env,
+			// A test that runs in the process of a Claude session acts as the person too.
+			SUEDE_ACTS_AS: undefined,
 			PATH: `${programs}:${join(REPOSITORY, 'tests/stand-ins')}:${process.env.PATH}`,
 			STAND_IN_GH: github,
 			HOME: elsewhere,
