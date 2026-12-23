@@ -834,12 +834,21 @@ def ci_settings(path: str) -> str:
     return "%s/%s/settings/pipelines" % (WEB, path)
 
 
+def _frames(root: str, check: Check) -> List[dict]:
+    pipeline = check.link.split("/pipelines/")[1].split("/")[0]
+    return _client(root).log(_repository(root).held, pipeline, check.name)
+
+
+def _printed(frames: List[dict], step: dict) -> List[str]:
+    return "".join(frame["content"] for frame in frames
+                   if frame["step"] == step["step"] and "stream" in frame).splitlines()
+
+
 def failed_log(root: str, check: Check, most: int) -> str:
     """The step that failed: its name, at most the last `most` lines that it printed, and how it ended. What the machine
     and the other steps printed is left out. Steps can overlap: Tangled offers a debug shell before the failed one
     ends."""
-    pipeline = check.link.split("/pipelines/")[1].split("/")[0]
-    log = _read(_failed_step, _client(root).log(_repository(root).held, pipeline, check.name), most)
+    log = _read(_failed_step, _frames(root, check), most)
     if log is None:
         raise Failure("none of its steps failed: " + check.link)
     return log
@@ -853,8 +862,7 @@ def _failed_step(frames: List[dict], most: int) -> Optional[str]:
                   next((step for step in started if step["step"] not in ends), None))
     if not failed:
         return None
-    printed = "".join(frame["content"] for frame in frames if frame["step"] == failed["step"] and "stream" in frame)
-    lines = printed.splitlines()
+    lines = _printed(frames, failed)
     left_out = ["(%d lines left out)" % (len(lines) - most)] if len(lines) > most else []
     how = "failed" if failed["step"] in ends else "did not end"
     return "\n".join(["\u25b8 " + failed["content"]] + left_out + lines[-most:]
