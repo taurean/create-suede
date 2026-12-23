@@ -112,7 +112,7 @@ describe('putting create-suede out', { tags: ['slow'] }, () => {
 		return existsSync(source) ? readFileSync(source, 'utf8').trim() : 'nothing';
 	}
 
-	it('publishes with the token that the shell loads, once, and finishes after a refused sign-in and a missing Mac password', () => {
+	it('publishes with the token that the shell loads, once, and finishes after a refused sign-in, a slow npm and a missing Mac password', () => {
 		writeFileSync(onNpm('refuse-sign-in'), '');
 		const refused = putOut();
 		expect(refused.code).toBe(1);
@@ -123,8 +123,10 @@ describe('putting create-suede out', { tags: ['slow'] }, () => {
 
 		const noPassword = join(root, 'no-password');
 		writeFileSync(noPassword, '');
+		writeFileSync(onNpm('slow'), '2');
 		const unlocked = putOut();
 		expect(unlocked.code).toBe(1);
+		expect(unlocked.said).toContain('npm has 1.1.0, but does not show it yet. Waiting…');
 		expect(unlocked.said).toMatch(/not locked\. Locking it takes your Mac password\.\n$/);
 		expect(unlocked.said).not.toContain('Run the same command');
 		expect(locked()).toBe('nothing');
@@ -138,15 +140,13 @@ describe('putting create-suede out', { tags: ['slow'] }, () => {
 		expect(published()).toBe(2);
 	});
 
-	it('goes on after the connection dropped just when npm had taken it, and waits until npm shows it', () => {
+	it('goes on after the connection dropped just when npm had taken it, and does not publish again', () => {
 		writeFileSync(onNpm('lose-answer'), '');
-		writeFileSync(onNpm('slow'), '2');
 		const first = putOut();
 		expect(first.code).toBe(1);
 		expect(first.said).toMatch(/✗ npm could not be reached, or the connection dropped\.\n$/);
-		const { code, said } = putOut();
-		expect(code).toBe(0);
-		expect(said).toContain('npm has 1.1.0, but does not show it yet. Waiting…');
+		expect(putOut()).toMatchObject({ code: 0 });
+		expect(published()).toBe(1);
 		expect(locked()).toBe('create-suede 1.1.0');
 	});
 
