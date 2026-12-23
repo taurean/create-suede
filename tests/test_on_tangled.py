@@ -98,6 +98,17 @@ class OnTangledTest(WithTangled):
         shutil.rmtree(os.path.join(self.base, "state", identity.SESSIONS, tangled_session.PERSON))
         self.assertIn("you are not signed in to Tangled. Run `suede login <handle>`", self.refuses("logins"))
 
+    def test_an_account_that_is_named_holds_or_the_refusal_names_it_and_no_other(self):
+        self.assertIn("you are not signed in as @bob.example. Run `suede login bob.example`",
+                      self.refuses("login", "bob.example"))
+        self.signs_in_to("studio.example")
+        self.ends_login("studio.example")
+        self.assertEqual(self.ask("login", "ada.example"), {"handle": "ada.example", "did": ADA})
+        self.assertIn("the login of @studio.example on Tangled has ended. Run `suede login studio.example`",
+                      self.refuses("login", "studio.example"))
+        self.ends_login("ada.example")
+        self.assertIn("Run `suede login bob.example`", self.refuses("login", "bob.example"))
+
     def test_one_that_the_person_may_not_see_is_not_found(self):
         services = stand_in.Services(self.folder)
         services.make(stand_in.STUDIO, "vault", private=True)

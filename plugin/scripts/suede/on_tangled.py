@@ -26,6 +26,19 @@ def logins(_args) -> dict:
     return {"logins": found}
 
 
+def login_of(args) -> dict:
+    """The login of the account that the person named, which holds."""
+    held = next((each for each in tangled_session.logins() if args.owner in (each.did, each.handle)), None)
+    if not held:
+        raise _not_signed_in_as(args.owner)
+    tangled.acting_did(held.did)
+    return {"handle": held.handle, "did": held.did}
+
+
+def _not_signed_in_as(owner: str) -> SignedOut:
+    return SignedOut("you are not signed in as @%s. Run `suede login %s`" % (owner, owner))
+
+
 def look_up(args) -> Optional[dict]:
     try:
         _, repository = tangled.reached(args.repository)
@@ -41,7 +54,7 @@ def create(args) -> dict:
     owner, _, name = args.repository.partition("/")
     client = tangled_client.Client(tangled_session.acting(owner))
     if owner not in (client.session.did, client.session.held()["handle"]):
-        raise SignedOut("you are not signed in as @%s. Run `suede login %s`" % (owner, owner))
+        raise _not_signed_in_as(owner)
     held = client.create(tangled_client.KNOT, name, args.visibility == "private", SPINDLE)
     trouble = None
     if held.is_private:
@@ -117,11 +130,13 @@ def cmd_on_tangled(args) -> None:
 def register(add) -> None:
     steps = add("on-tangled", cmd_on_tangled, "a step of `suede new` and `suede move`: ask or change Tangled").add_subparsers(
         dest="what", required=True)
-    for name, does in (("logins", logins), ("look-up", look_up), ("create", create), ("invite", invite),
-                       ("pipeline", pipeline)):
+    for name, does in (("logins", logins), ("login", login_of), ("look-up", look_up), ("create", create),
+                       ("invite", invite), ("pipeline", pipeline)):
         step = steps.add_parser(name)
         step.set_defaults(does=does)
-        if does is not logins:
+        if does is login_of:
+            step.add_argument("owner", help="Its handle or DID")
+        elif does is not logins:
             step.add_argument("repository", help="<owner>/<name>, or its DID")
         if does is create:
             step.add_argument("--visibility", choices=("private", "public"), required=True)

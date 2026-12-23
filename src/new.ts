@@ -7,7 +7,7 @@ import type { Visibility } from './host.ts';
 import { isUsable } from './locked-copy.ts';
 import { moveTo } from './move.ts';
 import { findMissingTools, REQUIRED_TOOLS } from './preflight.ts';
-import { addOnGitHub, askPlace, fillOnTangled, offeredHosts, readHost } from './new-repository.ts';
+import { addOnGitHub, askPlace, everyOffer, fillOnTangled, readOffers } from './new-repository.ts';
 import { projectDirFor, validateProjectName } from './project-name.ts';
 import { readOverview } from './projects.ts';
 import { sayDone, tildify, whileWorking, wordmark } from './style.ts';
@@ -27,10 +27,14 @@ function validateDestination(name: string): string | undefined {
 	return existsSync(projectDir) ? `${tildify(projectDir)} already exists.` : undefined;
 }
 
-async function makeOnTangled(context: Context, name: string, visibility: Visibility) {
-	const [login] = await tangled.logins(context);
-	await tangled.requireFree(login, name);
-	return tangled.createRepository(context, login, name, visibility);
+async function makeOnTangled(
+	context: Context,
+	owner: tangled.Login,
+	name: string,
+	visibility: Visibility
+) {
+	await tangled.requireFree(context, owner, name);
+	return tangled.createRepository(context, owner, name, visibility);
 }
 
 export async function runNew(context: Context, [given]: string[], flags: Flags): Promise<void> {
@@ -41,9 +45,9 @@ export async function runNew(context: Context, [given]: string[], flags: Flags):
 	}
 	const problem = given === undefined ? undefined : validateDestination(given);
 	if (problem) throw new Error(problem);
-	const host = await readHost(context, flags);
+	const named = await readOffers(context, flags);
 	if (context.canAsk) console.log(`\n${wordmark()}\n`);
-	const hosts = host ? [host] : await offeredHosts(context);
+	const offers = named ?? (await everyOffer(context));
 
 	const name =
 		given ??
@@ -62,7 +66,7 @@ export async function runNew(context: Context, [given]: string[], flags: Flags):
 		missing: MISSING,
 		options: VERSIONING_CHOICES
 	});
-	const place = await askPlace(context, hosts, MISSING);
+	const place = await askPlace(context, offers, MISSING);
 
 	const projectDir = projectDirFor(name);
 	const { tag, commit } = await whileWorking('Finding the latest suede release', () =>
@@ -71,7 +75,7 @@ export async function runNew(context: Context, [given]: string[], flags: Flags):
 	const made =
 		place?.host === 'Tangled'
 			? await whileWorking('Creating the repository on Tangled', () =>
-					makeOnTangled(context, name, place.visibility)
+					makeOnTangled(context, place.owner, name, place.visibility)
 				)
 			: undefined;
 	const home: Home = {
