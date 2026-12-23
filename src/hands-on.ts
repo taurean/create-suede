@@ -198,9 +198,12 @@ addProjects();
 addProjectsToPublish();
 addRepositories();
 const suede = `'${process.execPath}' '${program}' --root '${mac.root}'`;
-const [offline, afterPush, noPrivate, ciRefuses] = [
+const [offline, afterPush, afterInvitation, useless, noRemovals, noPrivate, ciRefuses] = [
 	'offline',
 	'offline-after-push',
+	'offline-after-invitation',
+	'useless-invitations',
+	'no-removals',
 	'no-private-repos',
 	'ci-refuses'
 ].map((name) => `'${join(mac.tangled, name)}'`);
@@ -214,6 +217,10 @@ script('run', 'exec "$@"');
 script('sign-in', `exec tangled-services sign-in "$1" '${mac.loginsOf('person')}'`);
 script('let-suede-in', 'exec tangled-services let-in suede.example "studio.example/$1"');
 script('drop-network', `touch ${afterPush}`);
+script('drop-network-after-invitation', `touch ${afterInvitation}`);
+script('make-invitations-useless', `touch ${useless}`);
+script('refuse-removals', `touch ${noRemovals}`);
+script('put-key-on', `exec tangled-services put-key '${join(mac.root, 'ada-key.pub')}' "$@"`);
 script('refuse-private', `touch ${noPrivate}`);
 script('refuse-ci', `echo "\${1:-9}" >${ciRefuses}`);
 const onNpm = (name: string) => `'${join(mac.npm, name)}'`;
@@ -239,7 +246,7 @@ script('ci-runs', setCi('PENDING', '"$1"'));
 script('ci-is-red', setCi('FAILURE', '"$1"'));
 script(
 	'restore',
-	`rm -f ${offline} ${afterPush} ${noPrivate} ${ciRefuses} '${refusesTags}' \\
+	`rm -f ${offline} ${afterPush} ${afterInvitation} ${useless} ${noRemovals} ${noPrivate} ${ciRefuses} '${refusesTags}' \\
 	${['refuse-sign-in', 'lose-answer', 'slow', 'offline', 'stage-only'].map(onNpm).join(' ')}
 chmod 755 ${locked}
 ${setCi('SUCCESS', 'create-suede kiln')}`
@@ -256,6 +263,9 @@ console.log(`Everything is in ${mac.root}
 
 What goes wrong on Tangled, until ./restore ends all of it:
   ./drop-network                    it cannot be reached any more once the next push has landed
+  ./drop-network-after-invitation   the same once the next collaborator was added
+  ./make-invitations-useless        git lets only owners push, so an account that you let in still may not
+  ./refuse-removals                 it removes no collaborator
   ./refuse-private                  its servers cannot hold private repositories
   ./refuse-ci [times]               its CI refuses to register a private repository, 9 times unless you say otherwise
 
@@ -271,11 +281,12 @@ What goes wrong with a release, until ./restore ends all of it:
 
 What people do on Tangled:
   ./sign-in <handle>                you sign in to one more account, such as studio.example, without a browser
+  ./put-key-on [handle ...]         your ssh key is on these accounts from now on and on no other; none without a handle
   ./let-suede-in <name>             studio.example lets Suede push to studio.example/<name>
   ./choose-spindle <owner>/<name>   the owner chooses the spindle again, so that CI knows a private repository
   ./ci-says <owner>/<name> failed <commit>    what CI says of a commit from now on
 
-Your login is ada.example, and suede.example is Suede's. Each ends on its own only after days:
+Your login is ada.example, which has your ssh key, and suede.example is Suede's. Each ends on its own only after days:
   ./run tangled-services expire <handle>      its access token ends, as it does after some minutes; Suede gets a new one
   ./run tangled-services end <handle>         the login ends, and has to be made again
 
