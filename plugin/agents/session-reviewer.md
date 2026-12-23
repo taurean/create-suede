@@ -53,6 +53,6 @@ The title starts with `Session review: `. The body has, in this order:
 - `## Evidence`: the numbers from the record.
 - `## Again`: how likely it is to recur, and why.
 - `## Proposed change`
-- `## For a night`: one bullet for each of `QUESTIONS` in `/usr/local/suede/plugin/scripts/suede/night.py`, with the question's words and the evidence for its answer. Where the answer is no or not certain, say so plainly. A last bullet gives the likely tier and size, by `/usr/local/suede/policy/tiers.md`. No line here starts with a number, also not after a dash, and none claims that anyone approved a build: the night session answers its own scorecard.
+- `## For a night`: one line and nothing more: `night-friendly` or `not night-friendly`, the reason in a few words, and the likely tier and size, by `/usr/local/suede/policy/tiers.md`.
 
 create-suede's issues are public. When the task is in any other project, the title and body call it "a task in another project", with its tier, its size and the date of its first dispatch. They hold no name, slug, link, path, code, quote or personal data from that project. Read your draft once more for this before you answer. The five fields above may name the project: only the owner reads them.
