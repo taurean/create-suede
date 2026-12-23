@@ -68,7 +68,8 @@ def serve(args, env):
             repository = json.load(handle)
         name = "%s/%s" % (accounts[repository["owner"]]["handle"], repository["name"])
         if path.strip("/") in (name, repository["did"]):
-            may_push = dids[0] in [repository["owner"]] + repository["collaborators"]
+            lets_in = not os.path.exists(os.path.join(folder, "useless-invitations"))
+            may_push = dids[0] in [repository["owner"]] + (repository["collaborators"] if lets_in else [])
             if repository.get("visibility") == "private" and not may_push:
                 break
             if program == "git-receive-pack" and not may_push:
