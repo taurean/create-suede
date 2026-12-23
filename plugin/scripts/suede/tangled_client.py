@@ -58,7 +58,9 @@ EDITOR = "x-tngl-editor"
 KEY_LETTERS = "234567abcdefghijklmnopqrstuvwxyz"
 
 DID = re.compile(r"did:(plc:[a-z0-9-]+|web:[\w.-]+(%3A\d+)?)")
-SERVICE = re.compile(r"(?:did:web:|https://)?([\w.-]+(?:(?:%3A|:)\d+)?)/?")
+HOST = r"([\w.-]+(?:(?:%3A|:)\d+)?)"
+# The second form is that of newer repositories. Their knot answers at the host too, and not under the path.
+SERVICE = re.compile(r"(?:did:web:|https://)?" + HOST + "/?|https://" + HOST + r"/repo/[^/?#\s]+/?")
 AT_URI = re.compile(r"at://([^/]+)/([^/]+)/([^/]+)")
 MISSING = {"NotFound", "RecordNotFound", "PipelineNotFound"}
 UNREACHED = {502, 503, 504}
@@ -259,7 +261,7 @@ def host_of(service: str) -> str:
     found = SERVICE.fullmatch(service)
     if not found:
         raise Unreadable("Tangled names a service that Suede cannot address: %s" % service)
-    return found.group(1).replace("%3A", ":")
+    return (found.group(1) or found.group(2)).replace("%3A", ":")
 
 
 def did_of_host(host: str) -> str:

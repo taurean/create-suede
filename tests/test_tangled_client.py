@@ -178,6 +178,26 @@ class WhereTest(OnServices):
             "did:plc:ada-diary", ADA, "diary", KNOT, "spindle.example", "private"))
         self.assertEqual(self.client().repository(ADA, "Diary"), found)
 
+    def test_a_knot_or_a_spindle_is_found_in_each_form_that_names_it(self):
+        for service, host in (("https://knot.example/repo/3lzqk22222223", KNOT),
+                              ("https://knot.example:5555/repo/did:plc:ada-diary/", "knot.example:5555"),
+                              ("https://knot.example", KNOT), ("https://knot.example:5555/", "knot.example:5555"),
+                              ("did:web:knot.example", KNOT), ("did:web:knot.example%3A5555", "knot.example:5555"),
+                              ("knot.example", KNOT)):
+            self.assertEqual(tangled_client.host_of(service), host, service)
+        for service in ("http://knot.example", "http://knot.example/repo/diary", "https:///repo/diary",
+                        "https://ada@knot.example/repo/diary", "https://knot.example/repo/",
+                        "https://knot.example/repo/diary/more", "https://knot.example/other/diary",
+                        "did:web:knot.example/repo/diary"):
+            with self.assertRaises(Unreadable, msg=service) as stopped:
+                tangled_client.host_of(service)
+            self.assertEqual(str(stopped.exception),
+                             "Tangled names a service that Suede cannot address: " + service)
+
+    def test_a_private_repository_with_an_endpoint_of_its_own_is_read_on_its_knot(self):
+        self.assertEqual(self.repository(own_endpoint=True), tangled_client.Repository(
+            "did:plc:ada-diary", ADA, "diary", KNOT, None, "private"))
+
     def test_a_handle_that_nobody_has_and_one_that_its_account_does_not_claim(self):
         with self.assertRaisesRegex(NotFound, "there is no account @nobody.example"):
             tangled_client.account("nobody.example")

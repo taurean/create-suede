@@ -305,6 +305,8 @@ export class ScratchMachine {
 
 interface TangledRepository {
 	visibility: string;
+	/** Whether its DID document names the knot as `https://<knot>/repo/<id>`, and not as `https://<knot>`. */
+	own_endpoint: boolean;
 	/** Whether CI knows it although it is private. */
 	declared: boolean;
 	spindle: string | null;

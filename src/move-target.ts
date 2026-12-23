@@ -83,7 +83,16 @@ export async function findTarget(
 				`${path} is ${found.visibility} on Tangled, and ${whyPrivate}. Nothing was changed. Move ${project.name} to a new repository, which will be private, or to a private one:\n  suede move ${project.name} <owner>/<name>`
 			);
 		}
-		return { ...found, address, owner, otherLogins, isNew: false, refs: refs ?? new Map() };
+		if (!refs) {
+			const access = `under Settings → Access, at ${tangled.accessPageOf(path)}`;
+			const next = owner
+				? `Let that account in ${access}, or add this Mac's key to @${owner.handle} at ${tangled.NEW_KEY_PAGE}.`
+				: `Its owner lets that account in ${access}.`;
+			throw new Error(
+				`Tangled shows ${path} to you, but git does not reach it with your ssh key, so the key is probably on an account that may not read it. Nothing was changed. ${next} Then run this again:\n  suede move ${project.name} ${path}`
+			);
+		}
+		return { ...found, address, owner, otherLogins, isNew: false, refs };
 	}
 	if (refs) {
 		const { handle } = owner ?? logins[0];

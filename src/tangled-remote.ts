@@ -14,6 +14,8 @@ import { askLocked } from './locked-copy.ts';
 
 const SSH = 'git@tangled.org:';
 const WEB = 'https://tangled.org';
+/** Where a person adds an ssh key to the account that they are signed in to there. */
+export const NEW_KEY_PAGE = `${WEB}/settings/keys/new`;
 const URL = /^(\w+:\/\/)?([^@/]+@)?([\w-]+\.)*tangled\.(org|sh)(:|\/|$)/i;
 /** An owner here is a handle, which has a dot; one on GitHub never has. */
 const OWNER_AND_NAME = /^@?((?:[\w-]+\.)+[\w-]+\/[\w.-]+)$/;

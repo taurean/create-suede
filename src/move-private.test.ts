@@ -1,7 +1,9 @@
 import { renameSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
-import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { remotes, ScratchMachine, write } from './scratch-machine.ts';
+import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
+import { findTarget } from './move-target.ts';
+import type { Project } from './projects.ts';
+import { git, remotes, ScratchMachine, write } from './scratch-machine.ts';
 
 describe('moving a private project', { tags: ['slow'] }, () => {
 	let mac: ScratchMachine;
@@ -18,6 +20,8 @@ describe('moving a private project', { tags: ['slow'] }, () => {
 		mac.signIn('studio.example');
 		cellar = mac.project('cellar');
 		mac.onGitHub('cellar', (project) => (project.visibility = 'PRIVATE'));
+		mac.askTangled('create', 'ada.example/diary', 'private');
+		mac.onTangled('ada.example/diary', (repository) => (repository.own_endpoint = true));
 	});
 	afterAll(() => mac.remove());
 
@@ -31,28 +35,56 @@ describe('moving a private project', { tags: ['slow'] }, () => {
 		expectUntouched();
 	});
 
-	it('makes nothing where Tangled could not keep it private', () => {
+	it('plans a new one beside a private one whose endpoint has a path, and makes nothing where Tangled could not keep it private', () => {
 		write(join(mac.tangled, 'no-private-repos'), '');
 		const { code, said } = mac.suede(cellar, 'move', 'ada.example/cellar', '--yes');
 		rmSync(join(mac.tangled, 'no-private-repos'));
+		expect(said).toMatch(/To +https:\S+ada\.example\/cellar +private, and new\n/);
 		expect(said).toContain('cannot hold private repositories. Nothing was made');
 		expect(said).toContain('cellar is still on GitHub, and works as before.');
 		expect(code).toBe(1);
 		expectUntouched();
 	});
 
-	it('may go to a private repository that is there, and counts as private when GitHub does not say', () => {
-		mac.askTangled('create', 'ada.example/pickles', 'private');
+	it('stops when git does not reach the repository with the ssh key', () => {
+		mac.askTangled('create', 'studio.example/vault', 'private');
+		mac.onTangled('studio.example/vault', (repository) => (repository.own_endpoint = true));
+		const before = mac.onTangled('studio.example/vault', (repository) => repository);
+		const { code, said } = mac.suede(cellar, 'move', 'cellar', 'studio.example/vault');
+		expect(said).toContain(
+			"Tangled shows studio.example/vault to you, but git does not reach it with your ssh key, so the key is probably on an account that may not read it. Nothing was changed. Let that account in under Settings → Access, at https://tangled.org/studio.example/vault/settings/access, or add this Mac's key to @studio.example at https://tangled.org/settings/keys/new. Then run this again:\n  suede move cellar studio.example/vault\n"
+		);
+		expect(said).not.toMatch(/git clone|Git said/);
+		expect(code).toBe(1);
+		expect(mac.onTangled('studio.example/vault', (repository) => repository)).toEqual(before);
+		expect(git(cellar, 'status', '--porcelain')).toBe('');
+		expectUntouched();
+	});
+
+	it('goes on to that repository once the account of the key is let in, and counts as private when GitHub does not say', () => {
+		mac.askTangled('let-in', 'ada.example', 'studio.example/vault');
 		write(join(mac.github, 'offline'), '');
-		const { said } = mac.suede(cellar, 'move', 'ada.example/pickles');
+		const { said } = mac.suede(cellar, 'move', 'studio.example/vault');
 		rmSync(join(mac.github, 'offline'));
 		expect(said).toMatch(
 			/From +GitHub, but it is not known whether cellar is public on GitHub, so it counts as private \(GitHub could not be reached\)\n/
 		);
-		expect(said).toMatch(/To +https:\S+pickles +private, there already and empty\n/);
+		expect(said).toMatch(/To +https:\S+vault +private, there already and empty\n/);
 		expect(said).toContain('What is open there is not known, and is not copied.');
 		expect(said).toContain('suede move needs your yes: add --yes');
 		expectUntouched();
+	});
+
+	it('sends to the Access page alone when someone else owns the repository that git does not reach', async () => {
+		mac.askTangled('create', 'bob.example/shelf', 'private');
+		mac.askTangled('let-in', 'studio.example', 'bob.example/shelf');
+		for (const [name, value] of Object.entries(mac.environment)) vi.stubEnv(name, value);
+		const project = { name: 'cellar' } as Project;
+		const found = findTarget(mac.context, project, 'bob.example/shelf', 'cellar is private');
+		await expect(found).rejects.toThrow(
+			/may not read it\. Nothing was changed\. Its owner lets that account in under Settings → Access, at https:\/\/tangled\.org\/bob\.example\/shelf\/settings\/access\. Then run this again:\n {2}suede move cellar bob\.example\/shelf$/
+		);
+		vi.unstubAllEnvs();
 	});
 
 	it('goes to a new private repository of an organisation too, where Ada pushes with her own key, and says how to have CI run when that fails', () => {
