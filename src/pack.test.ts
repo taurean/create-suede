@@ -188,6 +188,19 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 				.split('\n')
 		).toEqual(filesUnder(atHome));
 		expect(existsSync(elsewhere)).toBe(false);
+
+		// An update that stopped before the lock, as when the Mac password is not given.
+		const source = join(lockedCopy, 'SOURCE');
+		const current = readFileSync(source, 'utf8');
+		writeFileSync(source, 'create-suede 0.0.1\n');
+		const inTerminal = ['--keys', 'enter', '--', 'node', join(packed, 'dist/suede.mjs')];
+		const publish = [...inTerminal, '--root', disk, 'publish', 'pantry'];
+		const { stdout } = spawnSync(join(REPOSITORY, 'tests/stand-ins/terminal'), publish, {
+			env,
+			encoding: 'utf8'
+		});
+		expect(stdout).toMatch(/An update of Suede comes first[^]*Locked the guard[^]*pantry/);
+		expect(readFileSync(source, 'utf8')).toBe(current);
 	});
 
 	it('is not packed while a file git does not track would ship, and the file is named', () => {

@@ -23,7 +23,7 @@ const STAND_INS = join(REPOSITORY, 'tests', 'stand-ins');
 const SUEDE = `#!/bin/sh
 here=$(cd "$(dirname "$0")/.." && pwd)
 if [ -e "$2/no-password" ]; then
-	echo "suede: the lock step did not finish. Run \\\`suede update\\\` again." >&2
+	echo "suede: the lock step did not finish. Run the same command again." >&2
 	exit 1
 fi
 mkdir -p "$2/usr/local/suede"
@@ -172,7 +172,7 @@ describe('putting create-suede out', { tags: ['slow'] }, () => {
 		const first = putOut();
 		expect(first.code).toBe(1);
 		expect(first.said).toMatch(/not locked: it did not get your Mac password\.\n$/);
-		expect(first.said).not.toContain('suede update');
+		expect(first.said).not.toContain('Run the same command');
 		rmSync(noPassword);
 		expect(putOut()).toMatchObject({ code: 0 });
 		expect(published()).toBe(1);

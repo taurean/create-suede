@@ -31,8 +31,8 @@ async function runOwn(context: Context, name: string, command: Command, argv: st
 	if (command.personOnly && context.inClaudeSession) {
 		throw new Error(`suede ${name} is for the person only. ${command.personOnly}`);
 	}
-	// `new` also works for someone who has not set Suede up.
-	if (name !== 'new' || isSetUp(context)) requireCurrent(context);
+	// `new` also works for someone who has not set Suede up, and `publish` finishes an update itself.
+	if (name !== 'publish' && (name !== 'new' || isSetUp(context))) requireCurrent(context);
 	await command.run(context, passedOn ? argv : words, flags);
 }
 

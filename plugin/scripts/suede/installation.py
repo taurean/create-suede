@@ -480,7 +480,7 @@ def put_in_place(package: Package, work: Work, chosen: dict) -> None:
         if not lib.ROOT:
             print("Your password is needed once, so that Claude cannot change the guard.", flush=True)
         if subprocess.call(lock_command(package_digest(package))) != 0:
-            fail("the lock step did not finish. Run `suede update` again.")
+            fail("the lock step did not finish. Run the same command again.")
         print(way_back(installed), flush=True)
     if work.install and subprocess.call([os.path.join(LOCK_ROOT, "bin", "suede"), "install"]) != 0:
         sys.exit(1)

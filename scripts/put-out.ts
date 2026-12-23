@@ -35,7 +35,7 @@ const CAUSES: [RegExp, string][] = [
 const IS_THERE = /cannot publish over|previously (published|staged)|already staged/i;
 /** What npm says to a token that may no longer publish by itself. */
 const HAS_TO_STAGE = /E_STAGE_REQUIRED/;
-/** `suede update` names a command of its own here, and there is to be one. */
+/** `suede update` says what to run here, and `suede publish` says that in the end. */
 const LOCK_FAILED = /^.*the lock step did not finish.*\n?/m;
 
 /** What to tell the person before this ends. */
