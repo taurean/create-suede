@@ -160,26 +160,30 @@ describe('which program runs a command', () => {
 		expect(commands.filter((name) => !named(name))).toEqual(['lock']);
 	});
 
-	it('suggests the closest command, and says what replaced one that is gone', () => {
-		const said = (...args: string[]) => {
-			const { stderr, status } = suede(...args);
-			expect(status).toBe(1);
-			return stderr.trim();
-		};
-		expect(said('strat')).toBe(
+	function refusal(...args: string[]): string {
+		const { stderr, status } = suede(...args);
+		expect(status).toBe(1);
+		return stderr.trim();
+	}
+
+	it('suggests the closest command', () => {
+		expect(refusal('strat')).toBe(
 			'unknown command "strat" for suede\n\nDid you mean this?\n  suede start'
 		);
-		expect(said('dispach')).toContain('  suede dispatch');
-		expect(said('frobnicate')).toBe(
+		expect(refusal('dispach')).toContain('  suede dispatch');
+		expect(refusal('frobnicate')).toBe(
 			'unknown command "frobnicate" for suede\n\nRun suede help to list the commands.'
 		);
-		expect(said('task', 'feat/search')).toContain('suede start');
-		expect(said('done')).toContain('suede prune');
-		expect(said('release', '--tag')).toContain(
+	});
+
+	it('says what replaced a command or a flag that is gone, and which flags there are not', () => {
+		expect(refusal('task', 'feat/search')).toContain('suede start');
+		expect(refusal('done')).toContain('suede prune');
+		expect(refusal('release', '--tag')).toContain(
 			'suede release now tags what is on origin by itself'
 		);
-		expect(said('start', '--dry-run')).toBe('suede start has no --dry-run flag');
-		expect(said('start', '--foo')).toBe('unknown flag: --foo');
+		expect(refusal('start', '--dry-run')).toBe('suede start has no --dry-run flag');
+		expect(refusal('start', '--foo')).toBe('unknown flag: --foo');
 	});
 
 	it('refuses what is for the person in a Claude session, even with every argument', () => {
