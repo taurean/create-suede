@@ -21,9 +21,23 @@ describe('releasing and publishing', { tags: ['slow'] }, () => {
 	});
 	afterAll(() => mac.remove());
 
-	it('gives two releases of one day a tag and a package.json of their own', () => {
+	it('tags nothing without a publish command, and gives two releases of one day a tag and a package.json each', () => {
 		const pantry = mac.project('pantry', { 'package.json': '{"version":"2026.12.9"}\n' });
 		const today = todayChronver();
+		const publish = () => mac.inTerminal(mac.home, 'enter', 'publish', 'pantry').said;
+		expect(publish().replaceAll('\n', '')).toContain(
+			'pantry has no publish command, so nothing was tagged. Add "publish": "<command>" to "commands" in its suede.json, and merge that.'
+		);
+		expect(git(pantry, 'tag')).toBe('');
+
+		// A worker's tag, on work that never merged.
+		git(pantry, 'switch', '--quiet', '--create', 'worktree-mine');
+		git(pantry, 'commit', '--quiet', '--allow-empty', '-m', 'Mine');
+		git(pantry, 'tag', '9999.1.1');
+		git(pantry, 'switch', '--quiet', 'main');
+		expect(publish()).toContain('The tag 9999.1.1 of pantry is on a commit that never merged');
+		git(pantry, 'tag', '--delete', '9999.1.1');
+
 		merge(pantry, 'Add recipe search');
 		expect(mac.suede(mac.home, 'release', 'pantry', '--dry-run').said).toContain(
 			`Merged in pantry:\n- Add recipe search\n- First\nWould tag pantry ${today}. Nothing changed.\n`

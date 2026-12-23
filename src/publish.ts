@@ -26,7 +26,6 @@ export async function runPublish(context: Context, words: string[]): Promise<voi
 	const { name } = project;
 	const { tagged } = next;
 	const unfinished = tagged?.command && !tagged.published ? tagged : undefined;
-	if (unfinished?.stray) throw new Error(unfinished.stray);
 	const command = unfinished?.command ?? next.command;
 	if (!command) {
 		throw new Error(

@@ -75,7 +75,12 @@ export async function readNext(
 	const said = await whileWorking('Reading what has merged', () =>
 		askLocked(context, ['notes', project.name, '--json'])
 	);
-	return { project, level, next: JSON.parse(said) as NextRelease };
+	const next = JSON.parse(said) as NextRelease;
+	const { tagged } = next;
+	// One that others put on origin, and that nothing here would run, may be from a branch of its own.
+	const isOut = tagged?.on_origin && (tagged.published || !tagged.command);
+	if (tagged?.stray && !isOut) throw new Error(tagged.stray);
+	return { project, level, next };
 }
 
 /** Asks how the project's versions work, and keeps the answer. */
@@ -156,7 +161,6 @@ export async function runRelease(context: Context, words: string[], flags: Flags
 	const { name } = project;
 	const { tagged } = next;
 	const isPushLeft = tagged !== null && !tagged.on_origin;
-	if (isPushLeft && tagged.stray) throw new Error(tagged.stray);
 	const version = isPushLeft
 		? tagged.tag
 		: await settleVersion(context, 'release', project, next, level);
