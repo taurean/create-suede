@@ -171,7 +171,7 @@ describe('putting create-suede out', { tags: ['slow'] }, () => {
 		writeFileSync(noPassword, '');
 		const first = putOut();
 		expect(first.code).toBe(1);
-		expect(first.said).toMatch(/not locked: it did not get your Mac password\.\n$/);
+		expect(first.said).toMatch(/not locked\. Locking it takes your Mac password\.\n$/);
 		expect(first.said).not.toContain('Run the same command');
 		rmSync(noPassword);
 		expect(putOut()).toMatchObject({ code: 0 });

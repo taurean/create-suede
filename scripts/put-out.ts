@@ -212,8 +212,8 @@ async function update(version: string, { suede: [program = '', ...args] }: Manag
 	const ended = await run(program, [...args, 'update']);
 	if (LOCK_FAILED.test(ended.complaint)) {
 		const hasReason = /^suede: /m.test(ended.complaint.replace(LOCK_FAILED, ''));
-		const reason = hasReason ? 'its reason is above.' : 'it did not get your Mac password.';
-		throw new Stopped(`Suede ${version} is installed, but not locked: ${reason}`);
+		const reason = hasReason ? 'The reason is above.' : 'Locking it takes your Mac password.';
+		throw new Stopped(`Suede ${version} is installed, but not locked. ${reason}`);
 	}
 	if (!ended.succeeded) {
 		throw new Stopped(
