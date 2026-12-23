@@ -20,7 +20,6 @@ import type { Context } from './context.ts';
 import { installedVersion } from './version.ts';
 
 const PACKAGE = fileURLToPath(new URL('..', import.meta.url));
-const SUEDE = join(PACKAGE, 'src', 'bin', 'suede.ts');
 const STAND_INS = join(PACKAGE, 'tests', 'stand-ins');
 
 /** Apple's `/usr/bin/git` looks the real one up again, and slowly, for each home folder that is new to it. */
@@ -51,6 +50,12 @@ export function write(path: string, text: string): void {
 
 /** Names the folder of a machine that is built once for a whole run of the tests, for each other one to copy. */
 export const BUILT_MACHINE = 'SUEDE_TEST_MACHINE';
+/** Names the program `suede` that is bundled once for a whole run of the tests. */
+export const BUILT_PROGRAM = 'SUEDE_TEST_PROGRAM';
+
+function bundled(): string {
+	return process.env[BUILT_PROGRAM] as string;
+}
 
 export class ScratchMachine {
 	readonly root = realpathSync(mkdtempSync(join(tmpdir(), 'suede-machine-')));
@@ -284,7 +289,7 @@ export class ScratchMachine {
 		const runs = commands.map(async (args) => {
 			const { stdout, stderr } = await promisify(execFile)(
 				process.execPath,
-				[SUEDE, '--root', this.root, ...args],
+				[bundled(), '--root', this.root, ...args],
 				{ cwd: folder, env: this.environment }
 			);
 			return stdout + stderr;
@@ -294,12 +299,12 @@ export class ScratchMachine {
 
 	/** Runs `suede` where nobody can answer a question. */
 	suede(folder: string, ...args: string[]): Ran {
-		return this.run(folder, process.execPath, [SUEDE, '--root', this.root, ...args]);
+		return this.run(folder, process.execPath, [bundled(), '--root', this.root, ...args]);
 	}
 
 	/** Runs `suede` in a simulated terminal, and presses `keys`. */
 	inTerminal(folder: string, keys: string, ...args: string[]): Ran {
-		const command = [process.execPath, SUEDE, '--root', this.root, ...args];
+		const command = [process.execPath, bundled(), '--root', this.root, ...args];
 		return this.run(folder, join(STAND_INS, 'terminal'), ['--keys', keys, '--', ...command]);
 	}
 
