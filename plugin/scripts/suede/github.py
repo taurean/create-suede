@@ -16,6 +16,12 @@ from .host_types import FAILED, PASSED, PENDING, SECONDS, Check, Comment, Failur
 EVERY = 100000
 GATE_CONTEXT = "suede/gate"
 GATE_WORKFLOW = "suede-gate"
+CHECKS_WORKFLOW, CHECKS_JOB = "suede-ci", "checks"
+# In the log of a job each line has its time, and a step starts with what it runs.
+TIME_OF_LINE = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")
+STEP = "##[group]Run "
+CHECKS_STEP = STEP + "python3 .suede/checks.py ci"
+AFTER_A_STEP = (STEP, "Post job cleanup.", "Cleaning up orphan processes")
 ACTIONS = "github-actions"
 WRITERS = ("ADMIN", "MAINTAIN", "WRITE")
 GREEN = ("SUCCESS", "NEUTRAL", "SKIPPED")
@@ -328,7 +334,8 @@ def checks(root: str, pr: PullRequest) -> List[Check]:
         raise failure_of(proc.stderr, proc.returncode)
     try:
         return [Check(row["name"], row["bucket"], row["link"], _time_of_check(row["startedAt"]),
-                      _time_of_check(row["completedAt"]))
+                      _time_of_check(row["completedAt"]),
+                      row["workflow"] == CHECKS_WORKFLOW and row["name"] == CHECKS_JOB)
                 for row in parsed(proc.stdout) if row["name"] != GATE_CONTEXT and row["workflow"] != GATE_WORKFLOW]
     except (KeyError, TypeError, ValueError) as error:
         raise Unreadable("GitHub's answer cannot be read: it lacks or garbles %s" % error)
@@ -347,6 +354,16 @@ def _job(check: Check) -> str:
 
 def failed_log(root: str, check: Check, most: int) -> str:
     return "\n".join(gh(["run", "view", "--job", _job(check), "--log-failed"], root).splitlines()[-most:])
+
+
+def checks_log(root: str, check: Check) -> List[str]:
+    log = gh(["api", "repos/{owner}/{repo}/actions/jobs/%s/logs" % _job(check)], root)
+    lines = [TIME_OF_LINE.sub("", line) for line in log.splitlines()]
+    if CHECKS_STEP not in lines:
+        raise Failure("%s has no `Suede checks` step" % check.link)
+    step = lines[lines.index(CHECKS_STEP):]
+    end = next((at for at, line in enumerate(step) if at and line.startswith(AFTER_A_STEP)), len(step))
+    return step[:end]
 
 
 def red_runs(root: str, base: str) -> List[str]:

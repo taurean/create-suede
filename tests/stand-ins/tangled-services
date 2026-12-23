@@ -635,10 +635,11 @@ class Services:
                      and run["trigger"]["$type"] in many.get("triggers", [run["trigger"]["$type"]])]
             return {"total": len(found), "pipelines": found[:int(params.get("limit", 50))]}
         if method == "org.tangled.ci.subscribePipelineLogs":
-            if not any(run["id"] == params["pipeline"] for run in repository["pipelines"]):
+            run = next((run for run in repository["pipelines"] if run["id"] == params["pipeline"]), None)
+            if not run:
                 raise Refused(404, "PipelineNotFound", "there is no pipeline %s" % params["pipeline"])
             return [to_base64(cbor({"op": 1, "t": "#data" if "stream" in each else "#control"}) + cbor(each))
-                    for each in frames(params["workflows"])]
+                    for each in frames(params["workflows"], status_of(repository, run) == "success")]
         raise Refused(404, "MethodNotImplemented", "the stand-in has no %s" % method)
 
     def notice_push(self, repository):
@@ -712,8 +713,12 @@ def must_write(repository, who):
         raise Refused(403, "Forbidden", "only the owner and collaborators can do that")
 
 
+def status_of(repository, run):
+    return repository["commits"].get(run["commit"]) or run["status"]
+
+
 def shown_pipeline(repository, run):
-    status = repository["commits"].get(run["commit"]) or run["status"]
+    status = status_of(repository, run)
 
     def workflow(name):
         found = {"definition": {"id": name, "name": name, "triggers": [run["trigger"]["$type"]], "source": {
@@ -731,9 +736,9 @@ def shown_pipeline(repository, run):
                 workflows=[workflow(name) for name in run["workflows"]])
 
 
-def frames(name):
-    """The log of a run in which the project's tests failed, in the order that the spindle sends it: what comes from the
-    machine is of kind `system`, and the debug shell is offered before the failed step ends."""
+def frames(name, passed=False):
+    """The log of a run in which the project's tests passed or failed, in the order that the spindle sends it: what comes
+    from the machine is of kind `system`, and the debug shell is offered before the failed step ends."""
     def step(number, title, *printed, kind="user", ends="success", meanwhile=()):
         about = {"step": number, "workflow": name}
         lines = [dict(about, stream="stdout", content=line + "\n") for line in printed]
@@ -744,9 +749,11 @@ def frames(name):
     copied = ["copying path '/nix/store/%032d-perl5.42.3' from 'http://127.0.0.1:10500'..." % each for each in range(40)]
     debug_shell = step(5, "Debug shell", "Workflow failed, connect within 5m0s to debug until shell exit or workflow "
                        "timeout:", "    ssh -tt -J debug@spindle.example -p 2223 %s" % name, kind="system", ends=None)
-    return step(-1, "microVM setup", *copied, kind="system") + step(0, "Clone repository", kind="system") + \
-        step(1, "Base branch") + step(2, "Secret scan", "no leaks found") + step(3, "Project setup", "Done in 4.1s") + \
+    checks = step(4, "Suede checks", "12 tests found", "\x1b[2m      Tests \x1b[22m \x1b[1m\x1b[32m12 passed\x1b[39m\x1b[22m"
+                  "\x1b[90m (12)\x1b[39m", "Ran 30 tests in 1.2 s") if passed else \
         step(4, "Suede checks", "test_the_list_is_empty", "FAIL: 1 test failed", ends="failed", meanwhile=debug_shell)
+    return step(-1, "microVM setup", *copied, kind="system") + step(0, "Clone repository", kind="system") + \
+        step(1, "Base branch") + step(2, "Secret scan", "no leaks found") + step(3, "Project setup", "Done in 4.1s") + checks
 
 
 def cbor(value):

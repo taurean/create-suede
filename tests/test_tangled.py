@@ -1,9 +1,10 @@
 """A project on Tangled, asked through the host layer, with `tests/stand-ins/tangled-services` for Tangled."""
+import contextlib
 import os
 import unittest
 from unittest import mock
 
-from suede import host, identity, tangled, tangled_session
+from suede import host, identity, tangled, tangled_client, tangled_session
 from tests import tangled as fake
 from tests.test_checks_and_gate import GOOD_BODY
 from tests.tangled import ADA, BOB, SUEDE, WithTangled, commit, git, layout_with_a_pull_request, stand_in
@@ -272,6 +273,70 @@ class FailedLogTest(WithTangled):
         (said,) = self.log(sent=[])
         self.assertIn("cannot read the log: none of its steps failed: https://tangled.org/ada.example/pantry/pipelines/",
                       said)
+
+
+class PassedLogTest(WithTangled):
+    """`suede results` of a green run."""
+    layout = staticmethod(layout_with_a_pull_request)
+    summary = "CI: passing\nTests: Tests  12 passed (12) \u00b7 Ran 30 tests in 1.2 s\n  pass     suede-ci.yml\n"
+
+    def results(self, *more, sent=None):
+        """What it printed, after how many requests for a log."""
+        before = self.logs_requested()
+        with mock.patch.object(stand_in, "frames", return_value=sent) if sent else contextlib.nullcontext():
+            shown = self.suede("results", "--pr", "1", *more)
+        return shown, self.logs_requested() - before
+
+    def logs_requested(self):
+        return len([line for line in self.requests() if "Logs" in line])
+
+    def test_one_request_gives_the_summary_and_the_checks_step(self):
+        shown, requests = self.results()
+        self.assertTrue(shown.endswith(self.summary), shown)
+        self.assertEqual(requests, 1)
+        shown, requests = self.results("--log")
+        self.assertTrue(shown.endswith(self.summary + "\nLog: suede-ci.yml\n12 tests found\n      Tests  12 passed (12)\n"
+                                       "Ran 30 tests in 1.2 s\n"), shown)
+        self.assertEqual(requests, 1)
+
+    def test_a_fix_of_a_red_run_shows_the_summary_of_the_new_run(self):
+        red = git(self.worktree, "rev-parse", "HEAD")
+        self.change(commits={red: "failed"})
+        shown, requests = self.results()
+        self.assertIn("CI: failing\n", shown)
+        self.assertEqual((requests, "Tests:" in shown), (0, False))
+        commit(self.worktree, "fix.txt")
+        self.push()
+        host.update_pull_request(self.worktree, host.pull_request_from(self.worktree))
+        self.assertTrue(self.results()[0].endswith(self.summary))
+
+    def test_a_run_that_is_still_going_is_not_asked_for_its_log(self):
+        self.change(commits={git(self.worktree, "rev-parse", "HEAD"): "running"})
+        self.assertNotIn("Tests:", self.results()[0])
+        shown, requests = self.results("--log")
+        self.assertTrue(shown.endswith("\n\nLog: suede-ci.yml has not ended; its log comes when the run ends\n"), shown)
+        self.assertEqual(requests, 0)
+
+    def test_a_summary_far_above_the_end_is_found(self):
+        sent = stand_in.frames("suede-ci.yml", passed=True)
+        end = next(index for index, frame in enumerate(sent) if frame["content"].startswith("Ran 30")) + 1
+        more = [{"step": 4, "stream": "stdout", "content": "line %d\n" % each, "workflow": "suede-ci.yml"}
+                for each in range(3000)]
+        shown = self.results("--log", sent=sent[:end] + more + sent[end:])[0]
+        self.assertIn(self.summary + "\nLog: suede-ci.yml\n(2923 lines left out)\nline 2920\n", shown)
+
+    def test_a_log_that_cannot_be_had_gives_the_reason_and_the_rest_still_prints(self):
+        no_step = [frame for frame in stand_in.frames("suede-ci.yml", passed=True) if frame["step"] != 4]
+        shown = self.results(sent=no_step)[0]
+        self.assertIn("CI: passing\nTests: cannot read the log: https://tangled.org/ada.example/pantry/pipelines/", shown)
+        self.assertIn(" has no `Suede checks` step\n  pass     suede-ci.yml\n", shown)
+        for failure in (host.Failure("spindle.example sent no log: it is gone"),
+                        host.NoAccess("knot1.example refuses that to @suede.example: no access")):
+            with mock.patch.object(tangled_client.Client, "log", side_effect=failure):
+                shown = self.results()[0]
+            self.assertIn("Review: none recorded\n", shown)
+            self.assertTrue(shown.endswith("CI: passing\nTests: cannot read the log: %s\n  pass     suede-ci.yml\n"
+                                           % failure), shown)
 
 
 class TroubleTest(WithTangled):

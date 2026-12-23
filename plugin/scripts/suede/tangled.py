@@ -42,6 +42,7 @@ REVERTED = re.compile(r'Revert ".*\((#[0-9]+|[2-7][2-7a-z]{12})\)"')
 STOPPED = "suede: stopped"
 STOPPED_KEY = "suede-stopped"
 WORKFLOW = "suede-ci"
+CHECKS_STEP = "Suede checks"
 WORKFLOW_FOLDER = ".tangled/workflows/"
 BUCKETS = {"success": "pass", "pending": "pending", "running": "pending"}
 CONCLUSIONS = {"success": "success", "failed": "failure", "timeout": "timed_out"}
@@ -787,7 +788,8 @@ def _newest_checks(root: str, pipelines: List[dict]) -> List[Check]:
         return []
     newest = max(pipelines, key=lambda run: _timestamp(run["createdAt"]))
     return [Check(workflow["id"], BUCKETS.get(workflow["status"], workflow["status"]), _link(root, newest, workflow),
-                  _time(workflow.get("startedAt")), _time(workflow.get("finishedAt")))
+                  _time(workflow.get("startedAt")), _time(workflow.get("finishedAt")),
+                  os.path.splitext(workflow["id"])[0] == WORKFLOW)
             for workflow in newest["workflows"]]
 
 
@@ -867,6 +869,18 @@ def _failed_step(frames: List[dict], most: int) -> Optional[str]:
     how = "failed" if failed["step"] in ends else "did not end"
     return "\n".join(["\u25b8 " + failed["content"]] + left_out + lines[-most:]
                      + ["\u2717 %s %s" % (failed["content"], how)])
+
+
+def checks_log(root: str, check: Check) -> List[str]:
+    lines = _read(_checks_step, _frames(root, check))
+    if lines is None:
+        raise Failure("%s has no `%s` step" % (check.link, CHECKS_STEP))
+    return lines
+
+
+def _checks_step(frames: List[dict]) -> Optional[List[str]]:
+    step = next((frame for frame in frames if frame.get("status") == "start" and frame["content"] == CHECKS_STEP), None)
+    return _printed(frames, step) if step else None
 
 
 def red_runs(root: str, base: str) -> List[str]:
