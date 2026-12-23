@@ -149,7 +149,13 @@ export const COMMANDS: Record<string, Command> = {
 	new: {
 		summary: 'Create a project',
 		usage: '[name]',
-		flags: { host: { kind: 'string', help: 'Where its repository goes: tangled or github' } },
+		flags: {
+			host: { kind: 'string', help: 'Where its repository goes: tangled or github' },
+			owner: {
+				kind: 'string',
+				help: 'The account on Tangled that owns its repository, such as ada.example'
+			}
+		},
 		words: 1,
 		run: runNew
 	},

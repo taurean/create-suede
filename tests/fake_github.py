@@ -19,7 +19,8 @@ real_run_gh = github.run_gh
 def says(answer=None, changes=None):
     """A patch in which `answer` is GitHub's JSON for each question, or a function that gives it for `gh`'s arguments.
 
-    Fields that a pull request lacks are those of PULL_REQUEST, and None is no pull request. `changes` gets each
+    Fields that a pull request lacks are those of PULL_REQUEST, and None is no pull request. A CompletedProcess is how
+    `gh` itself ended, for what is no JSON. `changes` gets each
     command that would change something. Without it these run the `gh` on PATH, as do a diff and a log, and any
     question whose answer is FROM_THE_PROGRAM."""
     def run_gh(args, root, seconds):
@@ -30,6 +31,8 @@ def says(answer=None, changes=None):
             return real_run_gh(args, root, seconds)
         if said is None:
             return subprocess.CompletedProcess(args, 1, "", NONE_FOUND[args[1]])
+        if isinstance(said, subprocess.CompletedProcess):
+            return said
         if args[:2] == ["pr", "view"]:
             said = dict(PULL_REQUEST, **said)
         return printed(args, json.dumps(said))

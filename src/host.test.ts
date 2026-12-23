@@ -2,7 +2,7 @@ import { readFileSync, rmSync } from 'node:fs';
 import { join } from 'node:path';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { hostOf, isOnTangled, withoutLink } from './host.ts';
-import { readHost } from './new-repository.ts';
+import { readOffers } from './new-repository.ts';
 import { git, ScratchMachine, write } from './scratch-machine.ts';
 import { logins, requireFree } from './tangled-remote.ts';
 
@@ -45,13 +45,13 @@ describe('Tangled when it cannot do what was asked', () => {
 
 	it('needs a Suede that is set up, from this version of the package', async () => {
 		const elsewhere = { ...mac.context, root: join(mac.root, 'elsewhere') };
-		expect(await failureOf(readHost(elsewhere, { host: 'tangled' }))).toContain(
+		expect(await failureOf(readOffers(elsewhere, { host: 'tangled' }))).toContain(
 			'Suede is not set up in'
 		);
 		const source = join(mac.root, 'usr', 'local', 'suede', 'SOURCE');
 		const current = readFileSync(source, 'utf8');
 		write(source, 'create-suede 0.0.1\n');
-		expect(await failureOf(readHost(mac.context, { host: 'tangled' }))).toContain(
+		expect(await failureOf(readOffers(mac.context, { host: 'tangled' }))).toContain(
 			'The installed Suede is not from this version of the package'
 		);
 		write(source, current);
@@ -74,14 +74,14 @@ describe('Tangled when it cannot do what was asked', () => {
 		mac.program('ssh', 'echo "git@tangled.org: Permission denied (publickey)." >&2; exit 255');
 		vi.stubEnv('GIT_CONFIG_COUNT', '0');
 		vi.stubEnv('GIT_SSH_COMMAND', join(mac.programs, 'ssh'));
-		expect(await failureOf(requireFree(ADA, 'tide'))).toContain(
+		expect(await failureOf(requireFree(mac.context, ADA, 'tide'))).toContain(
 			'git@tangled.org:ada.example/tide (over ssh): login refused'
 		);
 	});
 
 	it('does not take a name that is in use', async () => {
 		mac.askTangled('create', 'ada.example/tide', 'private');
-		expect(await failureOf(requireFree(ADA, 'tide'))).toBe(
+		expect(await failureOf(requireFree(mac.context, ADA, 'tide'))).toBe(
 			'You already have ada.example/tide on Tangled'
 		);
 	});

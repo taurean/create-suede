@@ -68,7 +68,8 @@ A project is on Tangled when its `suede.json` says `"host": "tangled"`, or its `
 
 - Judge from evidence: the test summary line, CI status, the reviewer's verdict, screenshots.
 - Read CI, the latest verdict and the hands-on test result with `suede results --pr <n> --project <name>`. Write `CI green` only when it says `CI: passing`; `pending` means wait, and `no checks reported` is not green. The test parts of the Ready line come from its `Hands-on test` line, and only a result on `head` counts.
-- A CI failure goes back to the builder with `--fix-round`, unless it was a flake: then re-run the job. `suede results --log` prints the step that failed. It does not count toward the cap of two failed reviews.
+- `<test summary line>` in "Ready" and "Merged" is its `Tests:` line, quoted as printed, even when that says there is none.
+- A CI failure goes back to the builder with `--fix-round`, unless it was a flake: then re-run the job. `suede results --log` prints the step that failed, or the checks step of a run that passed. It does not count toward the cap of two failed reviews.
 - Read the diff only for R0, or when the evidence is missing or contradicts itself.
 - Send work back for evidence only when a done-means statement is unproven, such as a behavior change with no observed run in Verified. Make one request; do not gather it yourself.
 - Never run a project's tests, builds, or linters from here. Hooks and CI already did.

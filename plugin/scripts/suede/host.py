@@ -178,6 +178,11 @@ def failed_log(root: str, check: Check, most: int) -> str:
     return _of(root).failed_log(root, check, most)
 
 
+def checks_log(root: str, check: Check) -> List[str]:
+    """Every line that the step `Suede checks` printed in Suede's own check, whether or not it passed."""
+    return _of(root).checks_log(root, check)
+
+
 def red_runs(root: str, base: str) -> List[str]:
     """The links of the runs that make CI red on origin's `base`, which is already fetched."""
     return _of(root).red_runs(root, base)

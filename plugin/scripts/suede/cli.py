@@ -17,7 +17,7 @@ from typing import Dict, List, NoReturn, Optional, Set, TextIO, Tuple
 
 from . import agents, attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
     identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, on_tangled, overview, projects, release, \
-    releases, rogue, session, session_review, sim, tangled, tangled_login, terminal, turn, verify
+    releases, rogue, session, session_review, sim, summaries, tangled, tangled_login, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -1461,6 +1461,7 @@ def ci_interval(checks_run: List[host.Check]) -> Optional[clock.Interval]:
 
 
 LOG_TAIL_LINES = 80
+COLOUR = re.compile(r"\x1b\[[0-9;]*m")
 
 
 def latest_record(marker, comments: List[str]) -> Optional[Tuple[str, str, str]]:
@@ -1509,6 +1510,21 @@ def failed_logs(root: str, checks_run: List[host.Check]) -> List[str]:
     return ["Log: %s\n%s" % (check.name, failed_step_log(root, check)) for check in checks_run if failing(check.bucket)]
 
 
+def checks_log(root: str, own: Optional[host.Check]) -> Tuple[List[str], str]:
+    """What the checks of Suede's own CI check printed, without colours, and why it cannot be read, if so."""
+    if not own:
+        return [], "cannot read the log: no `suede-ci` check ran"
+    try:
+        return [COLOUR.sub("", line) for line in host.checks_log(root, own)], ""
+    except host.Failure as failure:
+        return [], "cannot read the log: %s" % failure
+
+
+def tail_of(lines: List[str]) -> str:
+    left_out = len(lines) - LOG_TAIL_LINES
+    return "\n".join((["(%d lines left out)" % left_out] if left_out > 0 else []) + lines[-LOG_TAIL_LINES:])
+
+
 def cmd_results(args) -> None:
     session = lib.task_name(os.getcwd())
     if session.startswith(lib.WORKTREE_PREFIXES["test"]):
@@ -1535,11 +1551,24 @@ def cmd_results(args) -> None:
     if not checks_run:
         print("CI: " + (host.ci_gaps(root, pr, checks_run) or ["no checks reported"])[-1])
         return
-    print("CI: " + ci_summary([check.bucket for check in checks_run]))
+    ci = ci_summary([check.bucket for check in checks_run])
+    own = next((check for check in checks_run if check.is_suedes), None)
+    own_passed = own is not None and own.bucket in gate.PASSING_BUCKETS
+    wants_log = ci == "passing" or args.log and own_passed
+    lines, trouble = checks_log(root, own) if wants_log else ([], "")
+    print("CI: " + ci)
+    if ci == "passing":
+        print("Tests: " + (trouble or " \u00b7 ".join(summaries.in_lines(lines))
+                           or "no test summary line in this run's log"))
     for check in checks_run:
         print("  %-8s %s" % (check.bucket, check.name))
     if args.log:
-        print("".join("\n%s\n" % log for log in failed_logs(root, checks_run)), end="")
+        logs = failed_logs(root, checks_run)
+        if wants_log:
+            logs.append("Log: %s\n%s" % (own.name if own else "suede-ci", trouble or tail_of(lines)))
+        elif own and own.bucket == host.PENDING:
+            logs.append("Log: %s has not ended; its log comes when the run ends" % own.name)
+        print("".join("\n%s\n" % log for log in logs), end="")
 
 
 def merged_through_gate(root: str, pr: host.PullRequest) -> bool:
@@ -2479,7 +2508,9 @@ def build_parser() -> argparse.ArgumentParser:
     results = add("results", cmd_results, "print a PR's latest review, hands-on test result and CI state")
     results.add_argument("--pr", required=True, type=host_id)
     add_repo_choice(results)
-    results.add_argument("--log", action="store_true", help="also print the failed-step log tail of each failing check")
+    results.add_argument("--log", action="store_true", 
+                         help="also print the end of the log: the step that failed of each failing check, and the "
+                              "`Suede checks` step when it passed")
 
     issues = add("issues", cmd_issues, "print a repository's issues, read-only")
     issues.add_argument("number", nargs="?", type=host_id, help="print this issue in full, with its comments")
