@@ -119,6 +119,7 @@ describe('putting create-suede out', { tags: ['slow'] }, () => {
 		expect(refused.said).toMatch(
 			/✗ You are not signed in to npm, or the sign-in was not approved\.\n$/
 		);
+		expect(locked()).toBe('nothing');
 		rmSync(onNpm('refuse-sign-in'));
 
 		const noPassword = join(root, 'no-password');
