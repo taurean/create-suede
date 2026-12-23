@@ -14,6 +14,7 @@ import {
 	cpSync,
 	existsSync,
 	mkdirSync,
+	readFileSync,
 	rmSync,
 	symlinkSync,
 	writeFileSync
@@ -134,23 +135,31 @@ function addProjectsToPublish(): void {
 		const from = join(PACKAGE, file);
 		if (existsSync(from)) cpSync(from, join(own, file), { recursive: true });
 	}
+	const named = readFileSync(join(own, 'suede.json'), 'utf8');
+	const contract = JSON.parse(named) as { commands: Record<string, string> };
+	delete contract.commands.publish;
+	write(join(own, 'suede.json'), JSON.stringify(contract, null, '\t') + '\n');
 	git(own, 'add', '--all');
 	git(own, 'commit', '--quiet', '-m', `Everything up to ${version}`);
 	git(own, 'tag', version);
+	write(join(own, 'suede.json'), named);
+	git(own, 'commit', '--quiet', '--all', '-m', 'Publish with one command (#101)');
 	merge(
 		own,
 		'create-suede',
-		'Show the notes of a release (#101)',
 		'Say why a branch stays (#102)',
 		'Wait for CI only where it runs (#103)'
 	);
 	const publish = `echo "$SUEDE_RELEASE" >>'${join(mac.root, 'kiln-is-out')}'`;
 	const kiln = mac.project('kiln', {
-		'package.json': '{\n\t"name": "kiln",\n\t"version": "1.0.0"\n}\n',
-		'suede.json': JSON.stringify({ project: 'kiln', commands: { publish } }, null, '\t') + '\n'
+		'package.json': '{\n\t"name": "kiln",\n\t"version": "1.0.0"\n}\n'
 	});
 	git(kiln, 'tag', '1.0.0');
-	merge(kiln, 'kiln', 'Fire at 1200 degrees (#1)', 'Cool down slowly (#2)');
+	const settings = { project: 'kiln', commands: { publish } };
+	write(join(kiln, 'suede.json'), JSON.stringify(settings, null, '\t') + '\n');
+	git(kiln, 'add', '--all');
+	git(kiln, 'commit', '--quiet', '-m', 'Fire at 1200 degrees (#1)');
+	merge(kiln, 'kiln', 'Cool down slowly (#2)');
 	// The dependencies of this checkout, and any version of pnpm, because fetching either takes a network.
 	const pnpm = execFileSync('sh', ['-c', 'command -v pnpm'], { encoding: 'utf8' }).trim();
 	mac.program(
