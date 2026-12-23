@@ -241,6 +241,7 @@ export const FOR_CLAUDE: Record<string, string> = {
 	work: 'Open a Claude session for a task in its own worktree',
 	'rex-label': 'Name this Rex tab after the task',
 	ledger: 'Summarize prompts, denials and estimates',
+	'session-review': 'Print how a finished task went, once the person turned that on',
 	night: 'Start, stop or report an unattended night',
 	sim: 'Drive a throwaway iOS Simulator'
 };
@@ -250,6 +251,7 @@ export const STEPS = [
 	'install',
 	'terminal',
 	'versioning',
+	'session-review-setting',
 	'reach',
 	'move-files',
 	'moved',

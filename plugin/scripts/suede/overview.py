@@ -7,7 +7,7 @@ import tempfile
 import time
 from typing import Dict, List, NamedTuple, Optional, Tuple
 
-from . import answers, cli, gate, host, identity, lib, project_settings, versions, worktrees
+from . import answers, cli, gate, host, identity, lib, project_settings, session_review_setting, versions, worktrees
 
 HOST_SECONDS = 3
 AT_ONCE = 32
@@ -196,7 +196,8 @@ def overview(only: Optional[str], ask_until: Optional[float]) -> dict:
                               else os.path.basename(root)},
             "suede_on_tangled": suede and {"handle": suede.handle, "did": suede.did},
             "home": lib.AT_HOME, "github": trouble, "terminal": chosen.get("terminal"),
-            "backup": bool(chosen.get("backup")), "signs_commits": bool(chosen.get("sign_commits"))}
+            "backup": bool(chosen.get("backup")), "signs_commits": bool(chosen.get("sign_commits")),
+            "session_review": session_review_setting.on_since() is not None}
 
 
 def in_progress(project: dict) -> List[dict]:

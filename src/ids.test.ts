@@ -71,7 +71,8 @@ print(json.dumps(json.load(open(${JSON.stringify(answered)}))[sys.argv[1]]))
 				github: null,
 				terminal: 'on',
 				backup: true,
-				signs_commits: false
+				signs_commits: false,
+				session_review: false
 			},
 			issue: {
 				id: 'issue-id-c',

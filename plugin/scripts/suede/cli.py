@@ -16,7 +16,7 @@ from typing import Dict, List, NoReturn, Optional, Set, TextIO, Tuple
 
 from . import agents, attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
     identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, on_tangled, overview, projects, rogue, \
-    session, sim, tangled, tangled_login, terminal, turn, verify
+    session, session_review, sim, tangled, tangled_login, terminal, turn, verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -906,7 +906,7 @@ def last_message(task: dict) -> str:
 
 
 def cmd_doctor(args) -> None:
-    for line in rogue.lines():
+    for line in rogue.lines() + session_review.doctor_lines():
         print("note " + line)
     installation.cmd_doctor(args)
 
@@ -934,6 +934,7 @@ def cmd_status(_args) -> None:
                  minutes, value.get("estimate_min"), value.get("pr_url", ""), key))
         if shown.startswith("idle"):
             print("%-16s last: %s" % ("", " ".join(last_message(value).split())[:STATUS_EXCERPT_CHARS]))
+    session_review.print_due()
 
 
 def late_goal_minutes(task: dict) -> Optional[float]:
@@ -2099,6 +2100,7 @@ def cmd_night_skip(args) -> None:
 
 def cmd_night_report(_args) -> None:
     write_night_report(night.latest() or fail("no night was ever started"))
+    session_review.print_due()
 
 
 def write_night_report(tonight: dict) -> None:
@@ -2135,10 +2137,12 @@ def write_night_report(tonight: dict) -> None:
 
 def cmd_merge(args) -> None:
     finish.after_merge(*merge(args, automatic=False))
+    session_review.print_due()
 
 
 def cmd_automerge(args) -> None:
     merge(args, automatic=True)
+    session_review.print_due()
 
 
 def cmd_ledger(args) -> None:
@@ -2372,7 +2376,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.set_defaults(handler=handler)
         return sub
 
-    for module in (finish, notes, on_tangled, overview, projects, terminal):
+    for module in (finish, notes, on_tangled, overview, projects, session_review, terminal):
         module.register(add)
 
     dispatch = add("dispatch", cmd_dispatch, "start a worker session in its own worktree")
