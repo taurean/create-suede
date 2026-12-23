@@ -144,7 +144,7 @@ class RecordTest(SessionReviewTest):
             prompt(7, "builder", command="pnpm install left-pad now"), prompt(8, "another", "permission_denied")])
         self.assertEqual(record[0], "not clean: 2 denials")
         self.assertIn("prompts and denials: 1 prompt, 2 denials", record)
-        self.assertIn("  prompt Bash: pnpm install left-pad", record)
+        self.assertTrue(any(line.endswith(" prompt Bash: pnpm install left-pad") for line in record), record)
 
     def test_each_sessions_transcript_is_named_and_one_that_is_gone_is_not_recorded(self):
         def kept(session):

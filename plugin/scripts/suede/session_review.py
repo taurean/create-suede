@@ -111,10 +111,14 @@ def reasons(merged: bool, sent: List[Dispatch], verdicts: List[dict], denials: L
     return found
 
 
+def shown_time(event: dict) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(event["ts"]))
+
+
 def dispatch_line(sent: Dispatch) -> str:
     event = sent.event
     return "  %s %s · %s/%s · estimated %dm, %s" % (
-        time.strftime("%Y-%m-%d %H:%M", time.localtime(event["ts"])), sent.name, gate.current_tier(event["tier"]),
+        shown_time(event), sent.name, gate.current_tier(event["tier"]),
         event["size"], event["estimate_min"],
         "no result" if sent.minutes is None else "took " + ledger.shown_minutes(sent.minutes))
 
@@ -126,7 +130,7 @@ def verdict_line(verdict: dict) -> str:
 
 def prompt_line(kind: str, event: dict) -> str:
     """Only the first words of a command, which can hold a secret further on."""
-    return "  %s %s: %s" % (kind, event["tool"], " ".join(event["input"].split()[:3]))
+    return "  %s %s %s: %s" % (shown_time(event), kind, event["tool"], " ".join(event["input"].split()[:3]))
 
 
 def transcript_line(name: str, session_id: Optional[str]) -> str:
