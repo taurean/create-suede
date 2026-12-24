@@ -14,6 +14,7 @@ import {
 	cpSync,
 	existsSync,
 	mkdirSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	symlinkSync,
@@ -66,6 +67,35 @@ function installPackage(): void {
 	mac.variables = { ...mac.variables, PATH: path };
 }
 
+/** Shows how Claude Code would be started, and what it hears. It starts no session. */
+function addClaude(): void {
+	mac.program(
+		'claude',
+		`case $1 in agents|plugin) echo '[]'; exit ;; esac
+echo "── claude, in $(pwd)"
+count=0
+for word in "$@"; do count=$((count + 1)); printf '── argument %s: %s\\n' "$count" "$word"; done
+[ "$1" != --bg ] || echo "backgrounded · 1a2b3c4d · $3"
+if [ -t 0 ]; then printf 'type something: '; read -r typed; echo "── claude heard: $typed"; fi`
+	);
+}
+
+/** PATH on a Mac without Claude Code: no folder with a `claude`, and the other stand-ins in a folder of their own. */
+function pathWithoutClaude(): string {
+	const others = join(mac.root, 'programs-without-claude');
+	mkdirSync(others);
+	const folders = (mac.environment.PATH ?? '').split(delimiter);
+	for (const folder of [mac.programs, join(PACKAGE, 'tests', 'stand-ins')]) {
+		for (const name of readdirSync(folder)) {
+			const link = join(others, name);
+			if (name !== 'claude' && !existsSync(link)) symlinkSync(join(folder, name), link);
+		}
+	}
+	return [others, ...folders.filter((folder) => !existsSync(join(folder, 'claude')))].join(
+		delimiter
+	);
+}
+
 function setUp(): void {
 	execFileSync(process.execPath, [program, '--root', mac.root, 'setup', '--no-backup'], {
 		env: mac.environment,
@@ -87,7 +117,9 @@ function addTemplate(): void {
 }
 
 function addProjects(): void {
-	const contract = (name: string) => ({ 'suede.json': `{\n  "project": "${name}"\n}\n` });
+	const contract = (name: string, settings = {}) => ({
+		'suede.json': JSON.stringify({ project: name, ...settings }, null, 2) + '\n'
+	});
 	const pantry = mac.project('pantry', contract('pantry'));
 	git(pantry, 'tag', '1.0.0');
 	git(pantry, 'push', '--quiet', 'origin', 'main:21-shelves', 'main:22-jars');
@@ -105,7 +137,9 @@ function addProjects(): void {
 	write(join(pantry, '.DS_Store'), 'finder');
 	write(join(pantry, 'README.md'), '# pantry, edited\n');
 	for (const name of ['shed', 'cellar']) {
-		git(mac.project(name, contract(name)), 'tag', '1.0.0');
+		// "Auto" is a wrong value.
+		const settings = name === 'shed' ? { delegate: 'Auto' } : {};
+		git(mac.project(name, contract(name, settings)), 'tag', '1.0.0');
 		mac.onGitHub(name, (project) => {
 			project.visibility = name === 'cellar' ? 'PRIVATE' : 'PUBLIC';
 		});
@@ -155,7 +189,7 @@ function addProjectsToPublish(): void {
 		'package.json': '{\n\t"name": "kiln",\n\t"version": "1.0.0"\n}\n'
 	});
 	git(kiln, 'tag', '1.0.0');
-	const settings = { project: 'kiln', commands: { publish } };
+	const settings = { project: 'kiln', delegate: 'auto', commands: { publish } };
 	write(join(kiln, 'suede.json'), JSON.stringify(settings, null, '\t') + '\n');
 	git(kiln, 'add', '--all');
 	git(kiln, 'commit', '--quiet', '-m', 'Fire at 1200 degrees (#1)');
@@ -192,6 +226,7 @@ function addRepositories(): void {
 
 installPackage();
 setUp();
+addClaude();
 mac.signInToTangled();
 addTemplate();
 addProjects();
@@ -214,6 +249,7 @@ script('suede', `exec ${suede} "$@"`);
 script('as-suede', `export SUEDE_ACTS_AS=suede; exec ${suede} "$@"`);
 script('screens', `keys=$1; shift; exec terminal --keys "$keys" -- ${suede} "$@"`);
 script('run', 'exec "$@"');
+script('without-claude', `export PATH='${pathWithoutClaude()}'; exec ${suede} "$@"`);
 script('sign-in', `exec tangled-services sign-in "$1" '${mac.loginsOf('person')}'`);
 script('let-suede-in', 'exec tangled-services let-in suede.example "studio.example/$1"');
 script('drop-network', `touch ${afterPush}`);
@@ -257,8 +293,10 @@ script('ci-says', change('data["commits"][sys.argv[3]] = sys.argv[2]'));
 console.log(`Everything is in ${mac.root}
 
   ./suede <command>                 the built package, as the person; stands in for the terminal's \`suede\`
-  ./screens <keys> <command>        the same in a simulated terminal, printing each screen; keys: left,enter,text:<words>
+  ./screens <keys> <command>        the same in a simulated terminal, printing each screen; keys: left,enter,text:<words>,
+                                    paste:<file> for its text as a terminal pastes it
   ./as-suede <command>              the same as Suede's account on Tangled, which a Claude session acts as
+  ./without-claude <command>        ./suede on a Mac without Claude Code
   ./run <program> <arguments>       git, gh or tangled-services with the stand-ins in place
 
 What goes wrong on Tangled, until ./restore ends all of it:
@@ -294,13 +332,16 @@ Signing in to Tangled opens no browser here. ./suede login <handle> and ./suede 
 sign-in page to ${join(mac.tangled, 'sign-in.html')}: open it in a browser of your own and
 approve or deny there. Suede's key is ${join(mac.root, 'suede-key')}.
 
+\`claude\` starts no session here. It prints its folder and each argument, and so the prompt, and what you type to it.
+
 ./suede new copies a template of a few files, which is on this disk.
 Projects, all on GitHub, in ${join(mac.home, 'Developer')}:
   pantry    public, 2 pull requests, 19 issues, a tag, an edited README.md and an untracked .DS_Store
-  shed      public, a tag, nothing open
+  shed      public, a tag, nothing open; its "delegate" setting is "Auto", which is a wrong value
   cellar    private, a tag, nothing open
   create-suede    this package, ${installedVersion()} tagged, on npm and installed with mise; 3 changes since; its real publish command
-  kiln      1.0.0 tagged, 2 changes since; its publish command writes the version to ${join(mac.root, 'kiln-is-out')}
+  kiln      1.0.0 tagged, 2 changes since; its publish command writes the version to ${join(mac.root, 'kiln-is-out')};
+            its "delegate" setting is "auto"
 
 Repositories on Tangled of the organisation studio.example, in which you may push:
   larder    public, empty, and Suede may push
