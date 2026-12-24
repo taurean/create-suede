@@ -7,6 +7,10 @@ export interface Context {
 	moveFile: string | undefined;
 	/** Whether someone sits at a terminal who can answer a question. */
 	canAsk: boolean;
+	/** Whether what is printed goes to a terminal, also where text is piped in and nobody can be asked. */
+	hasScreen: boolean;
+	/** Reads all that is piped in; undefined where a keyboard is. */
+	readPiped: (() => Promise<Buffer>) | undefined;
 	/** Whether Claude runs this. With `--root`, a session counts as a person who tries Suede out. */
 	inClaudeSession: boolean;
 	/** Whether Suede acts and not the person, as in every Claude session; also with `--root`. */

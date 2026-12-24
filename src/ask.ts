@@ -1,11 +1,12 @@
 import * as prompts from '@clack/prompts';
 import type { Context } from './context.ts';
+import { asPasted, onOneLine, withPaste } from './paste.ts';
 import { paint } from './style.ts';
 
 /** Escape or Ctrl-C at a question. */
 export class Cancelled extends Error {
-	constructor() {
-		super('Cancelled. Nothing changed.');
+	constructor(message = 'Cancelled. Nothing changed.') {
+		super(message);
 	}
 }
 
@@ -88,6 +89,29 @@ export async function askText(
 				value?.trim() ? refuse(value.trim()) : 'Type something, or press Escape to cancel.'
 		})
 	).trim();
+}
+
+/**
+ * Asks for words that may be pasted in several lines, and gives them back as they were typed. Only a
+ * pressed Enter ends the answer. Without `isRequired`, Enter alone skips the question.
+ */
+export async function askAtLength(
+	context: Context,
+	question: { message: string; missing: string; isRequired: boolean; initial?: string }
+): Promise<string> {
+	requireSomeoneToAsk(context, question.missing);
+	const { message, isRequired, initial = '' } = question;
+	const answer = await withPaste((input) =>
+		prompts.text({
+			message,
+			input,
+			initialValue: onOneLine(initial),
+			placeholder: isRequired ? undefined : 'Enter skips this',
+			validate: (value) =>
+				isRequired && !value?.trim() ? 'Type something, or press Escape to cancel.' : undefined
+		})
+	);
+	return asPasted(answered(answer));
 }
 
 /** A question that Enter answers with no. */

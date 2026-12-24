@@ -50,9 +50,10 @@ the ceiling that fails the check, never the target: a raised ceiling with no
 goal fails the same way again later. A change that slows the suites says by how
 much in the PR's Verified.
 
-Claude's sandbox denies files named `.env` and `.dev.vars`, so the test in
-`env-files` fails when run directly there. `/usr/local/suede/bin/suede check`
-runs the scoped tests outside it.
+Claude's sandbox denies files named `.env` and `.dev.vars`, and has no
+pseudo-terminals. So the test in `env-files`, and the one in `projects` that
+pipes text in at a terminal, fail when run directly there.
+`/usr/local/suede/bin/suede check` runs the scoped tests outside it.
 
 ## Layout
 
@@ -121,6 +122,9 @@ and `IMPOSSIBLE.md` ship in the npm package.
 - `python3 tests/live_tangled.py` checks the client against the real Tangled with real
   accounts, from the sign-ins to a merge. Only the owner runs it. With the stand-in's path in
   `SUEDE_STAND_IN_FOR_TANGLED` and a scratch `HOME`, anyone may.
+- `delegation.py` writes the prompt for every goal that `suede delegate` hands over, with
+  the standing text in `templates/delegate.md`. `src/delegate.ts` asks the person and gets
+  the prompt from `suede delegate --json`.
 - `agents.py` is the only file that asks `claude` which sessions are open, or ends one.
   It ends only a background session that Suede's record ties to the task and role, or
   to the night. What a person opened in a terminal is not one.

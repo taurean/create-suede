@@ -77,7 +77,7 @@ export function applyToDemoPage(source: string, name: string, description: strin
 }
 
 /** What the owner of the template chose for it, and nobody chose for the new project. */
-const OPT_INS = 'standard_automerge_since|ci_trusted|deploys_on_merge|host';
+const OPT_INS = 'standard_automerge_since|ci_trusted|deploys_on_merge|host|delegate';
 
 /**
  * Gives a `suede.json` the project's name and host, as `HOSTS` in `src/host.ts` names it, and takes

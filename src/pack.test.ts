@@ -156,21 +156,29 @@ describe('the packed npm package', { tags: ['slow'] }, () => {
 			HOME: elsewhere,
 			CLAUDE_CONFIG_DIR: elsewhere,
 			SUEDE_ROOT: elsewhere,
-			PYTHONDONTWRITEBYTECODE: '1'
+			// Out of the disk and the package. Without any, each start of Suede compiles all of it again.
+			PYTHONPYCACHEPREFIX: join(scratch, 'bytecode')
 		};
 		const suede = (...words: string[]) => {
 			const args = [join(packed, 'dist/suede.mjs'), '--root', disk, ...words];
 			const { status, stdout, stderr } = spawnSync('node', args, { env, encoding: 'utf8' });
 			return { status, output: stdout + stderr };
 		};
+		/** Suede writes no bytecode itself, but uses what is there. */
+		const compile = (scripts: string) =>
+			execFileSync('/usr/bin/python3', ['-c', 'import suede.cli'], {
+				env: { ...env, PYTHONPATH: scripts }
+			});
 		const guard = (tool: string, input: object) => {
 			const event = JSON.stringify({ tool_name: tool, tool_input: input, cwd: scratch });
 			const hook = [join(lockedCopy, 'scripts/hook.py'), 'guard'];
 			return spawnSync('/usr/bin/python3', hook, { env, input: event }).status;
 		};
 
+		compile(join(packed, 'plugin/scripts'));
 		const setup = suede('setup', '--backup');
 		expect(setup.status, setup.output).toBe(0);
+		compile(join(lockedCopy, 'scripts'));
 		const doctor = suede('doctor');
 		expect(doctor.status, doctor.output).toBe(0);
 		expect(suede('update').output).toContain('is in place already');

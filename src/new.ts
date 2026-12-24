@@ -58,7 +58,8 @@ async function openToGit(
 	}
 }
 
-export async function runNew(context: Context, [given]: string[], flags: Flags): Promise<void> {
+/** Returns the name of the project it made. */
+export async function runNew(context: Context, [given]: string[], flags: Flags): Promise<string> {
 	const missing = await findMissingTools();
 	if (missing.length > 0) {
 		const lines = missing.map((tool) => `${tool}: ${REQUIRED_TOOLS[tool]}`);
@@ -132,4 +133,5 @@ export async function runNew(context: Context, [given]: string[], flags: Flags):
 		arrived: `You're in ${name}`,
 		terminal: overview?.terminal ?? 'off'
 	});
+	return name;
 }

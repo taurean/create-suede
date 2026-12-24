@@ -15,9 +15,10 @@ import tempfile
 import time
 from typing import Dict, List, NamedTuple, NoReturn, Optional, Set, TextIO, Tuple
 
-from . import agents, attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
-    identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, on_tangled, overview, projects, release, \
-    releases, rogue, session, session_review, sim, summaries, tangled, tangled_login, terminal, turn, verify
+from . import agents, attestation, audit, backup, checks, clock, delegation, finish, gate, git_access, home, host, \
+    host_choice, identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, on_tangled, overview, \
+    projects, release, releases, rogue, session, session_review, sim, summaries, tangled, tangled_login, terminal, turn, \
+    verify
 from .installation import fail, read_text
 
 MODELS = {"build": {gate.ROUTINE: "sonnet", gate.STANDARD: "opus", gate.SENSITIVE: "opus"},
@@ -2045,8 +2046,7 @@ def start_night_session(tonight: dict, why: str) -> Optional[str]:
     """Starts a fresh session and makes it the one that runs the night, or returns why none started. Hold
     `night.one_at_a_time` around it: the session can dispatch only once its id is recorded."""
     folder = home_checkout()
-    # Claude Code moves a background session into a worktree before its first edit, where `suede dispatch` refuses.
-    settings = {"env": {lib.NIGHT_MARKER: "1"}, "worktree": {"bgIsolation": "none"}}
+    settings = dict(agents.STAYS_IN_ITS_FOLDER, env={lib.NIGHT_MARKER: "1"})
     code, output = lib.run(["claude", "--bg", "-n", "night · " + tonight["id"][:10], "--model", NIGHT_MODEL,
                             "--permission-mode", "auto", "--settings", json.dumps(settings),
                             night.session_prompt(tonight)], cwd=folder, timeout=START_SECONDS)
@@ -2457,7 +2457,7 @@ def build_parser() -> argparse.ArgumentParser:
         sub.set_defaults(handler=handler)
         return sub
 
-    for module in (finish, notes, on_tangled, overview, projects, release, session_review, terminal):
+    for module in (delegation, finish, notes, on_tangled, overview, projects, release, session_review, terminal):
         module.register(add)
 
     dispatch = add("dispatch", cmd_dispatch, "start a worker session in its own worktree")

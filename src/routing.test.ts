@@ -196,6 +196,9 @@ describe('which program runs a command', () => {
 			expect({ stdout, status }).toEqual({ stdout: '', status: 1 });
 			expect(stderr).toContain('suede start is for the person only.');
 		}
+		const goal = suedeWith({ CLAUDECODE: '1' }, 'delegate', 'pantry', '--from', 'goal.md');
+		expect({ stdout: goal.stdout, status: goal.status }).toEqual({ stdout: '', status: 1 });
+		expect(goal.stderr).toContain('/usr/local/suede/bin/suede delegate [project] --from <file>');
 		const moved = suedeWith({ CLAUDECODE: '1' }, 'move', 'pantry', 'a.example/b', '--yes');
 		expect({ stdout: moved.stdout, status: moved.status }).toEqual({ stdout: '', status: 1 });
 		expect(moved.stderr).toContain('suede move is for the person only.');

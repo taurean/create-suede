@@ -131,7 +131,7 @@ XRPC_WRITE_ADDRESS = re.compile(r"[^\s?#\"']*" + XRPC_WRITE)
 
 KEYCHAIN_SUBCOMMANDS = {"find-generic-password", "find-internet-password", "dump-keychain", "export"}
 
-ORCHESTRATOR_ONLY = {"dispatch", "merge", "automerge", "work", "drift", "night"}
+ORCHESTRATOR_ONLY = {"delegate", "dispatch", "merge", "automerge", "work", "drift", "night"}
 CLAUDE_PROGRAMS = {"claude", "claude-code"}
 # Claude Code documents both as running without a session or a model. It does not say what a session flag such as `--bg`
 # does after them, so only their own flags pass.
@@ -583,6 +583,8 @@ def check_argv(argv: List[str], scope: Scope) -> Optional[str]:
     if scope.worker and subcommand in ORCHESTRATOR_ONLY:
         return ("`suede %s` is the orchestrator's: a worker session cannot start, merge or brief other sessions"
                 % subcommand)
+    if scope.night and subcommand == "delegate":
+        return "the night session cannot run `suede delegate`: %s" % night.REFUSED_COMMANDS["delegate"]
     if scope.night and given != argv and any(os.path.basename(word) in SUEDE_PROGRAMS for word in given):
         return ("the night session runs `suede` with nothing in front of it: a variable set there could hide the "
                 "session from the night's rules")

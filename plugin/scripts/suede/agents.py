@@ -8,6 +8,8 @@ from typing import List, Optional, Set, Tuple
 from . import lib
 
 ENDING_SECONDS = 15
+# Claude Code moves a background session into a worktree before its first edit, where `suede dispatch` refuses.
+STAYS_IN_ITS_FOLDER = {"worktree": {"bgIsolation": "none"}}
 
 
 def listed(cwd: str, *flags: str) -> Tuple[Optional[List[dict]], str]:

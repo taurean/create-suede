@@ -8,6 +8,10 @@ describe('projects and what needs you', { tags: ['slow'] }, () => {
 	let pantry: string;
 	const developer = (...path: string[]) => join(mac.home, 'Developer', ...path);
 
+	/** What Claude was last started with. */
+	const asked = () => join(mac.root, 'asked');
+	const issues = () => mac.onGitHub('pantry', (project) => Object.keys(project.issues));
+
 	/** A pushed task with an open pull request, unless it is only here. */
 	function task(name: string, { isDraft = false, hasPr = true } = {}): string {
 		const folder = join(pantry, '.claude', 'worktrees', name);
@@ -36,7 +40,12 @@ describe('projects and what needs you', { tags: ['slow'] }, () => {
 	beforeAll(() => {
 		mac = new ScratchMachine();
 		for (const clipboard of ['pbcopy', 'wl-copy']) mac.program(clipboard, 'cat > /dev/null');
-		mac.program('claude', 'pwd; echo "claude was asked: $1"');
+		mac.program(
+			'claude',
+			`case $1 in agents) echo '[]'; exit ;; esac
+pwd; echo "claude was asked: $1"; printf %s "$1" >'${asked()}'
+if [ -t 0 ]; then read -r typed; echo "claude heard: $typed"; fi`
+		);
 		pantry = mac.project('pantry', { 'suede.json': '{"commands":{"publish":"./out"}}\n' });
 		mac.onGitHub('pantry', ({ issues }) => {
 			issues['12'] = { title: 'Add recipe search', state: 'OPEN', body: '' };
@@ -103,6 +112,95 @@ describe('projects and what needs you', { tags: ['slow'] }, () => {
 			'own-work is already in progress. Try suede go pantry own-work.'
 		);
 		expect(refused.code).toBe(1);
+	});
+
+	const PASTE =
+		'Search the recipes, "fast".\n\nWith `grep` and $(date) 🍲\n\n  https://example.com/a, /tmp/my\\ notes.md\n';
+	const NEW_PROJECT =
+		'up,up,enter,when:called,text:%,enter,text:Try things out,enter,enter,up,enter';
+
+	it('makes a new project, takes a paste of several lines as one answer, and tells Claude all of it', () => {
+		const template = mac.project('template', {
+			'package.json': '{\n\t"name": "suede",\n\t"version": "1.0.0"\n}\n'
+		});
+		git(template, 'tag', '2026.12.1');
+		git(template, 'push', '--quiet', '--tags');
+		mac.template = join(mac.root, 'origins', 'template.git');
+		mac.list({ pantry });
+		const paste = join(mac.root, 'paste.txt');
+		write(paste, PASTE);
+
+		const keys = `${NEW_PROJECT.replace('%', 'demo')},when:Describe,paste:${paste},enter,enter,enter,text:No hurry,enter`;
+		const { said, code } = mac.inTerminal(pantry, keys, 'delegate');
+
+		expect(said).toMatch(
+			/Which project\?\n│ {2}● pantry +you're here.*\n│ {2}○ New project…\n│ {2}○ More than one, or not sure/
+		);
+		expect(said).toContain('✓ Created demo from suede 2026.12.1');
+		for (const question of ['Curveballs', 'Starting shape']) {
+			expect(said).toContain(`${question} to consider`);
+		}
+		expect(code).toBe(0);
+		const prompt = readFileSync(asked(), 'utf8');
+		expect(prompt).toContain('Project: demo, in ');
+		expect(prompt).toContain('demo has no GitHub or Tangled remote');
+		expect(prompt).toContain(
+			`## Describe the goal\n\n${PASTE}\n\n## Additional comments\n\nNo hurry\n`
+		);
+		expect(prompt).toContain('at most three, most costly first');
+		expect(prompt).not.toContain('Curveballs');
+		expect(mac.listed()['demo']).toBe(developer('demo'));
+	});
+
+	it('says after Escape that a new project is there, and starts nothing', () => {
+		rmSync(asked(), { force: true });
+		const keys = `${NEW_PROJECT.replace('%', 'lamp')},when:Describe,escape`;
+		const { said, code } = mac.inTerminal(pantry, keys, 'delegate');
+		expect(said).toContain('No session was started. The project lamp is in ~/Developer/lamp.');
+		expect(said).not.toContain('Nothing changed');
+		expect(code).toBe(1);
+		expect(existsSync(asked())).toBe(false);
+	});
+
+	it('takes a word that names no project for the goal, to correct, and files nothing', () => {
+		const before = issues();
+		const { said } = mac.inTerminal(
+			pantry,
+			'up,enter,text:!,enter,enter,enter,enter',
+			'delegate',
+			'pantyr'
+		);
+		expect(said).toMatch(/Describe the goal\n│ {2}pantyr/);
+		const prompt = readFileSync(asked(), 'utf8');
+		expect(prompt).toContain('Project: more than one, or not sure');
+		expect(prompt).toContain('## Describe the goal\n\npantyr!\n\n---');
+		expect(issues()).toEqual(before);
+	});
+
+	it('opens Claude on the terminal with its keys, where the text came through a pipe', () => {
+		const { said, code } = mac.piping(PASTE, pantry, 'yes, file it', 'delegate', 'pantry');
+		expect(readFileSync(asked(), 'utf8')).toContain(`\n\n${PASTE}\n\n---`);
+		expect(said).not.toContain('Describe the goal');
+		expect(said).toContain('claude heard: yes, file it');
+		expect(code).toBe(0);
+	});
+
+	it('starts nothing without text where nobody can answer, and says what to pass', () => {
+		rmSync(asked(), { force: true });
+		const empty = join(mac.root, 'empty.md');
+		write(empty, '\n');
+		for (const [because, ...args] of [
+			['--from <file>, or pipe it in', 'pantry'],
+			['Cannot read gone.md', '--from', 'gone.md'],
+			['empty.md is empty', 'pantry', '--from', empty],
+			['12 is there already', 'pantry', '12', '--from', empty]
+		] as [string, ...string[]][]) {
+			const { said, code } = mac.suede(pantry, 'delegate', ...args);
+			expect(said).toContain(because);
+			expect(said).toContain('No session was started.');
+			expect(code).toBe(1);
+		}
+		expect(existsSync(asked())).toBe(false);
 	});
 
 	it('clones a repository of yours from the menu, lists it, and writes nothing into it', () => {

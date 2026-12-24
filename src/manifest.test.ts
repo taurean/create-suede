@@ -126,6 +126,7 @@ describe('applyToSuedeJson', () => {
 	"protected_branches": ["main"],
 	"ci_trusted": true,
 	"deploys_on_merge": true,
+	"delegate": "auto",
 	"host": "github"
 }
 `;

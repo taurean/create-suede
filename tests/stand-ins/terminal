@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 import { spawn } from 'node:child_process';
-import { writeFileSync } from 'node:fs';
+import { readFileSync, writeFileSync } from 'node:fs';
 import { constants } from 'node:os';
 import xterm from '@xterm/headless';
 
@@ -12,6 +12,8 @@ A key is pressed once the command waits for one. Keys:
 
   up down left right space enter escape backspace ctrl-c
   text:<what to type>
+  paste:<file>         the text of the file, as a terminal pastes it: a line break comes as Enter does, and between two
+                       marks if the command asked for them
   when:<text>          press nothing until the screen shows the text, also while no question is open;
                        a ctrl-c after it reaches everything the command started, as in a real terminal
 
@@ -52,7 +54,7 @@ function readArguments(argv) {
 		options[name] = flags[i + 1];
 	}
 	const keys = options.keys.split(',').filter(Boolean);
-	const unknown = keys.find((key) => !Object.hasOwn(KEYS, key) && !/^(text|when):/.test(key));
+	const unknown = keys.find((key) => !Object.hasOwn(KEYS, key) && !/^(text|paste|when):/.test(key));
 	if (unknown) {
 		console.error(`terminal: no key is called ${unknown}`);
 		process.exit(2);
@@ -126,7 +128,8 @@ function styleOf(cell) {
 function asHtml() {
 	return lines()
 		.map((line) => {
-			const end = line.translateToString(true).length;
+			// An emoji can take fewer cells than its text is long.
+			const end = Math.min(line.translateToString(true).length, line.length);
 			let html = '';
 			for (let x = 0; x < end; x++) {
 				const cell = line.getCell(x);
@@ -137,6 +140,13 @@ function asHtml() {
 			return html;
 		})
 		.join('\n');
+}
+
+function typed(key) {
+	if (key.startsWith('text:')) return key.slice('text:'.length);
+	if (!key.startsWith('paste:')) return KEYS[key];
+	const text = readFileSync(key.slice('paste:'.length), 'utf8').replace(/\r?\n/g, '\r');
+	return terminal.modes.bracketedPasteMode ? `\u001B[200~${text}\u001B[201~` : text;
 }
 
 const screens = [];
@@ -180,7 +190,7 @@ function press() {
 	}
 	keepScreen(keys.shift());
 	changed = Date.now();
-	child.stdin.write(key.startsWith('text:') ? key.slice('text:'.length) : KEYS[key]);
+	child.stdin.write(typed(key));
 }
 
 const timer = setInterval(press, 15);

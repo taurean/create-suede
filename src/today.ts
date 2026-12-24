@@ -101,7 +101,7 @@ function actions(context: Context, overview: Overview): Choice<Action>[] {
 		.filter(({ state, folder }) => state === 'merged' && folder).length;
 	return [
 		{ label: 'Start something', value: () => runStart(context, []) },
-		{ label: 'Delegate something to Claude', value: () => runDelegate(context, []) },
+		{ label: 'Delegate something to Claude', value: () => runDelegate(context, [], {}) },
 		{ label: 'Note an issue for later', value: () => runIssue(context, []) },
 		...(merged
 			? [

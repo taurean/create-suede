@@ -27,7 +27,7 @@ interface Target {
 	asked: boolean;
 }
 
-async function readSubject(project: Project, given: string): Promise<Subject> {
+export async function readSubject(project: Project, given: string): Promise<Subject> {
 	const text = await withoutLink(project.checkout, given);
 	if (linkIn(text)) throw new Error(`${text} is not in the repository of ${project.name}.`);
 	const task = findTask(project, text);
@@ -106,11 +106,10 @@ export async function askTitle(context: Context, missing: string): Promise<strin
 export async function chooseIssue(
 	context: Context,
 	project: Project,
-	issues: NonNullable<Project['issues']>,
-	command: string
+	issues: NonNullable<Project['issues']>
 ): Promise<Subject> {
 	const started = new Set(inProgress(project).map(({ issue }) => issue));
-	const missing = `suede ${command} needs an issue of ${project.name}, by number, or a title for a new one`;
+	const missing = `suede start needs an issue of ${project.name}, by number, or a title for a new one`;
 	const issue = await choose<(typeof issues)[number] | undefined>(context, {
 		message: 'What are you working on?',
 		missing,

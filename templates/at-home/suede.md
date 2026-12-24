@@ -27,6 +27,23 @@ A project that is not in `projects.json` yet needs setting up before the loop be
 
 In the same message, ask the user to run `claude` once in the project's folder and accept the trust prompt; no worker can start before that. For an empty repository, the first push of `main` is the user's too.
 
+## When `suede delegate` opened this session
+
+The first message has the project or says that it is open, the goal word for word, and whether the project's setting is `ask` or `auto`. No issue is filed yet. Take the setting from that message and do not work it out yourself.
+
+1. **Costly faults.** Look for them as the end of that message says. Raise them, or say in one line that there are none. When you raise one, wait for the user's decision, with `auto` too: it may change the issue.
+2. **Show the issue.** The project, a title, and a description that you write from the goal. Below it the answers, unchanged, each under its question. Then ask "File it?"
+3. **File it after a yes.** Write the description and the answers to a file and run `suede issue-create --project <name> --title "<title>" --body-file <file>`. For a project that is not in `projects.json`, pass `--repo <folder>` in place of `--project`. A change that the user asks for is not a yes: show the issue again.
+4. **Go on with the loop** from that issue, and dispatch with `--issue <n>`.
+
+With `auto`, leave out step 2: file the issue without showing it first, and give its link.
+
+- **Several projects, or not sure which**: settle which ones it is about. File one issue in each, and show them together for one yes. When one of them is `ask`, all of them wait for that yes.
+- **No repository on GitHub or Tangled**: say that no issue can be filed, and nothing dispatched, until the project has one. Ask the user to make an empty repository, add it as `origin` and push `main`. Offer to keep the goal in `briefs/` until then.
+- **In the background**: a Claude session handed the goal over with `suede delegate [project] --from <file>`, and the user reads this later. Ask here and wait.
+
+You may hand a goal over in the same way when it needs a session of its own: write it to a file, run that command, and tell the user the name that it prints.
+
 ## The loop
 
 1. **Goal.** Restate it in one line. Ask the user only when their answer changes the plan.

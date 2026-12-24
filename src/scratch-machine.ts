@@ -6,6 +6,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	realpathSync,
 	renameSync,
@@ -26,6 +27,24 @@ const GIT_SETTINGS = join(PACKAGE, 'src', 'scratch.gitconfig');
 
 /** Apple's `/usr/bin/git` looks the real one up again, and slowly, for each home folder that is new to it. */
 const GIT = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
+
+/** The simulated terminal gives keys through stdin, so it cannot pipe text in as well. */
+const PIPE_AT_A_TERMINAL = `
+import os, pty, subprocess, sys
+keyboard, screen = pty.openpty()
+os.write(keyboard, sys.argv[1].encode() + b"\\n")
+running = subprocess.Popen(sys.argv[2:], stdout=screen, stderr=screen)
+os.close(screen)
+while True:
+    try:
+        shown = os.read(keyboard, 4096)
+    except OSError:
+        break
+    if not shown:
+        break
+    sys.stdout.buffer.write(shown)
+sys.exit(running.wait())
+`;
 
 interface Ran {
 	code: number | null;
@@ -140,6 +159,8 @@ export class ScratchMachine {
 			cwd: this.home,
 			moveFile: undefined,
 			canAsk: false,
+			hasScreen: false,
+			readPiped: undefined,
 			inClaudeSession: false,
 			suedeActs: false,
 			template: this.template
@@ -173,6 +194,20 @@ export class ScratchMachine {
 		return checkout;
 	}
 
+	/** Makes a repository with one release the template of `suede new`, and lists no project. */
+	addTemplate(): void {
+		const template = this.project('template', {
+			'package.json': '{\n\t"name": "suede",\n\t"version": "1.0.0"\n}\n',
+			'suede.json': '{\n\t"project": "suede"\n}\n',
+			'.github/workflows/suede-ci.yml': 'on: push\n',
+			'.github/workflows/deploy.yml': 'on: push\n'
+		});
+		git(template, 'tag', '2026.12.1');
+		git(template, 'push', '--quiet', '--tags');
+		this.list({});
+		this.template = join(this.root, 'origins', 'template.git');
+	}
+
 	listed(): Record<string, string> {
 		const text = readFileSync(join(this.home, 'Developer', '@home', 'projects.json'), 'utf8');
 		return JSON.parse(text) as Record<string, string>;
@@ -180,6 +215,12 @@ export class ScratchMachine {
 
 	list(projects: Record<string, string>): void {
 		write(join(this.home, 'Developer', '@home', 'projects.json'), JSON.stringify(projects));
+	}
+
+	/** The file of each repository that the stand-in for Tangled holds. */
+	heldOnTangled(): string[] {
+		const folder = join(this.tangled, 'repositories');
+		return existsSync(folder) ? readdirSync(folder).sort() : [];
 	}
 
 	/** What the stand-in for GitHub knows about a project; `change` may alter it. */
@@ -269,12 +310,13 @@ export class ScratchMachine {
 		return result;
 	}
 
-	private run(folder: string, program: string, args: string[]): Ran {
+	private run(folder: string, program: string, args: string[], input = ''): Ran {
 		const move = join(this.root, 'move-to');
 		writeFileSync(move, '');
 		const { status, stdout, stderr } = spawnSync(program, args, {
 			cwd: folder,
 			encoding: 'utf8',
+			input,
 			env: { ...this.environment, ...(this.loadsFunction && { SUEDE_MOVE_TO: move }) }
 		});
 		return {
@@ -306,6 +348,12 @@ export class ScratchMachine {
 	inTerminal(folder: string, keys: string, ...args: string[]): Ran {
 		const command = [process.execPath, bundled(), '--root', this.root, ...args];
 		return this.run(folder, join(STAND_INS, 'terminal'), ['--keys', keys, '--', ...command]);
+	}
+
+	/** Runs `suede` in a terminal in which `typed` is entered, with `text` piped in. */
+	piping(text: string, folder: string, typed: string, ...args: string[]): Ran {
+		const command = [process.execPath, bundled(), '--root', this.root, ...args];
+		return this.run(folder, 'python3', ['-c', PIPE_AT_A_TERMINAL, typed, ...command], text);
 	}
 
 	remove(): void {

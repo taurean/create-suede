@@ -365,6 +365,12 @@ class GuardTest(NightStateTest):
             self.assertIn("nothing in front", self.screened(NIGHT_SESSION, prefix + plain))
             self.assertIsNone(self.screened(OWNER_SESSION, prefix + plain))
 
+    def test_the_night_session_cannot_hand_a_goal_over(self):
+        begin(NIGHT_SESSION, BEGAN)
+        command = "/usr/local/suede/bin/suede delegate demo --from goal.md"
+        self.assertIn("the night session cannot run `suede delegate`", self.screened(NIGHT_SESSION, command))
+        self.assertIsNone(self.screened(OWNER_SESSION, command))
+
     def test_a_worker_cannot_run_any_night_command(self):
         scope = guard.Scope(lib.STATE_DIR, worker=True)
         for action in ("start --session x", "stop", "skip", "report"):

@@ -711,6 +711,7 @@ class WorkerSessionTest(SessionsTest):
                             "cd %s && suede automerge --pr 7" % self.main,
                             "./bin/suede automerge --pr 7",
                             "suede work %s list" % self.main,
+                            "cd %s && /usr/local/suede/bin/suede delegate demo --from goal.md" % self.main,
                             self.DISPATCH % self.main]:
                 self.assert_refused(command, worker)
 
