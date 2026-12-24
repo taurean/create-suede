@@ -401,10 +401,9 @@ class WentOn(Exception):
 
 
 class RefusedInside(unittest.TestCase):
-    """`delegate` is the npm command's, which refuses every Claude session: `src/routing.test.ts`."""
     COMMANDS = (["dispatch", "--project", "pantry", "--task", "x", "--tier", "R2", "--size", "S", "--brief", "b.md"],
                 ["work", "--project", "pantry", "x"], ["merge", "--pr", "5"], ["automerge", "--pr", "5"],
-                ["night", "start"])
+                ["night", "start"], ["delegate", "pantry", "--from", "goal.md"])
 
     def run_inside(self, words, inside):
         with mock.patch.object(passes, "inside", return_value=inside), mock.patch.object(sys, "platform", "darwin"), \
