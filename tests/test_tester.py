@@ -235,6 +235,12 @@ class TestGateTest(TesterTest):
         merged, shown = self.merge()
         self.assertTrue(merged, shown)
 
+    def test_a_failed_job_of_the_two_that_run_the_tests_blocks_the_merge(self):
+        self.attested(verdict("pass", self.head()), tested("pass", self.head()))
+        merged, shown = self.merge(checks=[ci_check("checks"), ci_check("javascript", "fail")])
+        self.assertFalse(merged, shown)
+        self.assertIn("CI is not green (0 pending, 1 not passing)", shown)
+
     def test_a_merge_records_how_long_ci_took_from_the_first_start_to_the_last_finish(self):
         self.attested(verdict("pass", self.head()), tested("pass", self.head()))
         self.merge(checks=[ci_check("lint", started="2026-12-16T10:00:00Z", completed="2026-12-16T10:01:00Z"),

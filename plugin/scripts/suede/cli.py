@@ -13,7 +13,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from typing import Dict, List, NoReturn, Optional, Set, TextIO, Tuple
+from typing import Dict, List, NamedTuple, NoReturn, Optional, Set, TextIO, Tuple
 
 from . import agents, attestation, audit, backup, checks, clock, finish, gate, git_access, home, host, host_choice, \
     identity, installation, ledger, lib, local_changes, lsp, moving, night, notes, on_tangled, overview, projects, release, \
@@ -1510,14 +1510,27 @@ def failed_logs(root: str, checks_run: List[host.Check]) -> List[str]:
     return ["Log: %s\n%s" % (check.name, failed_step_log(root, check)) for check in checks_run if failing(check.bucket)]
 
 
-def checks_log(root: str, own: Optional[host.Check]) -> Tuple[List[str], str]:
-    """What the checks of Suede's own CI check printed, without colours, and why it cannot be read, if so."""
-    if not own:
-        return [], "cannot read the log: no `suede-ci` check ran"
+class TestLog(NamedTuple):
+    check: str
+    lines: List[str]
+    trouble: str  # why it cannot be read, if so
+
+
+def test_log(root: str, check: host.Check) -> TestLog:
+    """What the tests in one of Suede's own CI checks printed, without colours."""
     try:
-        return [COLOUR.sub("", line) for line in host.checks_log(root, own)], ""
+        return TestLog(check.name, [COLOUR.sub("", line) for line in host.checks_log(root, check)], "")
     except host.Failure as failure:
-        return [], "cannot read the log: %s" % failure
+        return TestLog(check.name, [], "cannot read the log: %s" % failure)
+
+
+def tests_line(logs: List[TestLog]) -> str:
+    """Every test summary in the logs. One of several logs that has none is named."""
+    parts = []
+    for log in logs:
+        missing = log.trouble or "no test summary line in this run's log"
+        parts += summaries.in_lines(log.lines) or [missing if len(logs) == 1 else "%s: %s" % (log.check, missing)]
+    return "Tests: " + " \u00b7 ".join(parts)
 
 
 def tail_of(lines: List[str]) -> str:
@@ -1552,22 +1565,21 @@ def cmd_results(args) -> None:
         print("CI: " + (host.ci_gaps(root, pr, checks_run) or ["no checks reported"])[-1])
         return
     ci = ci_summary([check.bucket for check in checks_run])
-    own = next((check for check in checks_run if check.is_suedes), None)
-    own_passed = own is not None and own.bucket in gate.PASSING_BUCKETS
-    wants_log = ci == "passing" or args.log and own_passed
-    lines, trouble = checks_log(root, own) if wants_log else ([], "")
+    own = [check for check in checks_run if check.is_suedes]
+    wants_logs = ci == "passing" or args.log
+    test_logs = [test_log(root, check) for check in own if wants_logs and check.bucket in gate.PASSING_BUCKETS]
+    if ci == "passing" and not own:
+        test_logs = [TestLog("suede-ci", [], "cannot read the log: no `suede-ci` check ran")]
     print("CI: " + ci)
     if ci == "passing":
-        print("Tests: " + (trouble or " \u00b7 ".join(summaries.in_lines(lines))
-                           or "no test summary line in this run's log"))
+        print(tests_line(test_logs))
     for check in checks_run:
         print("  %-8s %s" % (check.bucket, check.name))
     if args.log:
         logs = failed_logs(root, checks_run)
-        if wants_log:
-            logs.append("Log: %s\n%s" % (own.name if own else "suede-ci", trouble or tail_of(lines)))
-        elif own and own.bucket == host.PENDING:
-            logs.append("Log: %s has not ended; its log comes when the run ends" % own.name)
+        logs += ["Log: %s\n%s" % (log.check, log.trouble or tail_of(log.lines)) for log in test_logs]
+        logs += ["Log: %s has not ended; its log comes when the run ends" % check.name for check in own
+                 if check.bucket == host.PENDING]
         print("".join("\n%s\n" % log for log in logs), end="")
 
 

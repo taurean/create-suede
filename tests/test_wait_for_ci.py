@@ -57,6 +57,18 @@ class WaitForCiTest(ScratchRepo):
         self.assertEqual(shown[1], "CI: failing on %s: lint" % self.head[:8])
         self.assertIn("--fix-round", shown[2])
 
+    def test_either_job_of_the_tests_that_fails_or_is_cancelled_is_named_and_one_that_runs_is_waited_for(self):
+        def jobs(checks="pass", javascript="pass"):
+            return self.turns(ci_check("checks", checks), ci_check("javascript", javascript))
+
+        self.later = [jobs(javascript="pending"), jobs(checks="pending"), jobs()]
+        self.assertEqual(self.wait()[1], "CI: passing on %s" % self.head[:8])
+        self.assertEqual(self.pauses, 3)
+        for name in ("checks", "javascript"):
+            for bucket in ("fail", "cancel"):
+                jobs(**{name: bucket})()
+                self.assertEqual(self.wait()[1], "CI: failing on %s: %s" % (self.head[:8], name))
+
     def test_green_on_the_commit_before_the_push_is_no_answer(self):
         """The host may show a push a few seconds late, with the checks of the commit before it."""
         self.turns(ci_check(), head=self.before)()

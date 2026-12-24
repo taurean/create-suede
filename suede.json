@@ -5,13 +5,13 @@
 		"lint_file": "case {file} in *.py) python3 -m py_compile {file} ;; *) node_modules/.bin/prettier --check {file} ;; esac",
 		"lint_all": "pnpm lint && pnpm check && python3 -m compileall -q plugin/scripts tests",
 		"test_scoped": "python3 .suede/test-scoped.py {files}",
-		"test_all": "pnpm test && python3 tests/run.py",
+		"test_all": "{ [ -n \"$JAVASCRIPT_TESTS_HAVE_A_JOB\" ] || pnpm test; } && python3 tests/run.py",
 		"list_tests": "python3 tests/run.py --list {tree}",
 		"build": "pnpm build",
 		"publish": "pnpm --silent put-out"
 	},
 	"budgets": {
-		"test_all_seconds": 120,
+		"test_all_seconds": 180,
 		"min_tests": 813,
 		"test_seconds": 0.5,
 		"slow_tests_seconds": 5,

@@ -49,6 +49,8 @@ suede publish pantry      # release it and put it out
 
 **Merging.** `merge` holds a pull request to its checks, and one that Claude built to its review as well. For work you did yourself without a review, it says so and asks.
 
+**Test results of a pull request.** `suede results` quotes the test summary of a green run from the workflow `suede-ci`. On GitHub it reads the step that runs `python3 .suede/checks.py ci` in the job `checks`, and, when there is a job named `javascript`, the step that runs `pnpm test` in that one. A job of that name without that step is named on the `Tests:` line as one that cannot be read.
+
 **After a merge.** `suede merge` moves your main checkout on to the merged commit when it is on the base branch. Uncommitted files that are exactly what the merge brings do not stop it, and no other file of yours is touched. If the merge would overwrite one that differs, nothing in the checkout changes: `suede` names every file in the way and prints a command that brings the merge in and keeps each version of each file.
 
 **Sessions that Claude works in.** Each task that Claude takes on has one session that builds it, and others that review and test it. Suede ends a builder's session when its pull request has merged, or when another round of the same task begins, and a reviewer's or tester's once it has recorded its verdict. `claude --resume` still opens the conversation. A session that you opened yourself is never ended.
