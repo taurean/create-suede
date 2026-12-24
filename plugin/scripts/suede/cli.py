@@ -2033,8 +2033,7 @@ def start_night_session(tonight: dict, why: str) -> Optional[str]:
     """Starts a fresh session and makes it the one that runs the night, or returns why none started. Hold
     `night.one_at_a_time` around it: the session can dispatch only once its id is recorded."""
     folder = home_checkout()
-    # Claude Code moves a background session into a worktree before its first edit, where `suede dispatch` refuses.
-    settings = {"env": {lib.NIGHT_MARKER: "1"}, "worktree": {"bgIsolation": "none"}}
+    settings = dict(agents.STAYS_IN_ITS_FOLDER, env={lib.NIGHT_MARKER: "1"})
     code, output = lib.run(["claude", "--bg", "-n", "night · " + tonight["id"][:10], "--model", NIGHT_MODEL,
                             "--permission-mode", "auto", "--settings", json.dumps(settings),
                             night.session_prompt(tonight)], cwd=folder, timeout=START_SECONDS)
