@@ -25,9 +25,12 @@ A project is on this GitHub when its `origin` is a bare repository of the name `
 
   visibility       PUBLIC or PRIVATE
   permission       ADMIN, WRITE or READ: what `someone` may do there
-  checks           what CI says of a commit that `commits` does not name: SUCCESS, FAILURE, PENDING, or null for no CI
+  checks           what CI says of a commit that `commits` does not name: SUCCESS, FAILURE, CANCELLED, PENDING, or null for
+                   no CI
   commits          what CI says of single commits, as {"<sha>": "FAILURE"}
   log              the lines that the step `Suede checks` of a passed run prints, or null when GitHub deleted the log
+  javascript       add it for a `suede-ci` with this second job, on every commit that has CI:
+                   {"state": "SUCCESS", "log": ["      Tests  12 passed (12)"]}. Its state and log are as above
   closes_issues    whether a merge closes the issues that the pull request names, as GitHub does
   issues, prs      by number
 
@@ -120,7 +123,10 @@ NEW_PROJECT = {"visibility": "PUBLIC", "permission": "ADMIN", "checks": "SUCCESS
                "closes_issues": True, "issues": {}, "prs": {}}
 CLOSING = re.compile(r"\b(?:close[sd]?|fix(?:e[sd])?|resolve[sd]?):?\s+#(\d+)\b", re.IGNORECASE)
 LINK = re.compile(r"(https://github\.com/[^/]+/[^/]+)/(?:pull|issues)/")
-CONCLUSIONS = {"SUCCESS": "success", "FAILURE": "failure", "PENDING": None}
+CONCLUSIONS = {"SUCCESS": "success", "FAILURE": "failure", "CANCELLED": "cancelled", "PENDING": None}
+BUCKETS = {"SUCCESS": "pass", "FAILURE": "fail", "CANCELLED": "cancel", "PENDING": "pending"}
+# The jobs of `suede-ci` in the order of their ids, each with its step that runs tests and what that step runs.
+JOBS = (("checks", "Suede checks", "python3 .suede/checks.py ci"), ("javascript", "JavaScript tests", "pnpm test"))
 STARTED, COMPLETED = "2026-12-16T10:00:00Z", "2026-12-16T10:02:00Z"
 
 
@@ -166,6 +172,11 @@ class Project:
     def ci(self, commit):
         return self.data["commits"].get(commit, self.data["checks"])
 
+    def jobs(self, commit):
+        """The state of each job of `suede-ci`, by its name."""
+        state, second = self.ci(commit), self.data.get("javascript")
+        return {} if state is None else dict({"checks": state}, **({"javascript": second["state"]} if second else {}))
+
     def issue(self, number):
         return self.data["issues"].get(str(number)) or self.gone("issue", number)
 
@@ -181,12 +192,10 @@ class Project:
     def shown_pr(self, number):
         pr = self.data["prs"].get(str(number)) or self.gone("pullRequest", number)
         head = self.head_of(pr)
-        state = self.ci(head)
-        conclusion = "" if state == "PENDING" else state
         return dict(pr, number=int(number), url="%s/pull/%s" % (self.url, number), headRefOid=head,
-                    statusCheckRollup=[] if state is None else [
-                        {"__typename": "CheckRun", "name": "checks", "workflowName": "suede-ci", "status": "COMPLETED",
-                         "conclusion": conclusion}],
+                    statusCheckRollup=[
+                        {"__typename": "CheckRun", "name": name, "workflowName": "suede-ci", "status": "COMPLETED",
+                         "conclusion": "" if state == "PENDING" else state} for name, state in self.jobs(head).items()],
                     files=[{"path": path} for path in git(self.repository, "diff", "--name-only", "refs/heads/%s...%s"
                                                           % (pr["baseRefName"], head)).splitlines()])
 
@@ -284,12 +293,12 @@ def about_prs(project, verb, words, flags, cwd):
     if verb == "view":
         return fields_of(project.shown_pr(number), flags)
     if verb == "checks":
-        state = project.ci(project.head_of(pr))
-        if state is None:
+        jobs = project.jobs(project.head_of(pr))
+        if not jobs:
             raise Refused("no checks reported on the '%s' branch" % pr["headRefName"])
-        return [fields_of({"name": "checks", "workflow": "suede-ci", "link": project.url + "/actions/runs/1/job/1",
-                           "bucket": {"SUCCESS": "pass", "FAILURE": "fail", "PENDING": "pending"}[state],
-                           "startedAt": STARTED, "completedAt": COMPLETED}, flags)]
+        return [fields_of({"name": name, "workflow": "suede-ci", "bucket": BUCKETS[state],
+                           "link": "%s/actions/runs/1/job/%d" % (project.url, number), "startedAt": STARTED,
+                           "completedAt": COMPLETED}, flags) for number, (name, state) in enumerate(jobs.items(), 1)]
     if verb == "edit":
         pr.update(title=flags.get("title", pr["title"]),
                   body=read_file(flags["body-file"]) if "body-file" in flags else pr["body"])
@@ -307,11 +316,11 @@ def about_prs(project, verb, words, flags, cwd):
     return ""
 
 
-def log_of_a_job(step):
+def log_of_a_job(command, step):
     """The log of a whole job, in which each line has its time and each step starts with what it runs."""
     said = ["##[group]Run actions/checkout@v4", "with:", "  fetch-depth: 0", "##[endgroup]", "Syncing repository",
             "##[group]Run if [ -x .suede/setup.sh ]; then .suede/setup.sh; fi", "shell: /usr/bin/bash -e {0}",
-            "##[endgroup]", "##[group]Run python3 .suede/checks.py ci", "\x1b[36;1mpython3 .suede/checks.py ci\x1b[0m",
+            "##[endgroup]", "##[group]Run " + command, "\x1b[36;1m%s\x1b[0m" % command,
             "shell: /usr/bin/bash -e {0}", "##[endgroup]"] + step + ["Post job cleanup.", "Cleaning up orphan processes"]
     return "".join("%s.%07dZ %s\n" % (STARTED[:-1], at, line) for at, line in enumerate(said))
 
@@ -319,7 +328,8 @@ def log_of_a_job(step):
 def about_runs(project, verb, flags):
     if verb != "view" or "log-failed" not in flags:
         return None
-    return "".join("checks\tSuede checks\t%s %s\n" % (STARTED, line)
+    job, step, _ = JOBS[int(flags["job"]) - 1]
+    return "".join("%s\t%s\t%s %s\n" % (job, step, STARTED, line)
                    for line in ("test_the_list_is_empty", "FAIL: 1 test failed"))
 
 
@@ -332,10 +342,13 @@ def about_api(project, path, flags, method):
         return ""
     if method != "GET":
         return None
-    if re.fullmatch(r"actions/jobs/\d+/logs", path):
-        if project.data["log"] is None:
+    asked_job = re.fullmatch(r"actions/jobs/(\d+)/logs", path)
+    if asked_job:
+        name, _, command = JOBS[int(asked_job.group(1)) - 1]
+        log = project.data["log"] if name == "checks" else project.data[name]["log"]
+        if log is None:
             raise Refused("gh: Gone (HTTP 410)")
-        return log_of_a_job(project.data["log"])
+        return log_of_a_job(command, log)
     if path.startswith("actions/runs"):
         asked = re.search(r"head_sha=(\w+)", path)
         states = {asked.group(1): project.ci(asked.group(1))} if asked else project.data["commits"]

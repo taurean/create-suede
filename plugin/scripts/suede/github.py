@@ -16,11 +16,13 @@ from .host_types import FAILED, PASSED, PENDING, SECONDS, Check, Comment, Failur
 EVERY = 100000
 GATE_CONTEXT = "suede/gate"
 GATE_WORKFLOW = "suede-gate"
-CHECKS_WORKFLOW, CHECKS_JOB = "suede-ci", "checks"
+CHECKS_WORKFLOW = "suede-ci"
 # In the log of a job each line has its time, and a step starts with what it runs.
 TIME_OF_LINE = re.compile(r"^\ufeff?\d{4}-\d\d-\d\dT[\d:.]+Z ")
 STEP = "##[group]Run "
-CHECKS_STEP = STEP + "python3 .suede/checks.py ci"
+# The jobs of `suede-ci` that run tests, each with the name of the step that does and what that step runs. `javascript`
+# is there only in a project that gives its JavaScript tests a job of their own.
+TEST_STEPS = {"checks": ("Suede checks", "python3 .suede/checks.py ci"), "javascript": ("JavaScript tests", "pnpm test")}
 AFTER_A_STEP = (STEP, "Post job cleanup.", "Cleaning up orphan processes")
 ACTIONS = "github-actions"
 WRITERS = ("ADMIN", "MAINTAIN", "WRITE")
@@ -335,7 +337,7 @@ def checks(root: str, pr: PullRequest) -> List[Check]:
     try:
         return [Check(row["name"], row["bucket"], row["link"], _time_of_check(row["startedAt"]),
                       _time_of_check(row["completedAt"]),
-                      row["workflow"] == CHECKS_WORKFLOW and row["name"] == CHECKS_JOB)
+                      row["workflow"] == CHECKS_WORKFLOW and row["name"] in TEST_STEPS)
                 for row in parsed(proc.stdout) if row["name"] != GATE_CONTEXT and row["workflow"] != GATE_WORKFLOW]
     except (KeyError, TypeError, ValueError) as error:
         raise Unreadable("GitHub's answer cannot be read: it lacks or garbles %s" % error)
@@ -359,9 +361,10 @@ def failed_log(root: str, check: Check, most: int) -> str:
 def checks_log(root: str, check: Check) -> List[str]:
     log = gh(["api", "repos/{owner}/{repo}/actions/jobs/%s/logs" % _job(check)], root)
     lines = [TIME_OF_LINE.sub("", line) for line in log.splitlines()]
-    if CHECKS_STEP not in lines:
-        raise Failure("%s has no `Suede checks` step" % check.link)
-    step = lines[lines.index(CHECKS_STEP):]
+    name, command = TEST_STEPS[check.name]
+    if STEP + command not in lines:
+        raise Failure("%s has no `%s` step" % (check.link, name))
+    step = lines[lines.index(STEP + command):]
     end = next((at for at, line in enumerate(step) if at and line.startswith(AFTER_A_STEP)), len(step))
     return step[:end]
 

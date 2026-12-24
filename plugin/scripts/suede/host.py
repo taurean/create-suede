@@ -179,7 +179,7 @@ def failed_log(root: str, check: Check, most: int) -> str:
 
 
 def checks_log(root: str, check: Check) -> List[str]:
-    """Every line that the step `Suede checks` printed in Suede's own check, whether or not it passed."""
+    """Every line that the step with the tests printed in one of Suede's own checks, whether or not it passed."""
     return _of(root).checks_log(root, check)
 
 

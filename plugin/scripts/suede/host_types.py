@@ -100,4 +100,4 @@ class Check(NamedTuple):
     link: str
     started: Optional[int]  # None when it never ran
     completed: Optional[int]
-    is_suedes: bool = UNREAD  # it runs Suede's checks, in the workflow that `suede init` installs
+    is_suedes: bool = UNREAD  # it runs the project's tests, in the workflow that `suede init` installs
