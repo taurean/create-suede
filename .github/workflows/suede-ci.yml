@@ -18,6 +18,9 @@ jobs:
   checks:
     runs-on: ubuntu-latest
     timeout-minutes: 15
+    env:
+      # `test_all` in suede.json leaves out what the job `javascript` runs.
+      JAVASCRIPT_TESTS_HAVE_A_JOB: 1
     steps:
       - uses: actions/checkout@v4
         with:
@@ -31,3 +34,14 @@ jobs:
           if [ -x .suede/setup.sh ]; then .suede/setup.sh; fi
       - name: Suede checks
         run: python3 .suede/checks.py ci
+
+  javascript:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - name: Project setup
+        run: .suede/setup.sh
+      - name: JavaScript tests
+        timeout-minutes: 3
+        run: pnpm test

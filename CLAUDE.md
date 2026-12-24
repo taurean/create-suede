@@ -40,9 +40,12 @@ CI runs these four on every pull request and on `main`. `pnpm format` fixes
 lint failures.
 
 `python3 tests/run.py` runs the tests of Suede's own files, described under
-"Suede's own files" below. `suede-ci` runs both suites.
+"Suede's own files" below. On GitHub `suede-ci` runs the two suites at the same
+time, in the jobs `checks` and `javascript`. Everywhere else `test_all` in
+`suede.json` runs both, one after the other.
 
-Aim for 45 s for both suites together in CI. The 120 s in `suede.json` is only
+Aim for 45 s for both suites together in CI. The 180 s in `suede.json`, which
+the owner set on 2026-12-23, is only
 the ceiling that fails the check, never the target: a raised ceiling with no
 goal fails the same way again later. A change that slows the suites says by how
 much in the PR's Verified.
