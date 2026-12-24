@@ -6,6 +6,7 @@ from unittest import mock
 
 from suede import cli, github, lib
 from tests import fake_github
+from tests.github import GitHub, stand_in
 from tests.test_increments import PR_URL, ScratchRepo, ci_check, git, output_of, verdict
 from tests.test_tester import tested
 
@@ -251,6 +252,81 @@ class ResultsTestsLineTest(ResultsTest):
             self.checks = [check("pass", "ci", workflow="ci"), check(bucket, "checks", job=12)]
             self.assertNotIn("Tests:", self.results())
         self.assertEqual(self.asked_logs, [])
+
+
+class ResultsOfTwoJobsTest(ResultsTest):
+    """`suede-ci` runs the Python tests in the job `checks` and the JavaScript tests in the job `javascript`."""
+
+    def setUp(self):
+        super().setUp()
+        self.ci_says()
+        self.job_logs = {2: job_log("Ran 30 tests in 1.2 s"), 3: job_log(COLOURED_VITEST, step="pnpm test")}
+
+    def ci_says(self, checks="pass", javascript="pass"):
+        self.checks = [check(checks, "checks", job=2), check(javascript, "javascript", job=3)]
+
+    def test_a_green_run_lists_both_jobs_quotes_both_summaries_and_shows_the_end_of_both_logs(self):
+        green = ("CI: passing\nTests: Ran 30 tests in 1.2 s \u00b7 Tests  212 passed (212)\n"
+                 "  pass     checks\n  pass     javascript\n")
+        self.assertTrue(self.results().endswith(green))
+        self.assertTrue(self.results(log=True).endswith(
+            green + "\nLog: checks\n##[group]Run python3 .suede/checks.py ci\nshell: /usr/bin/bash -e {0}\n"
+            "##[endgroup]\nRan 30 tests in 1.2 s\n\nLog: javascript\n##[group]Run pnpm test\n"
+            "shell: /usr/bin/bash -e {0}\n##[endgroup]\n      Tests  212 passed (212)\n"))
+
+    def test_a_job_whose_log_is_gone_is_named_and_the_other_half_is_still_quoted(self):
+        gone = "cannot read the log: gh: Gone (HTTP 410)"
+        python = self.job_logs.pop(2)
+        self.assertIn("\nTests: checks: %s \u00b7 Tests  212 passed (212)\n" % gone, self.results())
+        self.job_logs = {2: python}
+        self.assertIn("\nTests: Ran 30 tests in 1.2 s \u00b7 javascript: %s\n" % gone, self.results())
+        self.assertTrue(self.results(log=True).endswith("\n\nLog: javascript\n%s\n" % gone))
+
+    def test_a_job_that_printed_no_summary_or_never_ran_its_tests_is_named(self):
+        self.job_logs[3] = job_log("No test files found", step="pnpm test")
+        self.assertIn("\nTests: Ran 30 tests in 1.2 s \u00b7 javascript: no test summary line in this run's log\n",
+                      self.results())
+        self.job_logs[3] = job_log(COLOURED_VITEST, step="make test")
+        self.assertIn("\u00b7 javascript: cannot read the log: %s has no `JavaScript tests` step\n" % (RUN_LINK % 3),
+                      self.results())
+
+    def test_when_one_job_fails_its_log_comes_first_and_ci_has_no_tests_line(self):
+        for failed, job, passed in (("javascript", 3, "checks"), ("checks", 2, "javascript")):
+            self.ci_says(**{failed: "fail"})
+            shown = self.results(log=True)
+            self.assertIn("CI: failing\n", shown)
+            self.assertNotIn("Tests:", shown)
+            self.assertIn("\n\nLog: %s\njob %d line 21\n" % (failed, job), shown)
+            self.assertLess(shown.index("Log: " + failed), shown.index("Log: " + passed))
+
+    def test_while_one_job_still_runs_ci_is_pending_and_only_the_other_log_is_read(self):
+        self.ci_says(javascript="pending")
+        shown = self.results(log=True)
+        self.assertIn("CI: pending\n  pass     checks\n  pending  javascript\n", shown)
+        self.assertTrue(shown.endswith("Ran 30 tests in 1.2 s\n\n"
+                                       "Log: javascript has not ended; its log comes when the run ends\n"), shown)
+        self.assertEqual(self.asked_logs, [2])
+
+
+class ResultsFromTheStandInTest(ResultsTest):
+    """`gh` is `tests/stand-ins/gh`, which refuses what the real one refuses."""
+
+    def setUp(self):
+        super().setUp()
+        hub = GitHub(os.path.join(os.path.dirname(self.repo), "github"))
+        project = stand_in.Project(hub.folder, self.origin)
+        project.data["prs"]["7"] = {key: value for key, value in self.pr.items() if key not in ("number", "url")}
+        project.data["javascript"] = {"state": "SUCCESS", "log": [COLOURED_VITEST]}
+        project.save()
+        program = mock.patch.object(github, "run_gh", side_effect=lambda args, root, _seconds: hub.run(args, root))
+        program.start()
+        self.addCleanup(program.stop)
+
+    def test_both_halves_are_quoted_from_logs_that_have_colours(self):
+        shown = self.results(log=True)
+        self.assertIn("\nTests: Tests  12 passed (12) \u00b7 Ran 30 tests in 1.2 s \u00b7 Tests  212 passed (212)\n", shown)
+        self.assertTrue(shown.endswith("\n      Tests  212 passed (212)\n"), shown)
+        self.assertNotIn("\x1b", shown)
 
 
 class ResultsRefusalTest(ResultsTest):
