@@ -28,7 +28,8 @@ A project is on this GitHub when its `origin` is a bare repository of the name `
   checks           what CI says of a commit that `commits` does not name: SUCCESS, FAILURE, CANCELLED, PENDING, or null for
                    no CI
   commits          what CI says of single commits, as {"<sha>": "FAILURE"}
-  log              the lines that the step `Suede checks` of a passed run prints, or null when GitHub deleted the log
+  log              the lines that the step `Suede checks` of a passed run prints, or null when GitHub deleted
+                   it. The log has colours, as on GitHub, so `gh api` prints it only with --allow-escape-sequences
   javascript       add it for a `suede-ci` with this second job, on every commit that has CI:
                    {"state": "SUCCESS", "log": ["      Tests  12 passed (12)"]}. Its state and log are as above
   closes_issues    whether a merge closes the issues that the pull request names, as GitHub does
@@ -348,6 +349,9 @@ def about_api(project, path, flags, method):
         log = project.data["log"] if name == "checks" else project.data[name]["log"]
         if log is None:
             raise Refused("gh: Gone (HTTP 410)")
+        if "allow-escape-sequences" not in flags:
+            raise Refused("the response contains terminal escape sequences; pass --allow-escape-sequences to output it "
+                          "anyway")
         return log_of_a_job(command, log)
     if path.startswith("actions/runs"):
         asked = re.search(r"head_sha=(\w+)", path)
@@ -414,7 +418,8 @@ def about_repositories(folder, verb, words, flags, cwd):
 
 def about_projects(args, folder, cwd):
     """The answer to a call about a project, or None when it is no such call that Suede makes."""
-    words, flags = words_and_flags(args, "draft", "undo", "squash", "private", "public", "log-failed")
+    words, flags = words_and_flags(args, "draft", "undo", "squash", "private", "public", "log-failed",
+                                   "allow-escape-sequences")
     if args[0] == "api":
         method = args[args.index("-X") + 1] if "-X" in args else "GET"
         path = next(arg for arg in args[1:] if arg.startswith("repos/"))[len("repos/{owner}/{repo}/"):]

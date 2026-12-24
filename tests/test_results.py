@@ -6,6 +6,7 @@ from unittest import mock
 
 from suede import cli, github, lib
 from tests import fake_github
+from tests.github import GitHub, stand_in
 from tests.test_increments import PR_URL, ScratchRepo, ci_check, git, output_of, verdict
 from tests.test_tester import tested
 
@@ -305,6 +306,27 @@ class ResultsOfTwoJobsTest(ResultsTest):
         self.assertTrue(shown.endswith("Ran 30 tests in 1.2 s\n\n"
                                        "Log: javascript has not ended; its log comes when the run ends\n"), shown)
         self.assertEqual(self.asked_logs, [2])
+
+
+class ResultsFromTheStandInTest(ResultsTest):
+    """`gh` is `tests/stand-ins/gh`, which refuses what the real one refuses."""
+
+    def setUp(self):
+        super().setUp()
+        hub = GitHub(os.path.join(os.path.dirname(self.repo), "github"))
+        project = stand_in.Project(hub.folder, self.origin)
+        project.data["prs"]["7"] = {key: value for key, value in self.pr.items() if key not in ("number", "url")}
+        project.data["javascript"] = {"state": "SUCCESS", "log": [COLOURED_VITEST]}
+        project.save()
+        program = mock.patch.object(github, "run_gh", side_effect=lambda args, root, _seconds: hub.run(args, root))
+        program.start()
+        self.addCleanup(program.stop)
+
+    def test_both_halves_are_quoted_from_logs_that_have_colours(self):
+        shown = self.results(log=True)
+        self.assertIn("\nTests: Tests  12 passed (12) \u00b7 Ran 30 tests in 1.2 s \u00b7 Tests  212 passed (212)\n", shown)
+        self.assertTrue(shown.endswith("\n      Tests  212 passed (212)\n"), shown)
+        self.assertNotIn("\x1b", shown)
 
 
 class ResultsRefusalTest(ResultsTest):

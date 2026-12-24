@@ -359,7 +359,7 @@ def failed_log(root: str, check: Check, most: int) -> str:
 
 
 def checks_log(root: str, check: Check) -> List[str]:
-    log = gh(["api", "repos/{owner}/{repo}/actions/jobs/%s/logs" % _job(check)], root)
+    log = gh(["api", "repos/{owner}/{repo}/actions/jobs/%s/logs" % _job(check), "--allow-escape-sequences"], root)
     lines = [TIME_OF_LINE.sub("", line) for line in log.splitlines()]
     name, command = TEST_STEPS[check.name]
     if STEP + command not in lines:
