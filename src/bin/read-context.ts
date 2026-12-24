@@ -1,3 +1,4 @@
+import { buffer } from 'node:stream/consumers';
 import type { Context } from '../context.ts';
 import { TEMPLATE_ADDRESS } from '../template.ts';
 
@@ -15,6 +16,8 @@ export function readContext(root?: string): Context {
 		cwd: process.cwd(),
 		moveFile,
 		canAsk: Boolean(stdin.isTTY && stdout.isTTY) && !inClaudeSession,
+		hasScreen: Boolean(stdout.isTTY),
+		readPiped: stdin.isTTY ? undefined : () => buffer(stdin),
 		inClaudeSession,
 		suedeActs: Boolean(env.SUEDE_ACTS_AS),
 		template: (root !== undefined && env.SUEDE_TEMPLATE) || TEMPLATE_ADDRESS

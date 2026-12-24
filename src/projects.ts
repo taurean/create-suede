@@ -1,4 +1,4 @@
-import { choose } from './ask.ts';
+import { choose, type Choice } from './ask.ts';
 import type { Context } from './context.ts';
 import { issueIn, type Host } from './host.ts';
 import { askLocked } from './locked-copy.ts';
@@ -163,24 +163,29 @@ function progressHint(project: Project): string | undefined {
 	return count ? `${count} in progress` : undefined;
 }
 
+/** The projects as a menu shows them, the one that someone stands in first. */
+export function projectChoices(overview: Overview): Choice<Project>[] {
+	return currentFirst(overview).map((project) => ({
+		value: project,
+		label: project.name,
+		hint: project.name === overview.here?.project ? "you're here" : progressHint(project)
+	}));
+}
+
 export async function chooseProject(
 	context: Context,
 	overview: Overview,
 	question: { command: string; message: string }
 ): Promise<Project> {
-	const projects = currentFirst(overview);
-	if (projects.length === 0) {
+	const options = projectChoices(overview);
+	if (options.length === 0) {
 		throw new Error('No projects yet. `suede new` makes one, and `suede add` lists one you have.');
 	}
-	const names = projects.map(({ name }) => name).join(', ');
+	const names = options.map(({ label }) => label).join(', ');
 	return choose(context, {
 		message: question.message,
 		missing: `suede ${question.command} needs a project: ${names}`,
-		options: projects.map((project) => ({
-			value: project,
-			label: project.name,
-			hint: project.name === overview.here?.project ? "you're here" : progressHint(project)
-		}))
+		options
 	});
 }
 

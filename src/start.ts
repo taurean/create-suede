@@ -199,14 +199,10 @@ export async function readWork(
 	return { issue, title: issue.title, branch: task?.branch ?? undefined };
 }
 
-export async function chooseSubject(
-	context: Context,
-	project: Project,
-	command: string
-): Promise<Subject> {
+async function chooseSubject(context: Context, project: Project): Promise<Subject> {
 	return project.issues
-		? chooseIssue(context, project, project.issues, command)
-		: { title: await askTitle(context, `suede ${command} needs a title for the task`) };
+		? chooseIssue(context, project, project.issues)
+		: { title: await askTitle(context, 'suede start needs a title for the task') };
 }
 
 function sayWhatHappened(project: Project, made: Made): void {
@@ -236,7 +232,7 @@ export async function runStart(context: Context, words: string[]): Promise<void>
 	const project = isUnderWay
 		? target.project
 		: await withHost(context, target.project, 'Nothing was made.');
-	const subject = target.subject ?? (await chooseSubject(context, project, 'start'));
+	const subject = target.subject ?? (await chooseSubject(context, project));
 	const work = await readWork(context, project, subject);
 	if (!work) {
 		console.log('Nothing started.');

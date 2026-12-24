@@ -27,6 +27,24 @@ const GIT_SETTINGS = join(PACKAGE, 'src', 'scratch.gitconfig');
 /** Apple's `/usr/bin/git` looks the real one up again, and slowly, for each home folder that is new to it. */
 const GIT = execFileSync('git', ['--exec-path'], { encoding: 'utf8' }).trim();
 
+/** The simulated terminal gives keys through stdin, so it cannot pipe text in as well. */
+const PIPE_AT_A_TERMINAL = `
+import os, pty, subprocess, sys
+keyboard, screen = pty.openpty()
+os.write(keyboard, sys.argv[1].encode() + b"\\n")
+running = subprocess.Popen(sys.argv[2:], stdout=screen, stderr=screen)
+os.close(screen)
+while True:
+    try:
+        shown = os.read(keyboard, 4096)
+    except OSError:
+        break
+    if not shown:
+        break
+    sys.stdout.buffer.write(shown)
+sys.exit(running.wait())
+`;
+
 interface Ran {
 	code: number | null;
 	/** What it printed on stdout and stderr; for `inTerminal`, each screen. */
@@ -140,6 +158,8 @@ export class ScratchMachine {
 			cwd: this.home,
 			moveFile: undefined,
 			canAsk: false,
+			hasScreen: false,
+			readPiped: undefined,
 			inClaudeSession: false,
 			suedeActs: false,
 			template: this.template
@@ -269,12 +289,13 @@ export class ScratchMachine {
 		return result;
 	}
 
-	private run(folder: string, program: string, args: string[]): Ran {
+	private run(folder: string, program: string, args: string[], input = ''): Ran {
 		const move = join(this.root, 'move-to');
 		writeFileSync(move, '');
 		const { status, stdout, stderr } = spawnSync(program, args, {
 			cwd: folder,
 			encoding: 'utf8',
+			input,
 			env: { ...this.environment, ...(this.loadsFunction && { SUEDE_MOVE_TO: move }) }
 		});
 		return {
@@ -306,6 +327,12 @@ export class ScratchMachine {
 	inTerminal(folder: string, keys: string, ...args: string[]): Ran {
 		const command = [process.execPath, bundled(), '--root', this.root, ...args];
 		return this.run(folder, join(STAND_INS, 'terminal'), ['--keys', keys, '--', ...command]);
+	}
+
+	/** Runs `suede` in a terminal in which `typed` is entered, with `text` piped in. */
+	piping(text: string, folder: string, typed: string, ...args: string[]): Ran {
+		const command = [process.execPath, bundled(), '--root', this.root, ...args];
+		return this.run(folder, 'python3', ['-c', PIPE_AT_A_TERMINAL, typed, ...command], text);
 	}
 
 	remove(): void {

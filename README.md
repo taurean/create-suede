@@ -16,6 +16,7 @@ To only start a project from the [suede template](https://github.com/taurean/sue
 
 ```bash
 suede                     # what needs you: PRs to merge, Claude tasks that stopped, failing checks, your own work
+suede delegate pantry     # hand Claude a goal: four short questions, and you see the issue before it is filed
 suede start pantry 42     # a worktree for issue 42, with env files and dependencies, and your terminal in it
 suede test                # the quick tests
 suede pr                  # test, push and open the pull request
@@ -28,20 +29,35 @@ suede publish pantry      # release it and put it out
 
 ### Tasks
 
-| Command                                     | What it does                                                                               |
-| ------------------------------------------- | ------------------------------------------------------------------------------------------ |
-| `suede`                                     | Shows what needs you, most urgent first, and does the one you pick                         |
-| `suede start [project] [issue or title]`    | Makes a worktree for an issue and moves your terminal there. A title files the issue first |
-| `suede delegate [project] [issue or title]` | Opens Claude in `@home` with the project and the issue                                     |
-| `suede issue [project] [title]`             | Files an issue, and leaves you where you are                                               |
-| `suede go [project or home] [task]`         | Moves your terminal to a project, one of its tasks, or `@home`                             |
-| `suede test [--all]`                        | Runs the project's quick tests; `--all` runs the slow ones too                             |
-| `suede pr`                                  | Tests, pushes, and opens a pull request that closes the issue                              |
-| `suede merge [project] [task]`              | Merges the pull request, closes the issue and removes the worktree                         |
-| `suede close [project] [issue]`             | Closes an issue you will not finish, with its pull request and worktree                    |
-| `suede prune [project]`                     | Removes worktrees whose work has merged                                                    |
+| Command                                    | What it does                                                                                  |
+| ------------------------------------------ | --------------------------------------------------------------------------------------------- |
+| `suede`                                    | Shows what needs you, most urgent first, and does the one you pick                            |
+| `suede start [project] [issue or title]`   | Makes a worktree for an issue and moves your terminal there. A title files the issue first    |
+| `suede delegate [project] [goal or issue]` | Asks for a goal and its context, and opens Claude in `@home` with them. `--from` takes a file |
+| `suede issue [project] [title]`            | Files an issue, and leaves you where you are                                                  |
+| `suede go [project or home] [task]`        | Moves your terminal to a project, one of its tasks, or `@home`                                |
+| `suede test [--all]`                       | Runs the project's quick tests; `--all` runs the slow ones too                                |
+| `suede pr`                                 | Tests, pushes, and opens a pull request that closes the issue                                 |
+| `suede merge [project] [task]`             | Merges the pull request, closes the issue and removes the worktree                            |
+| `suede close [project] [issue]`            | Closes an issue you will not finish, with its pull request and worktree                       |
+| `suede prune [project]`                    | Removes worktrees whose work has merged                                                       |
 
 **Starting.** A number, `#12` or an issue's link is an issue, and so is the key that Tangled can give one instead of a number, such as `3lzqk22222223`; any other text is the title of a new one. A single word that names no project is asked about before it becomes an issue. The worktree goes in `.claude/worktrees/<number>-<title>` of the main checkout, on a branch from the latest base branch on `origin` (`main`, unless the project's `suede.json` names another). Env files are the `.env`, `.env.*` and `.dev.vars` files at the top of the main checkout that git ignores; they are linked, so a secret you rotate is new everywhere. Dependencies are installed with the package manager whose lockfile is there. If the issue has a worktree already, `start` takes you there and adds what is missing, so it also finishes an install that was stopped. A task that Claude is working on is left alone.
+
+**Delegating.** `suede delegate` asks which project the goal is for. "New project…" makes one first, just as `suede new` does, and "More than one, or not sure" leaves it to you and Claude. Then it asks four questions:
+
+1. Describe the goal
+2. Curveballs to consider
+3. Starting shape to consider
+4. Additional comments
+
+Enter skips each of the last three. A paste of several lines stays in one answer, which shows its line breaks as `↵`; only an Enter that you press ends it. A project you name is not asked for, and a goal you type, as in `suede delegate pantry "Add recipe search"`, is filled in at the first question. Escape starts nothing.
+
+`suede` itself files no issue for a new goal. It opens Claude in `@home` with your answers word for word. Claude first names faults in the goal that would be costly, three at most, or says that there are none. Then it shows you the issue, files it after your yes, and goes on from there. An issue that is there already, as in `suede delegate pantry 12`, is not asked about: Claude opens with it.
+
+- **A file or a pipe in place of the questions:** `suede delegate pantry --from goal.md`, or `pbpaste | suede delegate pantry`. Claude still opens in your terminal and takes your keys. With both, `--from` counts. Nothing starts when the file cannot be read or there is no text.
+- **Where there is no terminal**, only a file or a pipe works. The session then starts in the background and waits for you in `@home`. Without a project named, it counts as not sure.
+- **To have issues filed without seeing them first**, set `"delegate": "auto"` in the project's `suede.json`. Claude still names costly faults before that, and gives you the link. An issue on a public project stays public. `"ask"` is the default, and any other value counts as `"ask"` and is named. For a goal in several projects, one that is `"ask"` makes all of them wait for your yes. `suede new` does not take the setting over from the template.
 
 **Moving your terminal.** No program can change the folder of the shell it runs in. So the first `start` or `go` asks whether to add one line to your zsh or bash startup file, which loads a small function that does. Say no and `suede` prints the `cd` command and copies it. `suede config terminal on` or `off` changes your mind; `off` removes exactly that line.
 
@@ -161,7 +177,7 @@ Nothing is tagged when nothing has merged since the last release, when CI on the
 
 ### What Claude may not do
 
-A Claude session has its own commands. `start`, `go`, `delegate`, `clone`, `add`, `move`, `remove`, `config`, `close`, `release` and `publish` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. `close <task-id>` marks a worker's task closed, and with `--json` only says that it would. A command that would have to ask where nobody can answer exits 1 and names what is missing.
+A Claude session has its own commands. `start`, `go`, `delegate` as you run it, `clone`, `add`, `move`, `remove`, `config`, `close`, `release` and `publish` are refused there, and so is a merge without a review. It may use `list`, `issue`, `notes`, `prune --dry-run` and `prune --yes`. It may also hand over a goal, with `/usr/local/suede/bin/suede delegate [project] --from <file>`: that starts a session in the background, which waits in `@home` for you and follows the project's `delegate` setting. A session that works on a task, and the one that runs a night, may not. `close <task-id>` marks a worker's task closed, and with `--json` only says that it would. A command that would have to ask where nobody can answer exits 1 and names what is missing.
 
 Who acts is settled by one environment variable, `SUEDE_ACTS_AS=suede`. Suede's settings for Claude Code set it for every session, and the guard refuses a `suede` command that lacks it or tries to change it. You never set it: without it, you act. It works under `--root` too, which is how to try out both.
 

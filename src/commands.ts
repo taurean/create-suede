@@ -32,6 +32,8 @@ export interface Command {
 }
 
 const DISPATCH = 'Claude starts work with `/usr/local/suede/bin/suede dispatch`.';
+const HAND_OVER =
+	'Claude hands a goal over with `/usr/local/suede/bin/suede delegate [project] --from <file>`.';
 const INIT = 'Claude sets a project up with `/usr/local/suede/bin/suede init`.';
 const ASK_THEM = 'Ask the person to run it in their own terminal.';
 
@@ -47,10 +49,16 @@ export const COMMANDS: Record<string, Command> = {
 		run: runStart
 	},
 	delegate: {
-		summary: 'Have Claude do a task',
-		usage: '[project] [issue or title]',
+		summary: 'Hand Claude a goal, or an issue to do',
+		usage: '[project] [goal or issue]',
+		flags: {
+			from: {
+				kind: 'string',
+				help: 'A file with the goal and its context, in place of the questions; piped text does the same'
+			}
+		},
 		words: 2,
-		personOnly: DISPATCH,
+		personOnly: HAND_OVER,
 		run: runDelegate
 	},
 	issue: {
@@ -157,7 +165,9 @@ export const COMMANDS: Record<string, Command> = {
 			}
 		},
 		words: 1,
-		run: runNew
+		run: async (context, words, flags) => {
+			await runNew(context, words, flags);
+		}
 	},
 	clone: {
 		summary: 'Download a project from a URL or your GitHub',
@@ -245,6 +255,7 @@ export const DOCTOR = 'Find problems and how to fix them';
 
 /** Commands of the locked copy that Claude runs, or that are seldom needed by hand. */
 export const FOR_CLAUDE: Record<string, string> = {
+	delegate: 'Hand a goal to a new session in @home, which waits there for the person',
 	dispatch: 'Start a worker session in its own worktree',
 	status: 'List the open tasks of workers',
 	wait: "Wait until CI has answered on a worker's pull request, or another goal's pull request has merged",
